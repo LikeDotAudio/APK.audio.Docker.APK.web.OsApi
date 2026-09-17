@@ -1,0 +1,16 @@
+# APK:web:OsApi — host-networking overlay. Always AFTER
+# APK:audio:WebPortal/Docker/docker-compose.host.yml (launch.py passes both).
+#
+# os-api STAYS on the bridge — the gateway reaches it by name and it has no
+# business on the host stack — but that overlay moves the broker there, where
+# `broker` stops resolving. So the poke and the device groups publish to the host
+# instead. The host broker uses the authenticated mosquitto.conf; server.py's
+# publishes are anonymous today, so expect them refused until it carries a
+# credential.
+
+services:
+  os-api:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - APKOS_BROKER_HOST=host.docker.internal

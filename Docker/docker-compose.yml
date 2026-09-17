@@ -1,0 +1,60 @@
+# APK:web:OsApi — APK:OS/server.py, the OS shell's API, on the bridge.
+#     docker compose -f 'APK:PODS/POD:APK/APK:web:OsApi/Docker/docker-compose.yml' up -d --build
+# Normally started WITH the WebPortal, which includes this file:
+#     docker compose -f 'APK:PODS/POD:APK/APK:audio:WebPortal/Docker/docker-compose.yml' up -d
+# Until PLAN-3314.01 no compose file or image started server.py at all.
+# PATHS: this file is four rungs below the repo root, and the trees it copies
+# are the WebPortal's, so `../../../..` is the context. Relative paths resolve
+# against THIS file's directory.
+#
+# ⚠️ NO PORTS. The gateway (APK:web:Gateway) is the one way in, and it is what
+#    puts the bench credential in front of every POST and PUT — server.py has no
+#    authentication of its own. Publishing 8080 here would be a second, open door
+#    (and 8080 is Storage-Portal's on this host anyway).
+# ⚠️ THE HOST TASKS ARE OFF, BY ENVIRONMENT. The discovery sweep (ICMP,
+#    `ip neigh`), netgear-cli, `timedatectl` and the hour chime all reach past
+#    HTTP into the machine the process runs on. On a bridge with no capabilities
+#    they would not fail — they would answer confidently about the wrong machine.
+#    The image sets the same values; they are restated here because this is the
+#    file an operator reads. Their host-side home is PLAN-3316.01.
+
+# ONE PROJECT WITH THE REST (`apk-audio`): `broker` is the WebPortal's broker on
+# the shared `apk-audio_default` network.
+name: apk-audio
+
+services:
+  os-api:
+    build:
+      context: "../../../.."
+      dockerfile: "APK:PODS/POD:APK/APK:web:OsApi/Docker/Dockerfile"   # relative to the context
+    image: portal-os-api:local
+    container_name: Portal-OsApi
+    restart: unless-stopped
+    environment:
+      - APKOS_NO_SWEEP=1
+      - APKOS_NO_NETGEAR=1
+      - APKOS_NO_TIMEDATECTL=1
+      - APKOS_NO_CHIME=1
+      - APKOS_BROKER_HOST=broker
+      - APKOS_BROKER_PORT=1883
+      # server.py's own NetBox and DockTor relays, when an operator sets them.
+      # Pass-through only: unset stays unset, and server.py's defaults apply.
+      - NETBOX_URL
+      - NETBOX_API_TOKEN
+      - APK_MANAGER_ORIGIN
+    volumes:
+      # Colon-free targets; the image links APK:OS/Artifacts and
+      # APK:Softapps/TIME/GANTT to them (see the Dockerfile for why).
+      - type: volume
+        source: os-artifacts
+        target: /data/artifacts
+      - type: volume
+        source: os-gantt
+        target: /data/gantt
+
+volumes:
+  # One writer each (audit §4.4): nothing but os-api reads or writes these.
+  os-artifacts:
+    name: apkaudio_os-artifacts
+  os-gantt:
+    name: apkaudio_os-gantt
