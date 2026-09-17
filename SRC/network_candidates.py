@@ -58,17 +58,18 @@ import importlib.util
 import os
 import time
 
-OS_ROOT = os.path.dirname(os.path.abspath(__file__))
+CODE_ROOT = os.path.dirname(os.path.abspath(__file__))
 
-# RELATIVE TO THIS FILE, and by plain joins only. Two levels up from APK:OS is
-# APK:PODS, whichever checkout or container this is running out of — so there
-# is no probe for a repository root here and no ternary. That is not only
+# RELATIVE TO THIS FILE, and by plain joins only. Two levels up from
+# APK:web:OsApi/SRC is POD:APK, where APK:BareMetal is a sibling stack — so
+# there is no probe for a repository root here and no ternary. That is not only
 # simpler: `check.sh dynimports` folds a path built from `__file__` and joins to
 # prove `report_network` below really exists in what gets loaded, and it cannot
-# fold a conditional. A path this gate cannot read is a path nothing checks.
+# fold a conditional. A path this gate cannot read is a path nothing checks. An
+# image without APK:BareMetal beside it gets None from _reporter(), as before.
 REPORTER_PATH = os.path.abspath(os.path.join(
-    OS_ROOT, '..', '..',
-    'APK:BareMetal', 'Baremetal:Manager', 'interfaces_report.py'))
+    CODE_ROOT, '..', '..',
+    'APK:BareMetal', 'SRC', 'Baremetal:Manager', 'interfaces_report.py'))
 
 # What a physical interface's far end could be, by the kind of interface it is.
 # The ORDER IS THE HEADLINE: the first entry is what the announcement greets
@@ -81,7 +82,7 @@ CANDIDATE_FOR = {
 }
 
 # The module type each kind is declared as. These are folders under
-# `APK:PODS/APK:BareMetal/SRC/Modules:NETWORK/`, reached by the Bare Metal Modules
+# `APK:PODS/POD:APK/APK:data:NETWORK/SRC/`, reached by the Bare Metal Modules
 # display
 # through its `NETWORK` symlink — a candidate is a bare metal module before it
 # is a device, which is what lets it be listed at all.

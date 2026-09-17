@@ -1,5 +1,6 @@
 # APK:web:OsApi — host-networking overlay. Always AFTER
-# APK:audio:WebPortal/Docker/docker-compose.host.yml (launch.py passes both).
+# POD:databus/DATABUS:Broker:MQTT/Docker/docker-compose.portal-broker.host.yml
+# (launch.py passes both).
 #
 # os-api STAYS on the bridge — the gateway reaches it by name and it has no
 # business on the host stack — but that overlay moves the broker there, where

@@ -1,10 +1,11 @@
-# APK:web:OsApi — APK:OS/server.py, the OS shell's API, on the bridge.
+# APK:web:OsApi — SRC/server.py, the OS shell's API, on the bridge.
 #     docker compose -f 'APK:PODS/POD:APK/APK:web:OsApi/Docker/docker-compose.yml' up -d --build
-# Normally started WITH the WebPortal, which includes this file:
-#     docker compose -f 'APK:PODS/POD:APK/APK:audio:WebPortal/Docker/docker-compose.yml' up -d
+# Normally started WITH the portal broker, which includes this file:
+#     docker compose -f 'APK:PODS/POD:databus/DATABUS:Broker:MQTT/Docker/docker-compose.portal-broker.yml' up -d
 # Until PLAN-3314.01 no compose file or image started server.py at all.
 # PATHS: this file is four rungs below the repo root, and the trees it copies
-# are the WebPortal's, so `../../../..` is the context. Relative paths resolve
+# are APK:web:Static's (SRC/APK:OS, SRC/APK:FrontEnd) — another repository — so
+# `../../../..` is the context. Relative paths resolve
 # against THIS file's directory.
 #
 # ⚠️ NO PORTS. The gateway (APK:web:Gateway) is the one way in, and it is what
@@ -18,7 +19,7 @@
 #    The image sets the same values; they are restated here because this is the
 #    file an operator reads. Their host-side home is PLAN-3316.01.
 
-# ONE PROJECT WITH THE REST (`apk-audio`): `broker` is the WebPortal's broker on
+# ONE PROJECT WITH THE REST (`apk-audio`): `broker` is the portal broker on
 # the shared `apk-audio_default` network.
 name: apk-audio
 

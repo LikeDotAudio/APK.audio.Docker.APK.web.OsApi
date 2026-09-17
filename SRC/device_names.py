@@ -42,14 +42,16 @@ import os
 import re
 from collections import Counter
 
-OS_ROOT = os.path.dirname(os.path.abspath(__file__))
-PORTAL_ROOT = os.path.abspath(os.path.join(OS_ROOT, '..'))
+import os_roots
+
+# Not this file's folder: system/ is web-static's APK:OS. See os_roots.
+OS_ROOT = os_roots.OS_ROOT
+PORTAL_ROOT = os_roots.PORTAL_ROOT
 
 # The bench's own model table: 181 instruments, each with the manufacturer and
 # the function. It is the `declares` rung for anything with a model number --
 # stronger than any OUI, because the shop wrote it down about its own kit.
-KNOWN_DEVICES = os.path.join(PORTAL_ROOT, '..', 'APK:BareMetal', 'Instruments:VISA',
-                             '_komand', 'knownDevices.json')
+KNOWN_DEVICES = os.path.join(os_roots.komand_library(), '_komand', 'knownDevices.json')
 # The maker catalogue: names, glyphs, aka lists, the identify ladder, and the
 # IEEE MAC prefixes `fetch_ieee_oui.py` folded in. See resolve-maker.js for the
 # same ladder in the browser; the rungs here are a SUBSET of it, because a

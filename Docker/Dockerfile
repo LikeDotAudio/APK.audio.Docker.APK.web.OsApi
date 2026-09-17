@@ -1,4 +1,4 @@
-# APK.audio — os-api image: APK:OS/server.py, the OS shell's API, on a bridge.
+# APK.audio — os-api image: SRC/server.py, the OS shell's API, on a bridge.
 #   docker compose -f 'APK:PODS/POD:APK/APK:web:OsApi/Docker/docker-compose.yml' build
 # Until this file, NOTHING started server.py: every compose and image skipped it
 # and it ran by hand on :8080, so the OS's half of the API existed only on the
@@ -21,13 +21,17 @@ FROM python:3.12-slim
 # imports is stdlib, and each optional module is already non-fatal.
 RUN pip install --no-cache-dir "paho-mqtt>=2,<3"
 
-# PORTAL_ROOT is the parent of APK:OS, so the layout below IS the WebPortal
-# folder: server.py resolves APK:FrontEnd (ENGINE_ROOT) and APK:Softapps beside
-# its own directory exactly as in a checkout.
+# TWO REPOSITORIES, TWO FOLDERS. The Python is this stack's SRC/; the trees it
+# serves are APK:web:Static's SRC/{APK:FrontEnd,APK:OS}. PORTAL_ROOT is the
+# folder holding APK:OS, and os_roots.py resolves it — APKOS_PORTAL_ROOT below
+# names it outright, so the code sits at a colon-free path of its own and no
+# `..` count has to match a checkout. server.py resolves APK:FrontEnd
+# (ENGINE_ROOT) and APK:Softapps under PORTAL_ROOT exactly as in a checkout.
 WORKDIR /srv/portal
 
-COPY ["APK:PODS/POD:APK/APK:audio:WebPortal/APK:FrontEnd", "/srv/portal/APK:FrontEnd"]
-COPY ["APK:PODS/POD:APK/APK:audio:WebPortal/APK:OS",       "/srv/portal/APK:OS"]
+COPY ["APK:PODS/POD:APK/APK:web:Static/SRC/APK:FrontEnd", "/srv/portal/APK:FrontEnd"]
+COPY ["APK:PODS/POD:APK/APK:web:Static/SRC/APK:OS",       "/srv/portal/APK:OS"]
+COPY ["APK:PODS/POD:APK/APK:web:OsApi/SRC",               "/srv/os-api"]
 
 # THE TWO STORES server.py WRITES, on colon-free mount points. A volume TARGET
 # may not contain a colon — compose re-serialises the mount into
@@ -49,7 +53,8 @@ RUN useradd --system --uid 10001 --home-dir /srv/portal apkos \
 
 USER apkos
 
-ENV APKOS_NO_SWEEP=1 \
+ENV APKOS_PORTAL_ROOT=/srv/portal \
+    APKOS_NO_SWEEP=1 \
     APKOS_NO_NETGEAR=1 \
     APKOS_NO_TIMEDATECTL=1 \
     APKOS_NO_CHIME=1 \
@@ -62,4 +67,4 @@ EXPOSE 8080
 # 0.0.0.0 INSIDE the container only: no port is published, the gateway is the
 # one way in, and it puts credentials in front of every POST/PUT. Plain http on
 # the bridge; TLS is the gateway's. Do not copy these flags to a bare-metal run.
-CMD ["python3", "/srv/portal/APK:OS/server.py", "--host", "0.0.0.0", "--port", "8080", "--no-tls", "--no-browser"]
+CMD ["python3", "/srv/os-api/server.py", "--host", "0.0.0.0", "--port", "8080", "--no-tls", "--no-browser"]

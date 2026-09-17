@@ -40,9 +40,11 @@ import os
 import time
 
 import hour_chime
+import os_roots
 
-OS_ROOT = os.path.dirname(os.path.abspath(__file__))
-PORTAL_ROOT = os.path.abspath(os.path.join(OS_ROOT, '..'))
+# Not this file's folder: the display trees are web-static's. See os_roots.
+OS_ROOT = os_roots.OS_ROOT
+PORTAL_ROOT = os_roots.PORTAL_ROOT
 
 STATE_TOPIC = 'APK.audio/System/DeviceGroups/State'
 COMMAND_TOPIC = 'APK.audio/System/DeviceGroups/Command'
@@ -51,7 +53,7 @@ COMMAND_TOPIC = 'APK.audio/System/DeviceGroups/Command'
 # Read out of the display's own manifest for the reason `console_source` is: a
 # move of the tree moves the join with it.
 CAPTURE_DISPLAY = 'Capture Points'
-CAPTURE_FALLBACK = ('APK:PODS/APK:audio:WebPortal/SRC/APK:FrontEnd/'
+CAPTURE_FALLBACK = ('APK:PODS/POD:APK/APK:web:Static/SRC/APK:FrontEnd/'
                     'Gui_Frames/6_Capture_Points')
 
 
@@ -66,16 +68,7 @@ def capture_source():
         except (OSError, ValueError):
             manifest = {}
     source = manifest.get('source') or CAPTURE_FALLBACK
-    for base in (hour_chime.REPOSITORY_ROOT, PORTAL_ROOT):
-        candidate = os.path.abspath(os.path.join(base, source))
-        if os.path.isdir(candidate):
-            return candidate
-    tail = source.split('APK:FrontEnd/', 1)
-    if len(tail) == 2:
-        candidate = os.path.abspath(os.path.join(PORTAL_ROOT, 'APK:FrontEnd', tail[1]))
-        if os.path.isdir(candidate):
-            return candidate
-    return os.path.join(hour_chime.REPOSITORY_ROOT, source)
+    return os_roots.portal_source(source)
 
 
 def _tables_in(node):

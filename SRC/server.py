@@ -87,34 +87,38 @@ import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-OS_ROOT = os.path.dirname(os.path.abspath(__file__))
+# THIS FILE IS NOT IN APK:OS ANY MORE. The pod-repo split put the Python in
+# `APK:PODS/POD:APK/APK:web:OsApi/SRC/` and the trees it serves in
+# `APK:PODS/POD:APK/APK:web:Static/SRC/`, so `dirname(__file__)` is where the
+# helpers are imported from and nothing else. `os_roots` resolves the rest once,
+# for a checkout and for the image alike (APKOS_PORTAL_ROOT / APKOS_REPO_ROOT
+# override it), and every helper module reads the same answer.
+CODE_ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, CODE_ROOT)
+import os_roots                                   # noqa: E402 — needs CODE_ROOT on the path
 
 # Two roots, and they are not interchangeable.
 #
-# PORTAL_ROOT is the WebPortal directory. APK:OS, APK:FrontEnd and APK:Softapps
-# sit under it as siblings: the three trees the image copies in and this server
-# hands to a browser. The instrument library is NOT one of them any more -- it
-# is `APK:PODS/APK:BareMetal/SRC/Instruments:VISA`, off REPO_ROOT, beside the Rust
-# that reads
-# it. KOMAND_LIBRARY is the only thing here that wants it.
+# PORTAL_ROOT is the folder APK:OS, APK:FrontEnd and APK:Softapps sit under as
+# siblings: web-static's SRC/ in a checkout, the three trees the image copies in,
+# and what this server hands to a browser. The instrument library is NOT one of
+# them -- it is `APK:PODS/POD:APK/APK:data:INSTRUMENTS/SRC`, its own stack.
+# KOMAND_LIBRARY is the only thing here that wants it.
 #
-# REPO_ROOT is the checkout, three levels further up. `/repo/` in MOUNTS,
-# `/api/fs?root=repo`, the job runner's `cwd`, git_head() and project_apps() all
-# mean the repository; handed PORTAL_ROOT they would silently answer about a
-# four-folder subtree instead.
+# REPO_ROOT is the checkout. `/repo/` in MOUNTS, `/api/fs?root=repo`, the job
+# runner's `cwd`, git_head() and project_apps() all mean the repository; handed
+# PORTAL_ROOT they would silently answer about a three-folder subtree instead.
 #
 # Use PORTAL_ROOT when the thing is served to the browser, REPO_ROOT when it is
 # the checkout.
-PORTAL_ROOT = os.path.abspath(os.path.join(OS_ROOT, '..'))
+PORTAL_ROOT = os_roots.PORTAL_ROOT
+OS_ROOT = os_roots.OS_ROOT
 
-# Three up from a checkout -- confirmed, not assumed. Inside the image there is
-# no checkout: the Dockerfile lands the four trees as siblings at /app, so the
-# same arithmetic yields `/` and would hand `/repo/`, `/api/fs?root=repo` and
-# project_apps() the host filesystem. `.apk.scripts` is the directory a checkout
-# has and an image does not. Falling back to the portal is the truthful answer in
-# a container, where the portal is everything this server can see.
-_checkout = os.path.abspath(os.path.join(PORTAL_ROOT, '..', '..'))
-REPO_ROOT = _checkout if os.path.isdir(os.path.join(_checkout, '.apk.scripts')) else PORTAL_ROOT
+# Found, not counted -- see os_roots. Inside the image there is no checkout, and
+# walking up from /srv would hand `/repo/`, `/api/fs?root=repo` and
+# project_apps() the host filesystem. Falling back to the portal is the truthful
+# answer in a container, where the portal is everything this server can see.
+REPO_ROOT = os_roots.REPOSITORY_ROOT
 
 # HOST TASKS, SWITCHABLE OFF BY THE ENVIRONMENT. Three things in this process
 # reach past HTTP into the machine it runs on: the discovery sweep (ICMP and
@@ -131,10 +135,10 @@ def env_switched_off(name):
 
 
 # The discovery sweep: the loop that keeps capture points current and re-checks
-# every discovered box. Imported by path so it resolves whichever directory the
-# server was launched from, and never fatal -- without it the OS still serves
-# displays, it just cannot say when a row was last verified.
-sys.path.insert(0, OS_ROOT)
+# every discovered box. Imported from CODE_ROOT (on sys.path above) so it
+# resolves whichever directory the server was launched from, and never fatal --
+# without it the OS still serves displays, it just cannot say when a row was
+# last verified.
 try:
     import discovery_sweep
 except Exception as _sweep_error:                 # noqa: BLE001 — reported, never fatal
@@ -287,8 +291,12 @@ def source_candidates(source):
     display.json. The tab strip then said "has no frames yet", truthfully, about
     a zoo of 240 frames sitting one directory over.
 
-    So a source naming any of the four historical FrontEnd roots is re-anchored
-    to ENGINE_ROOT rather than trusted literally.
+    So a source naming any of the historical FrontEnd roots is re-anchored to
+    ENGINE_ROOT rather than trusted literally -- and, since the pod-repo split, a
+    source under ANY prefix that names `APK:FrontEnd/`, `APK:OS/` or
+    `APK:Softapps/` is re-anchored at PORTAL_ROOT too (os_roots.portal_candidates),
+    so the WebPortal spellings and the web-static one both answer in a checkout
+    and in the image.
     """
     yield source
     normalized = source.replace('\\', '/').lstrip('/')
@@ -298,6 +306,8 @@ def source_candidates(source):
             rest = normalized[len(prefix):]
             yield os.path.join(os.path.relpath(ENGINE_ROOT, REPO_ROOT), rest)
             return
+    for candidate in os_roots.portal_candidates(normalized):
+        yield os.path.relpath(candidate, REPO_ROOT)
 
 
 # ---------------------------------------------------------------- the clock
@@ -1122,19 +1132,14 @@ KOMAND_VERBS = ('set', 'rig', 'nab', 'do')
 def _komand_library():
     """The instrument library, wherever this process is running.
 
-    A checkout has it at `APK:PODS/APK:BareMetal/SRC/Instruments:VISA`; the image
-    copies it to `/app/APK:BareMetal/…`, and REPO_ROOT falls back to PORTAL_ROOT
-    there, so one literal is right in exactly one of the two. Resolved rather
-    than written, for the reason `library_root()` in the orchestrator is: a wrong
+    A checkout has it at `APK:PODS/POD:APK/APK:data:INSTRUMENTS/SRC`, its own
+    stack since the pod-repo split; an image has no checkout, and REPO_ROOT falls
+    back to PORTAL_ROOT there, so one literal is right in exactly one of the two.
+    Resolved rather than written -- by os_roots.komand_library(), which hour_chime
+    reads too -- for the reason `library_root()` in the orchestrator is: a wrong
     path here is not an error anyone sees, it is a K menu with no vocabularies.
     """
-    for base in (REPO_ROOT, PORTAL_ROOT, os.path.join(PORTAL_ROOT, '..')):
-        for rest in (('APK:PODS', 'APK:BareMetal', 'SRC', 'Instruments:VISA'),
-                     ('APK:BareMetal', 'Instruments:VISA')):
-            candidate = os.path.abspath(os.path.join(base, *rest))
-            if os.path.isdir(candidate):
-                return candidate
-    return os.path.join(REPO_ROOT, 'APK:PODS', 'APK:BareMetal', 'SRC', 'Instruments:VISA')
+    return os_roots.komand_library()
 
 
 KOMAND_LIBRARY = _komand_library()
@@ -2487,7 +2492,9 @@ APP_IGNORED_DIRS = {
 # spellings are held, for the same reason ENGINE_ROOT carries four candidates.
 APP_ROOT_SKIP = {'APK:OS', 'FrontEnd',
                  'APK:PODS/APK:audio:WebPortal/SRC/APK:OS',
-                 'APK:PODS/APK:audio:WebPortal/SRC/APK:FrontEnd'}
+                 'APK:PODS/APK:audio:WebPortal/SRC/APK:FrontEnd',
+                 'APK:PODS/POD:APK/APK:web:Static/SRC/APK:OS',
+                 'APK:PODS/POD:APK/APK:web:Static/SRC/APK:FrontEnd'}
 
 APP_MAX_DEPTH = 5
 
@@ -3650,7 +3657,9 @@ def project_apps():
 # Protocol config.ini
 # --------------------------------------------------------------------------
 
-# Every bridge keeps its settings in its own crate, at
+# Every bridge keeps its settings in its own crate. Since the pod-repo split that
+# crate is its own stack -- `APK:PODS/POD:APK/APK:plugin:<NAME>/SRC/config.ini`,
+# or `APK:lib:<NAME>/SRC/` for the libraries -- and before it was
 # <ComProtocols>/Protocol-<proto>/config.ini. The Protocols window reads them over
 # /api/config and republishes them, retained, to APK.audio/System/Config/<proto>.
 # Without this route the fetch falls through to the static handler below and comes
@@ -3662,7 +3671,11 @@ def project_apps():
 # COLON. When it resolves to nothing, `protocol_crate` returns None for all 22
 # crates that have a config.ini and every protocol tab gets a 404 that looks like
 # an unimplemented bridge. Verify this path exists before trusting a 404 here.
-COMPROTOCOLS_ROOT = os.path.join(REPO_ROOT, 'APK:PODS/APK:BareMetal/SRC')
+COMPROTOCOLS_ROOT = os_roots.POD_ROOT
+
+# The stack kinds whose SRC/ is a crate with a config.ini: `APK:<kind>:<NAME>`.
+# Matched on the folded NAME, exactly as the legacy walk below matches its token.
+PROTOCOL_STACK_KINDS = ('plugin', 'lib')
 
 # The token in the panel JSON is lower case (`dnssd`, `smpte2138`); some crate
 # folders are not (`Protocol-AVB-Milan`, `Protocol-Dante`). Match on the folded
@@ -3717,6 +3730,15 @@ def protocol_crate(proto):
     wanted = proto.lower()
     if not os.path.isdir(COMPROTOCOLS_ROOT):
         return None
+
+    # One stack, one crate: `APK:plugin:DANTE/SRC` answers `dante`.
+    for entry in sorted(os.listdir(COMPROTOCOLS_ROOT)):
+        parts = entry.split(':')
+        if (len(parts) == 3 and parts[0] == 'APK' and parts[1] in PROTOCOL_STACK_KINDS
+                and parts[2].lower() == wanted):
+            crate = os.path.join(COMPROTOCOLS_ROOT, entry, 'SRC')
+            if os.path.isfile(os.path.join(crate, 'config.ini')):
+                return crate
 
     legacy = None
     frontier = [(COMPROTOCOLS_ROOT, 1)]
@@ -4099,7 +4121,7 @@ class ApkOsHandler(BaseHTTPRequestHandler):
             f'This shell relays it from <code>{MANAGER_ORIGIN}</code>, which said: '
             f'<code>{reason}</code>.<br><br>'
             'It runs in the <code>DockTor</code> container. Start it with'
-            '<br><br><code>./"APK:PODS/Docktor/SRC/APK.audio:mount.sh"</code>'
+            '<br><br><code>./"APK:PODS/APK:Docktor/SRC/APK.audio:mount.sh"</code>'
             '<br><br>or run it on the host with<br><br>'
             '<code>python3 "APK:PODS/K8:runner.py" serve</code>'
             '</div>').encode('utf-8')
@@ -4237,9 +4259,12 @@ class ApkOsHandler(BaseHTTPRequestHandler):
         # 2026-09-05 -- `repo/APK:Softapps/TIME/GANTT`, the shallow one -- and it
         # has been unreachable since PLAN-345.01 moved `APK:Softapps` under the
         # portal: no page is served from it, so no save could arrive claiming it.
+        # The `/repo/` spelling is derived, not written: the portal has moved
+        # twice (WebPortal, then web-static), and a literal here went stale both
+        # times with nothing going red but a Save that answered 400.
         GANTT_URL_DIRS = (
             'APK:Softapps/TIME/GANTT',
-            'repo/APK:PODS/APK:audio:WebPortal/SRC/APK:Softapps/TIME/GANTT',
+            'repo/' + os.path.relpath(GANTT_PROJECTS_ROOT, REPO_ROOT).replace(os.sep, '/'),
         )
         if (not PROJECT_FILE_NAME.match(os.path.basename(relative))
                 or os.path.dirname(relative.rstrip('/')) not in GANTT_URL_DIRS
@@ -4615,7 +4640,7 @@ class ApkOsHandler(BaseHTTPRequestHandler):
             #
             # The URL is what the LIVE SITE serves -- `/APK:Softapps/SCAN/...`,
             # `/APK:OS/...` -- and deploy.py uploads to exactly those names. The
-            # folders behind them sit under APK:PODS/APK:audio:WebPortal/ and
+            # folders behind them sit under APK:PODS/POD:APK/APK:web:Static/SRC/ and
             # the URLs did not follow, so resolving only against the repository
             # root turns every built app a frame embeds into a 404. Anything the
             # portal does not hold -- /APK:Documentation/, /.apk.scripts/ -- still

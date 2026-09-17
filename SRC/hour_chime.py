@@ -80,8 +80,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-OS_ROOT = os.path.dirname(os.path.abspath(__file__))
-PORTAL_ROOT = os.path.abspath(os.path.join(OS_ROOT, '..'))
+import os_roots
 
 # FOUND, NOT COUNTED, AND THE WITNESS IS A DIRECTORY THAT STILL EXISTS.
 #
@@ -100,22 +99,14 @@ PORTAL_ROOT = os.path.abspath(os.path.join(OS_ROOT, '..'))
 # own docstring says it is written to avoid.
 #
 # The marker is `APK:PODS`: the one directory the split created, that every
-# stack lives under, and that a checkout has and an image does not. Bounded at
-# six levels, and PORTAL_ROOT stays the answer when there is no checkout above —
-# in the image the portal is everything there is to see. PLAN-760.01.
-def _repository_root(start):
-    directory = start
-    for _ in range(6):
-        if os.path.isdir(os.path.join(directory, 'APK:PODS')):
-            return directory
-        parent = os.path.dirname(directory)
-        if parent == directory:
-            break
-        directory = parent
-    return start
-
-
-REPOSITORY_ROOT = _repository_root(PORTAL_ROOT)
+# stack lives under, and that a checkout has and an image does not. PORTAL_ROOT
+# stays the answer when there is no checkout above — in the image the portal is
+# everything there is to see. PLAN-760.01. The walk now lives in os_roots,
+# because the pod-repo split took this file out of APK:OS altogether and every
+# module here has to agree on where the portal went.
+OS_ROOT = os_roots.OS_ROOT
+PORTAL_ROOT = os_roots.PORTAL_ROOT
+REPOSITORY_ROOT = os_roots.REPOSITORY_ROOT
 
 BROKER_HOST = os.environ.get('APKOS_BROKER_HOST', '127.0.0.1')
 BROKER_PORT = int(os.environ.get('APKOS_BROKER_PORT', '1883'))
@@ -171,15 +162,9 @@ def komand_library():
 
     Resolved rather than written, for the reason `server._komand_library` is: a
     wrong path here is not an error anybody sees, it is a bench that never
-    chimes and never says why.
+    chimes and never says why. One resolver for both: os_roots.
     """
-    for base in (REPOSITORY_ROOT, PORTAL_ROOT, os.path.join(PORTAL_ROOT, '..')):
-        for rest in (('APK:PODS', 'APK:BareMetal', 'SRC', 'Instruments:VISA'),
-                     ('APK:BareMetal', 'Instruments:VISA')):
-            candidate = os.path.abspath(os.path.join(base, *rest))
-            if os.path.isdir(candidate):
-                return candidate
-    return os.path.join(REPOSITORY_ROOT, 'APK:PODS', 'APK:BareMetal', 'SRC', 'Instruments:VISA')
+    return os_roots.komand_library()
 
 
 def console_source():
@@ -197,20 +182,12 @@ def console_source():
                 manifest = json.load(fh)
         except (OSError, ValueError):
             manifest = {}
-    source = manifest.get('source') or ('APK:PODS/APK:audio:WebPortal/'
+    source = manifest.get('source') or ('APK:PODS/POD:APK/APK:web:Static/SRC/'
                                         'APK:FrontEnd/Gui_Frames/7_Device_Consoles')
-    for base in (REPOSITORY_ROOT, PORTAL_ROOT):
-        candidate = os.path.abspath(os.path.join(base, source))
-        if os.path.isdir(candidate):
-            return candidate
-    # Re-rooted at whichever FrontEnd is actually here: the image drops the
-    # `APK:PODS/APK:audio:WebPortal` prefix and lands the trees as siblings.
-    tail = source.split('APK:FrontEnd/', 1)
-    if len(tail) == 2:
-        candidate = os.path.abspath(os.path.join(PORTAL_ROOT, 'APK:FrontEnd', tail[1]))
-        if os.path.isdir(candidate):
-            return candidate
-    return os.path.join(REPOSITORY_ROOT, source)
+    # As written from the checkout, then re-rooted at whichever APK:FrontEnd is
+    # actually here: the image drops the checkout prefix and lands the trees as
+    # siblings, and a manifest written before a move still names the old one.
+    return os_roots.portal_source(source)
 
 
 # --------------------------------------------------------------------------

@@ -13,7 +13,7 @@ checkout path, it is the only spelling a request ever carries. PLAN-960.01. That
 M4350 itself: the switch's REST API is same-origin to nobody, and the password
 must not reach a browser. So the page asks this module, and this module runs
 `netgear-cli` — the Rust binary at
-`APK:PODS/APK:BareMetal/SRC/Vendors/Netgear/apkaudio-netgear` — once per question
+`APK:PODS/POD:APK/APK:plugin:NETGEAR/SRC/apkaudio-netgear` — once per question
 and hands back what it printed.
 
 WHAT THIS OWNS
@@ -38,7 +38,7 @@ sentence instead of failing as hardware. PLAN-505.01.
 THE INVENTORY IS MULTI-VENDOR AND THIS MODULE IS NOT. The bench carries three
 Netgear M4350s and one TRENDnet TEG-240WS, and the second one has no REST API
 to log into — its only machine-readable interface is SNMPv2c, read by
-`trendnet-agent` at `APK:PODS/APK:BareMetal/SRC/Vendors/TRENDnet/apkaudio-trendnet`
+`trendnet-agent` at `APK:PODS/POD:APK/APK:plugin:TRENDNET/SRC/apkaudio-trendnet`
 and
 published on the DataBus, never through this module. So every row carries a
 `vendor` word and `vendor_of()` is the branch in front of every call into the
@@ -89,8 +89,11 @@ import re
 import subprocess
 from datetime import datetime
 
-OS_ROOT = os.path.dirname(os.path.abspath(__file__))
-PORTAL_ROOT = os.path.abspath(os.path.join(OS_ROOT, '..'))
+import os_roots
+
+# Not this file's folder: APK:Softapps is web-static's. See os_roots.
+OS_ROOT = os_roots.OS_ROOT
+PORTAL_ROOT = os_roots.PORTAL_ROOT
 
 
 def _checkout_root(start):
@@ -125,7 +128,7 @@ def _checkout_root(start):
 # Falls back to the portal root, which is where the pre-split layout put it, so
 # a checkout without the marker degrades to the old behaviour instead of to a
 # crash on import.
-REPOSITORY_ROOT = _checkout_root(OS_ROOT) or PORTAL_ROOT
+REPOSITORY_ROOT = _checkout_root(os_roots.CODE_ROOT) or PORTAL_ROOT
 
 APP_ROOT = os.path.join(PORTAL_ROOT, 'APK:Softapps/Networking/Switch')
 CONFIG_DIRECTORY = os.path.join(APP_ROOT, 'config')
@@ -177,8 +180,8 @@ NATIVE_VENDOR = 'netgear'
 # file that names a live topic without holding a bus client is what
 # `check.sh bushonesty` reports, correctly: this module has no MQTT client and
 # is never going to grow one.
-VENDOR_CRATE = 'APK:PODS/APK:BareMetal/SRC/Vendors/{vendor_dir}/apkaudio-{vendor}'
-VENDOR_DIRS = {'trendnet': 'TRENDnet', 'netgear': 'Netgear'}
+VENDOR_CRATE = 'APK:PODS/POD:APK/APK:plugin:{vendor_dir}/SRC/apkaudio-{vendor}'
+VENDOR_DIRS = {'trendnet': 'TRENDNET', 'netgear': 'NETGEAR'}
 
 
 def vendor_of(switch):
@@ -362,7 +365,7 @@ CLI_TIMEOUT_S = 30
 # --------------------------------------------------------------------------
 
 CRATE_DIRECTORY = os.path.join(
-    REPOSITORY_ROOT, 'APK:PODS/APK:BareMetal/SRC/Vendors/Netgear/apkaudio-netgear')
+    REPOSITORY_ROOT, 'APK:PODS/POD:APK/APK:plugin:NETGEAR/SRC/apkaudio-netgear')
 
 # Where cargo puts things, asked once and remembered. The answer cannot change
 # while this process runs -- it is a setting in a file, not a fact about a build
@@ -600,7 +603,7 @@ def run_cli(argv):
     binary = cli_binary()
     if not binary:
         return {'error': 'netgear-cli is not built. Run: cargo build --release '
-                         '-p apkaudio-netgear (from APK:PODS/APK:BareMetal)'}
+                         '-p apkaudio-netgear (from APK:PODS/POD:APK/APK:plugins:Build/SRC)'}
 
     username, password = credentials()
     if not password:

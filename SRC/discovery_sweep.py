@@ -65,12 +65,15 @@ except Exception as _candidates_error:            # noqa: BLE001 — reported, n
     network_candidates = None
     print(f'⚠️  [SWEEP] candidates not available: {_candidates_error}')
 
-OS_ROOT = os.path.dirname(os.path.abspath(__file__))
-# Three levels up, not one: this file sits in the WebPortal container's
-# APK:OS/ rather than at the repository root. Every use below is a script
-# in .apk.scripts/ or a cwd for one, so it is the CHECKOUT that is wanted
-# here and not the portal beside it.
-REPOSITORY_ROOT = os.path.abspath(os.path.join(OS_ROOT, '..', '..', '..'))
+import os_roots
+
+# Not this file's folder: the display trees are web-static's. See os_roots.
+OS_ROOT = os_roots.OS_ROOT
+# The CHECKOUT, found rather than counted: this file sits in
+# APK:web:OsApi/SRC/, four rungs below the repository root, and every use below
+# is a script in .apk.scripts/ or a cwd for one, so it is the checkout that is
+# wanted here and not the portal beside it.
+REPOSITORY_ROOT = os_roots.REPOSITORY_ROOT
 BUILDER_PATH = os.path.join(REPOSITORY_ROOT, '.apk.scripts', 'build_capture_points.py')
 
 # How often the whole bench is asked. A minute is chosen against what the answer
