@@ -1,5 +1,5 @@
 # APK.audio — os-api image: SRC/server.py, the OS shell's API, on a bridge.
-#   docker compose -f 'APK:PODS/POD:APK/APK:web:OsApi/Docker/docker-compose.yml' build
+#   docker compose -f 'APK:PODS/POD:APK_THIN/APK:web:OsApi/Docker/docker-compose.yml' build
 # Until this file, NOTHING started server.py: every compose and image skipped it
 # and it ran by hand on :8080, so the OS's half of the API existed only on the
 # machine somebody had typed `python3 server.py` into. PLAN-3314.01.
@@ -22,21 +22,22 @@ FROM python:3.12-slim
 RUN pip install --no-cache-dir "paho-mqtt>=2,<3"
 
 # TWO REPOSITORIES, TWO FOLDERS. The Python is this stack's SRC/; the trees it
-# serves are APK:web:Static's SRC/{APK:FrontEnd,APK:OS}. PORTAL_ROOT is the
+# serves are APK:web:Frontend-Assets's SRC/{APK:FrontEnd,APK:OS}. PORTAL_ROOT is the
 # folder holding APK:OS, and os_roots.py resolves it — APKOS_PORTAL_ROOT below
 # names it outright, so the code sits at a colon-free path of its own and no
 # `..` count has to match a checkout. server.py resolves APK:FrontEnd
 # (ENGINE_ROOT) and APK:Softapps under PORTAL_ROOT exactly as in a checkout.
 WORKDIR /srv/portal
 
-COPY ["APK:PODS/POD:APK/APK:web:Static/SRC/APK:FrontEnd", "/srv/portal/APK:FrontEnd"]
-COPY ["APK:PODS/POD:APK/APK:web:Static/SRC/APK:OS",       "/srv/portal/APK:OS"]
-COPY ["APK:PODS/POD:APK/APK:web:OsApi/SRC",               "/srv/os-api"]
+COPY ["PODS/POD:THIN/web:Frontend-Assets/SRC/FrontEnd", "/srv/portal/FrontEnd"]
+COPY ["PODS/POD:THIN/OS",                                   "/srv/portal/OS"]
+COPY ["PODS/POD:THICK/INSTRUMENTS",                         "/srv/portal/Instruments"]
+COPY ["PODS/POD:THIN/web:OsApi/SRC",                       "/srv/os-api"]
 
 # THE TWO STORES server.py WRITES, on colon-free mount points. A volume TARGET
 # may not contain a colon — compose re-serialises the mount into
 # source:target:mode and the daemon refuses it (see APK:BareMetal's compose) —
-# and server.py's paths are fixed under APK:OS and APK:Softapps. So the volumes
+# and server.py's paths are fixed under OS and Softapps. So the volumes
 # mount at /data/* and the repository paths are symlinks to them; safe_join
 # compares abspath, not realpath, so a write through the link stays "inside".
 # Built here, with the tracked contents moved in first, because a named volume
@@ -45,15 +46,19 @@ COPY ["APK:PODS/POD:APK/APK:web:OsApi/SRC",               "/srv/os-api"]
 # drops out of the registry. The GANTT store starts empty — TIME/GANTT's own
 # files are web-static's to serve.
 RUN useradd --system --uid 10001 --home-dir /srv/portal apkos \
-    && mkdir -p /data/gantt "/srv/portal/APK:Softapps/TIME" \
-    && mv "/srv/portal/APK:OS/Artifacts" /data/artifacts \
-    && ln -s /data/artifacts "/srv/portal/APK:OS/Artifacts" \
-    && ln -s /data/gantt "/srv/portal/APK:Softapps/TIME/GANTT" \
-    && chown -R apkos /data "/srv/portal/APK:OS/system"
+    && ln -s /srv/portal/OS /srv/portal/APK:OS \
+    && ln -s /srv/portal/FrontEnd /srv/portal/APK:FrontEnd \
+    && mkdir -p /data/gantt "/srv/portal/Softapps/TIME" \
+    && ln -s /srv/portal/Softapps /srv/portal/APK:Softapps \
+    && mv "/srv/portal/OS/Artifacts" /data/artifacts \
+    && ln -s /data/artifacts "/srv/portal/OS/Artifacts" \
+    && ln -s /data/gantt "/srv/portal/Softapps/TIME/GANTT" \
+    && chown -R apkos /data "/srv/portal/OS/system" "/srv/portal/Instruments"
 
 USER apkos
 
 ENV APKOS_PORTAL_ROOT=/srv/portal \
+    APKOS_KOMAND_LIBRARY=/srv/portal/Instruments \
     APKOS_NO_SWEEP=1 \
     APKOS_NO_NETGEAR=1 \
     APKOS_NO_TIMEDATECTL=1 \

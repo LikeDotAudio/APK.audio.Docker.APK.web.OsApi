@@ -2,12 +2,12 @@
 
 `SRC/server.py` as a container: `Portal-OsApi`, image `portal-os-api:local`, python slim on the bridge.
 It answers the OS shell's API under `/api/os/*` (and, for older callers, the unprefixed `/api/*`) behind
-[APK:web:Gateway](../APK:web:Gateway/).
+[APK:web:Traffic-Router](../APK:web:Traffic-Router/).
 
 | | |
 |---|---|
 | **Recipe** | `Docker/Dockerfile`, `Docker/docker-compose.yml`, `Docker/docker-compose.host.yml` |
-| **Source** | `SRC/` (this repository — https://github.com/LikeDotAudio/APK.audio.Docker.APK.web.OsApi.git) — `server.py` and its helpers; `os_roots.py` finds the trees. The trees it serves, `APK:OS` and `APK:FrontEnd`, are `APK:web:Static/SRC/` (not copied here: web-static serves the same trees) |
+| **Source** | `SRC/` (this repository — https://github.com/LikeDotAudio/APK.audio.Docker.APK.web.OsApi.git) — `server.py` and its helpers; `os_roots.py` finds the trees. The trees it serves, `APK:OS` and `APK:FrontEnd`, are `APK:web:Frontend-Assets/SRC/` (not copied here: web-static serves the same trees) |
 | **Build context** | repo root — trimmed by `<repo>/.dockerignore`, the one ignore file both compose's BuildKit and a plain `docker build` read |
 | **Publishes** | no ports; the gateway is the only way in |
 | **In the image** | code at `/srv/os-api`, trees at `/srv/portal/{APK:OS,APK:FrontEnd}`, `APKOS_PORTAL_ROOT=/srv/portal` |

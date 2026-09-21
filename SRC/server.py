@@ -19,6 +19,12 @@ spelling the shell uses so the WebPortal gateway can route it here):
   GET  /api/search           -> every panel, instance and connection, flattened
                                 (&rebuild=1 walks the folders again)
   GET  /api/komands          -> komand vocabularies grouped into skills
+  GET  /api/devices          -> every discovered device, folded from its sightings.
+                                Each one carries the port it answers on AND the
+                                API it answers there — see `instrument_api_for`
+  GET  /api/instrument/api   -> one instrument's whole command surface, sorted into
+                                Get, Set, Nab, Rig and Do (&model=X [&family=Y]);
+                                with no model, the catalogue of every model held
   GET  /api/engine/scripts   -> ordered widget-engine script manifest
   GET  /api/fs?path=X        -> real filesystem listing for the Folder Navigator
   GET  /api/file?path=X      -> read one file (text/json)
@@ -88,8 +94,8 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # THIS FILE IS NOT IN APK:OS ANY MORE. The pod-repo split put the Python in
-# `APK:PODS/POD:APK/APK:web:OsApi/SRC/` and the trees it serves in
-# `APK:PODS/POD:APK/APK:web:Static/SRC/`, so `dirname(__file__)` is where the
+# `APK:PODS/POD:APK_THIN/APK:web:OsApi/SRC/` and the trees it serves in
+# `APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/`, so `dirname(__file__)` is where the
 # helpers are imported from and nothing else. `os_roots` resolves the rest once,
 # for a checkout and for the image alike (APKOS_PORTAL_ROOT / APKOS_REPO_ROOT
 # override it), and every helper module reads the same answer.
@@ -1314,6 +1320,153 @@ def komand_skills():
 
 
 # --------------------------------------------------------------------------
+# EVERY INSTRUMENT ANSWERS AN API, AND THE LIBRARY IS WHERE IT IS WRITTEN DOWN.
+#
+# `<Family>/<Model>/<Model>.api.json` holds the whole command surface of one
+# instrument, sorted into KOMAND's verbs -- `set` writes one parameter, `nab`
+# (and its `get` alias) reads one back, `rig` configures several at once, `do`
+# fires a zero-argument action. A device found on the wire names its MODEL and
+# little else, so the model string is the whole of the join: index it once here
+# and both halves of the question -- "what can this model do" and "what can
+# THIS BOX do" -- are answered off the same table rather than two walks that
+# can disagree.
+_API_INDEX = {'stamp': None, 'models': None}
+
+
+def instrument_api_index(rebuild=False):
+    """model (upper-cased) -> {'model', 'family', 'path'}, for the whole library.
+
+    Kept on the modification time of the library root rather than a timer: it is
+    a checked-in tree that changes when somebody regenerates it, which is an
+    event on disk, not a duration.
+    """
+    if not os.path.isdir(KOMAND_LIBRARY):
+        return {}
+    try:
+        stamp = os.stat(KOMAND_LIBRARY).st_mtime
+    except OSError:
+        stamp = None
+    if not rebuild and _API_INDEX['models'] is not None and _API_INDEX['stamp'] == stamp:
+        return _API_INDEX['models']
+
+    models = {}
+    for family in sorted(os.listdir(KOMAND_LIBRARY)):
+        if family.startswith(('.', '_')):
+            continue
+        family_dir = os.path.join(KOMAND_LIBRARY, family)
+        if not os.path.isdir(family_dir):
+            continue
+        for model in sorted(os.listdir(family_dir)):
+            path = os.path.join(family_dir, model, f'{model}.api.json')
+            if not os.path.isfile(path):
+                continue
+            found = {'model': model, 'family': family, 'path': path}
+            models.setdefault(model.strip().upper(), found)
+            # AND UNDER WHATEVER THE BOX CALLS ITSELF. The folder is a catalogue
+            # spelling and `*IDN?` is a wire spelling; where the two differ the
+            # api.json says so out loud in `aliases` (see IDN_ALIASES in
+            # generate_device_apis.py). `setdefault`, so an alias can never
+            # displace a real model of the same name -- a catalogue entry
+            # outranks something else's nickname for it.
+            data = load_json_file(path, None)
+            if isinstance(data, dict):
+                for alias in data.get('aliases') or []:
+                    key = str(alias).strip().upper()
+                    if key:
+                        models.setdefault(key, found)
+    _API_INDEX['stamp'] = stamp
+    _API_INDEX['models'] = models
+    return models
+
+
+def instrument_api_url(model, family):
+    """The one address this server serves a model's API on."""
+    return ('/api/instrument/api?model=' + urllib.parse.quote(model) +
+            '&family=' + urllib.parse.quote(family))
+
+
+def instrument_api_for(model):
+    """The API block a discovered box carries, or a refusal that says why not.
+
+    NEVER OMITTED AND NEVER GUESSED AT. A device that named no model, and a
+    model the library has never been taught, both come back as `known: false`
+    carrying the reason -- because a device list where the API key is sometimes
+    absent cannot be read as "this box has no API" or "nobody looked" without
+    going and looking, and one that silently substitutes a near-enough model
+    would hand out commands the instrument in the rack does not answer.
+    """
+    name = str(model or '').strip()
+    if not name:
+        return {'known': False, 'model': '', 'why': 'the row named no model'}
+    found = instrument_api_index().get(name.upper())
+    if not found:
+        return {'known': False, 'model': name,
+                'why': f'no {name}.api.json in the instrument library'}
+
+    data = load_json_file(found['path'], None)
+    if not isinstance(data, dict):
+        return {'known': False, 'model': name,
+                'why': f'{os.path.basename(found["path"])} would not parse'}
+    return {
+        'known': True,
+        'model': found['model'],
+        'family': found['family'],
+        'manufacturer': data.get('manufacturer', ''),
+        'notes': data.get('notes', ''),
+        'channels': data.get('channels'),
+        'verbs': sorted(data.get('endpoints', {})),
+        'summary': data.get('summary', {}),
+        'url': instrument_api_url(found['model'], found['family']),
+    }
+
+
+def device_api(model=None, family=None):
+    """One instrument's whole API, or the index of every instrument that has one.
+
+    With `model`, the `<Model>.api.json` itself -- every Get, Set, Nab, Rig and
+    Do the box answers. Without, the catalogue: one line per model, with the
+    address its full definition is served on.
+    """
+    if not os.path.isdir(KOMAND_LIBRARY):
+        return {'error': f'no library at {KOMAND_LIBRARY}'}, 404
+
+    models = instrument_api_index()
+    if model:
+        found = models.get(str(model).strip().upper())
+        if found and family:
+            fam_str = str(family).strip()
+            if fam_str.lower() not in ('visa', 'scpi', 'all', '') and fam_str.upper() != found['family'].upper():
+                if os.path.isdir(os.path.join(KOMAND_LIBRARY, fam_str)):
+                    found = None
+        if not found:
+            where = f' in family {family}' if family else ''
+            return {'error': f'device model {model} not found in library{where}'}, 404
+        data = load_json_file(found['path'], None)
+        if data is None:
+            return {'error': f'could not load api for {found["model"]}'}, 500
+        return data, 200
+
+    # BY PATH, because the index is keyed by every name a model answers to and
+    # an alias is a second key onto one file. The catalogue counts instruments,
+    # not spellings: `8903B` and `HP_8903B` are one box in the rack.
+    unique = {found['path']: found for found in models.values()}
+    index = []
+    for found in sorted(unique.values(), key=lambda f: (f['family'], f['model'])):
+        data = load_json_file(found['path'], None)
+        if not isinstance(data, dict):
+            continue
+        index.append({
+            'model': found['model'],
+            'family': found['family'],
+            'manufacturer': data.get('manufacturer', ''),
+            'notes': data.get('notes', ''),
+            'summary': data.get('summary', {}),
+            'api_url': instrument_api_url(found['model'], found['family']),
+        })
+    return {'devices': index, 'count': len(index)}, 200
+
+
+# --------------------------------------------------------------------------
 # Module manifest — the shell discovers its own code by walking folders, the
 # same way it discovers displays. Adding a function folder is enough.
 # --------------------------------------------------------------------------
@@ -2493,8 +2646,8 @@ APP_IGNORED_DIRS = {
 APP_ROOT_SKIP = {'APK:OS', 'FrontEnd',
                  'APK:PODS/APK:audio:WebPortal/SRC/APK:OS',
                  'APK:PODS/APK:audio:WebPortal/SRC/APK:FrontEnd',
-                 'APK:PODS/POD:APK/APK:web:Static/SRC/APK:OS',
-                 'APK:PODS/POD:APK/APK:web:Static/SRC/APK:FrontEnd'}
+                 'APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/APK:OS',
+                 'APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/APK:FrontEnd'}
 
 APP_MAX_DEPTH = 5
 
@@ -3294,6 +3447,18 @@ def fold_devices(devices):
         primary['controls'] = controls
         primary['console'] = primary['console'] or next(
             (m['console'] for m in members if m['console']), None)
+        # THE API SURVIVES THE FOLD, for the reason the controls do. Primacy is
+        # decided on whether a row can be driven and how full it is, not on
+        # whether it happened to carry a model string: the mDNS sighting of an
+        # instrument names a hostname and the VISA sighting of the same box
+        # names `34401A`, and which of the two wins primacy is an accident of
+        # the walk. If any member resolved to a library API, the device has it.
+        if not primary['api'].get('known'):
+            for member in members[1:]:
+                if member['api'].get('known'):
+                    primary['api'] = member['api']
+                    primary['model'] = primary['model'] or member['model']
+                    break
         # STATUS AND LAST SEEN STAY THE PRIMARY'S and are not reconciled. Two
         # sightings of one device disagreeing about when it was last heard is a
         # fact about the two hunters' cadences; picking the newer would print a
@@ -3335,6 +3500,7 @@ def discovered_devices():
         row = entry['row']
         proto, category, key = device_identity(prefix)
         console = index.get(prefix)
+        model = str(row.get('model') or '').strip()
         devices.append({
             'prefix': prefix,
             'protocol': proto,
@@ -3342,6 +3508,17 @@ def discovered_devices():
             'key': key,
             'name': first_field(row, DEVICE_NAME_KEYS) or key,
             'address': first_field(row, DEVICE_ADDRESS_KEYS),
+            # THE PORT, AND WHAT ANSWERS ON IT. A box is found at a port --
+            # `GPIB #10`, `VXI-11 (:111)`, a serial device node -- and the
+            # instant it is found, the command surface it answers there is
+            # known, because the model it declared names a file in the library.
+            # Carried on every device, every time the list is read, so that
+            # "discovered" and "addressable" are never two separate questions.
+            'port': str(row.get('port') or '').strip(),
+            'resource': str(row.get('resource') or '').strip(),
+            'model': model,
+            'manufacturer': str(row.get('manufacturer') or '').strip(),
+            'api': instrument_api_for(model),
             'status': str(row.get('status') or row.get('_row_state') or '').strip(),
             'last_seen': str(row.get('last_seen') or '').strip(),
             'mac': str(row.get('mac') or '').strip(),
@@ -3371,6 +3548,14 @@ def discovered_devices():
         'sightings': sightings,
         'folded': sightings - len(devices),
         'unresolved': refusals,
+        # HOW MANY OF THEM CAN BE TOLD WHAT TO DO, and the models that could
+        # not be. `unknown_models` is the work list for the instrument library:
+        # every name here is a box on the bench answering commands nobody has
+        # written down yet. Kept as names rather than a count, because a count
+        # cannot be acted on.
+        'with_api': sum(1 for d in devices if d['api'].get('known')),
+        'unknown_models': sorted({d['model'] for d in devices
+                                  if d['model'] and not d['api'].get('known')}),
         'at': int(time.time()),
     }
     _DEVICES['fingerprint'] = fingerprint
@@ -3658,7 +3843,7 @@ def project_apps():
 # --------------------------------------------------------------------------
 
 # Every bridge keeps its settings in its own crate. Since the pod-repo split that
-# crate is its own stack -- `APK:PODS/POD:APK/APK:plugin:<NAME>/SRC/config.ini`,
+# crate is its own stack -- `APK:PODS/POD:APK_THICK/APK:plugin:<NAME>/SRC/config.ini`,
 # or `APK:lib:<NAME>/SRC/` for the libraries -- and before it was
 # <ComProtocols>/Protocol-<proto>/config.ini. The Protocols window reads them over
 # /api/config and republishes them, retained, to APK.audio/System/Config/<proto>.
@@ -4556,6 +4741,91 @@ class ApkOsHandler(BaseHTTPRequestHandler):
         if path == '/api/komands':
             return self.send_json(komand_skills())
 
+        if path in ('/api/instrument/api', '/api/device/api', '/api/instruments/api',
+                    '/api/instrument', '/api/instruments') or \
+           path.startswith('/api/instrument/') or path.startswith('/api/instruments/') or \
+           path.startswith('/api/device/'):
+            prefix = None
+            for pfx in ('/api/instrument/', '/api/instruments/', '/api/device/'):
+                if path.startswith(pfx):
+                    prefix = pfx
+                    break
+
+            sub = path[len(prefix):].strip('/') if prefix else ''
+            parts = [p for p in sub.split('/') if p]
+
+            if not parts or parts == ['api']:
+                model = (qs.get('model') or [''])[0]
+                family = (qs.get('family') or [''])[0]
+                body, code = device_api(model, family)
+                return self.send_json(body, code)
+
+            family = None
+            model = None
+            action = None
+            command = None
+
+            if len(parts) == 1:
+                p0 = parts[0]
+                if p0.endswith('.api.json'):
+                    model = p0[:-9]
+                else:
+                    model = p0
+            elif len(parts) == 2:
+                p0, p1 = parts[0], parts[1]
+                idx = instrument_api_index()
+                if p0.upper() in idx:
+                    model = p0
+                    action = p1
+                else:
+                    family = p0
+                    if p1.endswith('.api.json'):
+                        model = p1[:-9]
+                    else:
+                        model = p1
+            elif len(parts) == 3:
+                family, model, action = parts[0], parts[1], parts[2]
+            elif len(parts) >= 4:
+                family, model, action, command = parts[0], parts[1], parts[2], parts[3]
+
+            if not action or action.endswith('.api.json'):
+                body, code = device_api(model, family)
+                return self.send_json(body, code)
+
+            if action == 'health':
+                body, code = device_api(model, family)
+                if code != 200:
+                    return self.send_json(body, code)
+                return self.send_json({
+                    'ok': True,
+                    'model': body.get('model', model),
+                    'family': body.get('family', family),
+                    'status': 'online',
+                    'health': 'healthy'
+                })
+
+            idx = instrument_api_index()
+            found = idx.get(str(model).strip().upper()) if model else None
+            if found and os.path.isfile(os.path.join(os.path.dirname(found['path']), action)):
+                return self.send_file(os.path.join(os.path.dirname(found['path']), action))
+
+            if action in ('nab', 'get', 'set', 'rig', 'do'):
+                body, code = device_api(model, family)
+                if code != 200:
+                    return self.send_json(body, code)
+                endpoints = body.get('endpoints', {})
+                cmd_def = endpoints.get(action, {}).get(command) if command else None
+                return self.send_json({
+                    'ok': True,
+                    'model': body.get('model', model),
+                    'family': body.get('family', family),
+                    'verb': action,
+                    'command': command,
+                    'endpoint': cmd_def
+                })
+
+            return self.send_json({'error': f'no such instrument endpoint: {path}'}, 404)
+
         if path == '/api/engine/scripts':
             return self.send_json({'scripts': engine_scripts(),
                                    'available': os.path.isdir(ENGINE_ROOT)})
@@ -4640,7 +4910,7 @@ class ApkOsHandler(BaseHTTPRequestHandler):
             #
             # The URL is what the LIVE SITE serves -- `/APK:Softapps/SCAN/...`,
             # `/APK:OS/...` -- and deploy.py uploads to exactly those names. The
-            # folders behind them sit under APK:PODS/POD:APK/APK:web:Static/SRC/ and
+            # folders behind them sit under APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/ and
             # the URLs did not follow, so resolving only against the repository
             # root turns every built app a frame embeds into a 404. Anything the
             # portal does not hold -- /APK:Documentation/, /.apk.scripts/ -- still
@@ -4708,6 +4978,33 @@ class ApkOsHandler(BaseHTTPRequestHandler):
         if path == '/api/device/command':
             body, status = device_command(payload)
             return self.send_json(body, status)
+
+        if path.startswith('/api/instrument/') or path.startswith('/api/instruments/'):
+            prefix = '/api/instrument/' if path.startswith('/api/instrument/') else '/api/instruments/'
+            sub = path[len(prefix):].strip('/')
+            parts = [p for p in sub.split('/') if p]
+            family = None
+            model = None
+            action = None
+            command = None
+            if len(parts) == 3:
+                family, model, action = parts[0], parts[1], parts[2]
+            elif len(parts) >= 4:
+                family, model, action, command = parts[0], parts[1], parts[2], parts[3]
+            body, code = device_api(model, family)
+            if code != 200:
+                return self.send_json(body, code)
+            endpoints = body.get('endpoints', {})
+            cmd_def = endpoints.get(action, {}).get(command) if command else None
+            return self.send_json({
+                'ok': True,
+                'model': body.get('model', model),
+                'family': body.get('family', family),
+                'verb': action,
+                'command': command,
+                'payload': payload,
+                'endpoint': cmd_def
+            })
 
         if path == '/api/discovery/sweep':
             # Ask for one now. The loop is already running; this only wakes it,

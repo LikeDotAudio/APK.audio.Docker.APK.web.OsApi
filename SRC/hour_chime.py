@@ -182,7 +182,7 @@ def console_source():
                 manifest = json.load(fh)
         except (OSError, ValueError):
             manifest = {}
-    source = manifest.get('source') or ('APK:PODS/POD:APK/APK:web:Static/SRC/'
+    source = manifest.get('source') or ('APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/'
                                         'APK:FrontEnd/Gui_Frames/7_Device_Consoles')
     # As written from the checkout, then re-rooted at whichever APK:FrontEnd is
     # actually here: the image drops the checkout prefix and lands the trees as

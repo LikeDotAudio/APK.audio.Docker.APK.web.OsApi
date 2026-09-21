@@ -13,7 +13,7 @@ checkout path, it is the only spelling a request ever carries. PLAN-960.01. That
 M4350 itself: the switch's REST API is same-origin to nobody, and the password
 must not reach a browser. So the page asks this module, and this module runs
 `netgear-cli` — the Rust binary at
-`APK:PODS/POD:APK/APK:plugin:NETGEAR/SRC/apkaudio-netgear` — once per question
+`APK:PODS/POD:APK_THICK/APK:plugin:NETGEAR/SRC/apkaudio-netgear` — once per question
 and hands back what it printed.
 
 WHAT THIS OWNS
@@ -38,7 +38,7 @@ sentence instead of failing as hardware. PLAN-505.01.
 THE INVENTORY IS MULTI-VENDOR AND THIS MODULE IS NOT. The bench carries three
 Netgear M4350s and one TRENDnet TEG-240WS, and the second one has no REST API
 to log into — its only machine-readable interface is SNMPv2c, read by
-`trendnet-agent` at `APK:PODS/POD:APK/APK:plugin:TRENDNET/SRC/apkaudio-trendnet`
+`trendnet-agent` at `APK:PODS/POD:APK_THICK/APK:plugin:TRENDNET/SRC/apkaudio-trendnet`
 and
 published on the DataBus, never through this module. So every row carries a
 `vendor` word and `vendor_of()` is the branch in front of every call into the
@@ -180,7 +180,7 @@ NATIVE_VENDOR = 'netgear'
 # file that names a live topic without holding a bus client is what
 # `check.sh bushonesty` reports, correctly: this module has no MQTT client and
 # is never going to grow one.
-VENDOR_CRATE = 'APK:PODS/POD:APK/APK:plugin:{vendor_dir}/SRC/apkaudio-{vendor}'
+VENDOR_CRATE = 'APK:PODS/POD:APK_THICK/APK:plugin:{vendor_dir}/SRC/apkaudio-{vendor}'
 VENDOR_DIRS = {'trendnet': 'TRENDNET', 'netgear': 'NETGEAR'}
 
 
@@ -365,7 +365,7 @@ CLI_TIMEOUT_S = 30
 # --------------------------------------------------------------------------
 
 CRATE_DIRECTORY = os.path.join(
-    REPOSITORY_ROOT, 'APK:PODS/POD:APK/APK:plugin:NETGEAR/SRC/apkaudio-netgear')
+    REPOSITORY_ROOT, 'APK:PODS/POD:APK_THICK/APK:plugin:NETGEAR/SRC/apkaudio-netgear')
 
 # Where cargo puts things, asked once and remembered. The answer cannot change
 # while this process runs -- it is a setting in a file, not a fact about a build
@@ -603,7 +603,7 @@ def run_cli(argv):
     binary = cli_binary()
     if not binary:
         return {'error': 'netgear-cli is not built. Run: cargo build --release '
-                         '-p apkaudio-netgear (from APK:PODS/POD:APK/APK:plugins:Build/SRC)'}
+                         '-p apkaudio-netgear (from APK:PODS/POD:APK_THICK/APK:discovery/SRC)'}
 
     username, password = credentials()
     if not password:
