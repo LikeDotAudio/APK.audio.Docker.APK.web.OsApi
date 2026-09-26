@@ -17,9 +17,12 @@ three things on a cadence:
 
     DERIVE     the capture points from the discovery snapshots, so a device the
                scan found five seconds ago has its points before anybody looks.
-    VALIDATE   every point that carries an address — one ICMP echo per BOX, not
-               per point, and the kernel's neighbour table for the MAC that
-               answered — so `status` is a measurement rather than a memory.
+    VALIDATE   every point that carries an address — one reachability verdict
+               per BOX, not per point, read off plugin:PING's documents on the
+               bus (its echo and ARP, and the MAC that answered) — so `status`
+               is a measurement rather than a memory. This process sends no
+               packet itself: that host work moved to the plugin with the
+               capability for it (PLAN-3316.01).
     REPORT     the rows on the bus and the sweep itself on `SWEEP_TOPIC`, with
                `next_at` in it, so a panel can count down to the next one
                instead of leaving a reader wondering whether anything is still
@@ -67,6 +70,14 @@ except Exception as _candidates_error:            # noqa: BLE001 — reported, n
 
 import os_roots
 
+# The reachability plugin:PING publishes. Soft, like every optional import here:
+# without it the sweep still derives points, and every verdict says it cannot tell.
+try:
+    import bus_readings
+except Exception as _readings_error:              # noqa: BLE001 — reported, never fatal
+    bus_readings = None
+    print(f'⚠️  [SWEEP] bus readings not available: {_readings_error}')
+
 # Not this file's folder: the display trees are web-static's. See os_roots.
 OS_ROOT = os_roots.OS_ROOT
 # The CHECKOUT, found rather than counted: this file sits in
@@ -103,8 +114,9 @@ SWEEP_INTERVAL_S = int(os.environ.get('APKOS_SWEEP_INTERVAL', '60'))
 #                          weekend comes back on a Monday -- but at the slower
 #                          rate, since the answer has been the same for hours.
 #
-# Measured against cost, not taste: these are ICMP echoes at PROBE_WORKERS
-# concurrency, and the dead set is by definition the small one.
+# Measured against cost, not taste: each is now a dictionary lookup in
+# bus_readings (plugin:PING does the echoing), and the dead set is by definition
+# the small one.
 LIVE_INTERVAL_S = int(os.environ.get('APKOS_SWEEP_LIVE_INTERVAL', '300'))
 DEAD_FRESH_INTERVAL_S = int(os.environ.get('APKOS_SWEEP_DEAD_FRESH_INTERVAL', '30'))
 DEAD_INTERVAL_S = int(os.environ.get('APKOS_SWEEP_DEAD_INTERVAL', '60'))
@@ -216,43 +228,37 @@ def host_of(address):
 
 
 def ping(host):
-    """One echo. Returns (alive, rtt_ms, note); alive is None if ping is absent."""
-    try:
-        result = subprocess.run(
-            ['ping', '-c', '1', '-n', '-W', str(PROBE_TIMEOUT_S), host],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            timeout=PROBE_TIMEOUT_S + 2)
-    except FileNotFoundError:
-        return None, None, 'no ping on this host'
-    except subprocess.TimeoutExpired:
-        return False, None, 'ping did not return'
+    """Is this box there? Returns (alive, rtt_ms, note); alive is None if nobody can tell.
 
-    text = result.stdout.decode('utf-8', 'replace')
-    if result.returncode != 0:
-        last = text.strip().splitlines()[-1] if text.strip() else 'no reply'
-        return False, None, last
-
-    match = re.search(r'time[=<]([\d.]+)\s*ms', text)
-    return True, (float(match.group(1)) if match else None), ''
+    READ OFF THE BUS, NOT ASKED. This was `ping -c 1` from inside the web
+    server — host work in the one process a browser talks to, which is why the
+    `os-api` container had to switch the whole sweep off (PLAN-3316.01). The
+    question is plugin:PING's whole job: it echoes and ARPs every local address
+    each minute from a container that holds NET_RAW and nothing else, and says
+    each host that answers at `System/Protocols/ping/Device/{ip}`. So this asks
+    `bus_readings`, which holds that word and how old it is. "Cannot tell" (the
+    plugin is silent, the address is outside what it sweeps) stays None — never
+    a confident False about a bench nobody looked at.
+    """
+    if bus_readings is None:
+        return None, None, 'bus_readings is not available, so nothing can say'
+    alive, rtt_ms, note, _mac = bus_readings.READINGS.reachability(host)
+    return alive, rtt_ms, note
 
 
 def neighbour_mac(host):
-    """The MAC the kernel currently has for this address, if any.
+    """The MAC plugin:PING read for this address when it last answered, if any.
 
-    Read rather than asked for: the echo above is what put the entry there. Only
+    From the same document as the echo — ping reads the kernel's neighbour
+    table after its sweep, and ARP-replies carry the MAC directly. Only
     meaningful on the same segment — a box behind a router resolves to the
     router — which is why it is COMPARED against a MAC the scan recorded and
     never reported as identity on its own.
     """
-    try:
-        result = subprocess.run(['ip', 'neigh', 'show', host],
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=2)
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    if bus_readings is None:
         return None
-    match = re.search(r'lladdr\s+([0-9a-fA-F:]{17})',
-                      result.stdout.decode('utf-8', 'replace'))
-    return match.group(1).lower() if match else None
+    alive, _rtt, _note, mac = bus_readings.READINGS.reachability(host)
+    return mac.lower() if (alive and mac) else None
 
 
 def probe(address, expected_mac=''):

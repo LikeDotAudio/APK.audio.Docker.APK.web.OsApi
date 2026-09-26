@@ -126,15 +126,18 @@ OS_ROOT = os_roots.OS_ROOT
 # answer in a container, where the portal is everything this server can see.
 REPO_ROOT = os_roots.REPOSITORY_ROOT
 
-# HOST TASKS, SWITCHABLE OFF BY THE ENVIRONMENT. Three things in this process
-# reach past HTTP into the machine it runs on: the discovery sweep (ICMP and
-# `ip neigh`), the netgear-cli runs, and `timedatectl`. On a bench that is the
-# point. In the WebPortal's `os-api` container it is not -- that container is on
-# a bridge network with no capabilities, where an ICMP sweep sees only the bridge
-# and `timedatectl` reports a clock that is not the bench's -- so compose turns
-# them off here rather than letting them answer confidently about the wrong
-# machine. Flags, not deletions: the host-side home for these is PLAN-3316.01.
-#   APKOS_NO_SWEEP=1  APKOS_NO_NETGEAR=1  APKOS_NO_TIMEDATECTL=1  APKOS_NO_CHIME=1
+# HOST TASKS, SWITCHABLE OFF BY THE ENVIRONMENT. The ICMP echo, `ip neigh` and
+# the netgear-cli READS are no longer here: plugin:PING and netgear-agent do that
+# work from their own containers and this process reads their documents off the
+# bus (bus_readings.py, PLAN-3316.01 step 6.5). What still reaches past HTTP:
+#   APKOS_NO_SWEEP=1        the sweep loop — it rebuilds capture-point panels with
+#                           .apk.scripts builders, which need a checkout
+#   APKOS_NO_NETGEAR=1      the one switch WRITE (`netgear-cli set`, logged);
+#                           reads keep working off the bus
+#   APKOS_NO_TIMEDATECTL=1  `timedatectl`, which in a container is not the bench's clock
+#   APKOS_NO_CHIME=1        the hour chime
+# In the WebPortal's `os-api` container all four are set, rather than letting
+# them answer confidently about the wrong machine.
 def env_switched_off(name):
     """True when `name` is set to anything but an empty/0/false/no value."""
     return os.environ.get(name, '').strip().lower() not in ('', '0', 'false', 'no', 'off')
@@ -169,21 +172,20 @@ except Exception as _groups_error:                # noqa: BLE001 — reported, n
     device_groups = None
     print(f'⚠️  [GROUPS] not available: {_groups_error}')
 
-# The Network display's back half — the switch inventory and the netgear-cli
-# runs behind it. Imported the same way and for the same reason: without it the
-# OS still serves every other display, and the one window that needs it says so
-# with a 501 rather than the server failing to start.
-if env_switched_off('APKOS_NO_NETGEAR'):
-    # Same 501 as a failed import, on purpose: the Network display already says
-    # what that means, and a container has no netgear-cli to run anyway.
+# The Network display's back half — the switch inventory, and the switch reads
+# netgear-agent publishes on the bus. Imported the same way and for the same
+# reason: without it the OS still serves every other display, and the one window
+# that needs it says so with a 501 rather than the server failing to start.
+# APKOS_NO_NETGEAR no longer removes the module: reads come off the bus in any
+# process, and the flag now switches off only the one write that still runs
+# `netgear-cli` on the host (netgear_switches.WRITES_ENABLED).
+try:
+    import netgear_switches
+    if not netgear_switches.WRITES_ENABLED:
+        print('    [NETGEAR] writes off (APKOS_NO_NETGEAR) — reads come off the bus')
+except Exception as _netgear_error:               # noqa: BLE001 — reported, never fatal
     netgear_switches = None
-    print('    [NETGEAR] off (APKOS_NO_NETGEAR) — /api/netgear/* answers 501')
-else:
-    try:
-        import netgear_switches
-    except Exception as _netgear_error:           # noqa: BLE001 — reported, never fatal
-        netgear_switches = None
-        print(f'⚠️  [NETGEAR] not available: {_netgear_error}')
+    print(f'⚠️  [NETGEAR] not available: {_netgear_error}')
 
 # What is probably on the far end of each interface, before anything is asked.
 # Vendor-neutral and the reason the Network display is never empty: the switch
@@ -209,8 +211,15 @@ except Exception as _names_error:                 # noqa: BLE001 — reported, n
 # layouts. If every candidate goes stale, ENGINE_ROOT points at nothing and every
 # frames display answers "Widget engine not available" -- so verify a path exists
 # before adding or removing one here.
+# The second candidate is the pod-root checkout: PORTAL_ROOT is PODS/POD:THIN
+# there, and the engine is web:Frontend-Assets's SRC/FrontEnd (PLAN-3328.01).
+# Without it a checkout fell through to a PORTAL_ROOT/APK:FrontEnd that does not
+# exist, and the builder wrote an empty engine list. The image still resolves on
+# the first candidate, its /srv/portal/APK:FrontEnd symlink.
 ENGINE_ROOT = next(
     (c for c in (os.path.join(PORTAL_ROOT, 'APK:FrontEnd'),
+                 os.path.join(PORTAL_ROOT, 'web:Frontend-Assets', 'SRC', 'FrontEnd'),
+                 os.path.join(PORTAL_ROOT, 'FrontEnd'),
                  os.path.join(REPO_ROOT, 'FrontEnd'),
                  os.path.join(PORTAL_ROOT, 'APK:Softapps', 'APK.audio', 'FrontEnd'),
                  os.path.join(REPO_ROOT, 'apps', 'APK.audio', 'FrontEnd'))
@@ -1583,7 +1592,7 @@ SOUND_SITE_AGENT = 'Midi/site/agent/sound-agent.js'
 # Sequencer, so a page holding it must not hold `fx.js` too — the second load
 # re-registers every plugin and resets the desk's units. The host plays through
 # the desk and draws nothing, so it takes the engines alone.
-SAMPLER_PORTAL = 'APK:Softapps/SAMPLE and PLAY/'
+SAMPLER_PORTAL = 'APK:Softapps/AUDIO/AUDIO.Sampler/'
 SOUND_SITE_PACKAGES = {
     'host': [SAMPLER_PORTAL + 'dist/fx.js'],
     'mixer': [SAMPLER_PORTAL + 'vendor/react.production.min.js',
@@ -2647,7 +2656,16 @@ APP_ROOT_SKIP = {'APK:OS', 'FrontEnd',
                  'APK:PODS/APK:audio:WebPortal/SRC/APK:OS',
                  'APK:PODS/APK:audio:WebPortal/SRC/APK:FrontEnd',
                  'APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/APK:OS',
-                 'APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/APK:FrontEnd'}
+                 'APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/APK:FrontEnd',
+                 # The pod-root spellings of the same two (PLAN-3328.01) ...
+                 'PODS/POD:THIN/OS',
+                 'PODS/POD:THIN/web:Frontend-Assets/SRC/FrontEnd',
+                 # ... and the compatibility shim: three TRACKED symlinks back into
+                 # POD:THIN (APK:OS, APK:FrontEnd, APK:Softapps/AUDIO.Sampler). They
+                 # must stay, because Heartbeat's `include_str!` compiles through
+                 # the APK:OS one. But walked, they list the OS and the engine a
+                 # second time as applications.
+                 'PODS/POD:THICK/APK:web:Frontend-Assets'}
 
 APP_MAX_DEPTH = 5
 
@@ -2783,7 +2801,7 @@ def poke_host_of(address):
 
 
 def poke_ping(host):
-    """One echo. Returns (alive, rtt_ms, note)."""
+    """Is it there? plugin:PING's word off the bus (discovery_sweep.ping). Returns (alive, rtt_ms, note)."""
     if discovery_sweep:
         return discovery_sweep.ping(host)
     return None, None, 'the sweep module is not available, so nothing can ping'

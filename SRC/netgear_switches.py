@@ -13,8 +13,19 @@ checkout path, it is the only spelling a request ever carries. PLAN-960.01. That
 M4350 itself: the switch's REST API is same-origin to nobody, and the password
 must not reach a browser. So the page asks this module, and this module runs
 `netgear-cli` — the Rust binary at
-`APK:PODS/POD:APK_THICK/APK:plugin:NETGEAR/SRC/apkaudio-netgear` — once per question
-and hands back what it printed.
+`PODS/POD:THICK/plugin/plugin:NETGEAR/SRC/apkaudio-netgear` — for a WRITE only.
+
+READS COME OFF THE BUS (PLAN-3316.01 step 6.5). `netgear-agent`, the same
+crate's daemon, runs one container per switch (plugin:NETGEAR, profile
+`switches`, APK_NETGEAR_HOST) and publishes every endpoint the display reads,
+retained, at `APK.audio/System/Protocols/netgear/Device/{host}/{leaf}` with the
+switch's body verbatim. So a read here is a lookup in `bus_readings`, composed
+into exactly what `netgear-cli <command>` would have printed — no subprocess, no
+login and no credential in this process. The ONE thing still run on the host is
+`netgear-cli set`, the logged, human-confirmed write: the agent is read-only by
+design (agent.rs header) and a bus write path is an owner decision (the plugin
+API is read-only today). APKOS_NO_NETGEAR=1 switches that write off and leaves
+every read working.
 
 WHAT THIS OWNS
   · the inventory        `APK:Softapps/Networking/Switch/config/switches.json`
@@ -38,7 +49,7 @@ sentence instead of failing as hardware. PLAN-505.01.
 THE INVENTORY IS MULTI-VENDOR AND THIS MODULE IS NOT. The bench carries three
 Netgear M4350s and one TRENDnet TEG-240WS, and the second one has no REST API
 to log into — its only machine-readable interface is SNMPv2c, read by
-`trendnet-agent` at `APK:PODS/POD:APK_THICK/APK:plugin:TRENDNET/SRC/apkaudio-trendnet`
+`trendnet-agent` at `PODS/POD:THICK/plugin/plugin:TRENDNET/SRC/apkaudio-trendnet`
 and
 published on the DataBus, never through this module. So every row carries a
 `vendor` word and `vendor_of()` is the branch in front of every call into the
@@ -91,6 +102,22 @@ from datetime import datetime
 
 import os_roots
 
+# netgear-agent's leaves, held by the one bus subscriber in this process. Soft:
+# without it every read says so, and the inventory still answers.
+try:
+    import bus_readings
+except Exception as _readings_error:              # noqa: BLE001 — reported, never fatal
+    bus_readings = None
+    print(f'⚠️  [NETGEAR] bus readings not available: {_readings_error}')
+
+
+def _switched_off(name):
+    return os.environ.get(name, '').strip().lower() not in ('', '0', 'false', 'no', 'off')
+
+
+# The write path is the only host work left here; see the module header.
+WRITES_ENABLED = not _switched_off('APKOS_NO_NETGEAR')
+
 # Not this file's folder: APK:Softapps is web-static's. See os_roots.
 OS_ROOT = os_roots.OS_ROOT
 PORTAL_ROOT = os_roots.PORTAL_ROOT
@@ -130,7 +157,16 @@ def _checkout_root(start):
 # crash on import.
 REPOSITORY_ROOT = _checkout_root(os_roots.CODE_ROOT) or PORTAL_ROOT
 
-APP_ROOT = os.path.join(PORTAL_ROOT, 'APK:Softapps/Networking/Switch')
+# WHERE THE SWITCH APP IS NOW, THEN WHERE IT WAS. The Softapps tree was
+# regrouped (`Softapps/HARDWARE_AND_NETWORK/NETWORKING/SWITCH`), and this path
+# still named `APK:Softapps/Networking/Switch`, so the inventory read as empty
+# and every switch as "no such switch". The first folder that exists wins; the
+# new layout is the default when neither does.
+_APP_CANDIDATES = (
+    os.path.join(PORTAL_ROOT, 'Softapps', 'HARDWARE_AND_NETWORK', 'NETWORKING', 'SWITCH'),
+    os.path.join(PORTAL_ROOT, 'APK:Softapps', 'Networking', 'Switch'),
+)
+APP_ROOT = next((p for p in _APP_CANDIDATES if os.path.isdir(p)), _APP_CANDIDATES[0])
 CONFIG_DIRECTORY = os.path.join(APP_ROOT, 'config')
 SWITCHES_FILE = os.path.join(CONFIG_DIRECTORY, 'switches.json')
 PUSHLOG_FILE = os.path.join(CONFIG_DIRECTORY, 'pushlog.json')
@@ -152,6 +188,28 @@ COMMANDS = {
     'config': 'config',
     'qos': 'qos',
     'vlans': 'vlans',
+}
+
+# Which netgear-agent leaf answers each read, and — for the three reads that
+# are compositions — which leaves under which keys. The keys on the right of a
+# composition are `netgear-cli`'s own (src/main.rs run_vlans/run_qos/run_config),
+# so the display reads the same object either way. `login` is answered from the
+# agent's `state` leaf: a login is exactly what that leaf reports on.
+COMMAND_LEAVES = {
+    'device-info': 'device',
+    'ports': 'ports-config',
+    'port-status': 'ports-vendor',
+    'neighbors': 'neighbors',
+    'poe': 'poe',
+    'lag': 'lag',
+}
+COMMAND_COMPOSITIONS = {
+    'vlans': (None, {'networks': 'networks', 'port_status': 'ports-vendor'}),
+    'qos': (None, {'profile_templates': 'profile-templates', 'networks': 'networks',
+                   'port_status': 'ports-vendor'}),
+    'config': ('full_config', {'device_info': 'device', 'port_config': 'ports-config',
+                               'port_status': 'ports-vendor', 'neighbors': 'neighbors',
+                               'poe_config': 'poe', 'lag_config': 'lag'}),
 }
 
 # The vendors this inventory can describe, and the ONE of them this module can
@@ -180,7 +238,7 @@ NATIVE_VENDOR = 'netgear'
 # file that names a live topic without holding a bus client is what
 # `check.sh bushonesty` reports, correctly: this module has no MQTT client and
 # is never going to grow one.
-VENDOR_CRATE = 'APK:PODS/POD:APK_THICK/APK:plugin:{vendor_dir}/SRC/apkaudio-{vendor}'
+VENDOR_CRATE = 'PODS/POD:THICK/plugin/plugin:{vendor_dir}/SRC/apkaudio-{vendor}'
 VENDOR_DIRS = {'trendnet': 'TRENDNET', 'netgear': 'NETGEAR'}
 
 
@@ -365,7 +423,7 @@ CLI_TIMEOUT_S = 30
 # --------------------------------------------------------------------------
 
 CRATE_DIRECTORY = os.path.join(
-    REPOSITORY_ROOT, 'APK:PODS/POD:APK_THICK/APK:plugin:NETGEAR/SRC/apkaudio-netgear')
+    REPOSITORY_ROOT, 'PODS/POD:THICK/plugin/plugin:NETGEAR/SRC/apkaudio-netgear')
 
 # Where cargo puts things, asked once and remembered. The answer cannot change
 # while this process runs -- it is a setting in a file, not a fact about a build
@@ -603,7 +661,7 @@ def run_cli(argv):
     binary = cli_binary()
     if not binary:
         return {'error': 'netgear-cli is not built. Run: cargo build --release '
-                         '-p apkaudio-netgear (from APK:PODS/POD:APK_THICK/APK:discovery/SRC)'}
+                         '-p apkaudio-netgear (from PODS/POD:THICK/discovery/SRC)'}
 
     username, password = credentials()
     if not password:
@@ -712,8 +770,73 @@ def remove_switch(switch_id):
     return {'status': 'deleted', 'id': switch_id}, 200
 
 
+def _agent_missing(host, leaf):
+    return (f'netgear-agent has not published `{leaf}` for {host}. Start it for '
+            f'this switch: APK_NETGEAR_HOST={host} with the `switches` profile '
+            f'(PODS/POD:THICK/plugin/plugin:NETGEAR). Reads come off the bus now; '
+            f'this server no longer logs into switches.')
+
+
+def _leaf(host, leaf):
+    """(data, meta) for one leaf, or (None, error text)."""
+    if bus_readings is None:
+        return None, 'bus_readings is not available in this process'
+    envelope, age = bus_readings.READINGS.netgear_leaf(host, leaf)
+    if envelope is None:
+        return None, _agent_missing(host, leaf)
+    meta = {'leaf': leaf, 'at': envelope.get('at'), 'age_s': int(age),
+            'stale': age > bus_readings.NETGEAR_FRESH_S}
+    return envelope.get('data'), meta
+
+
+def read_from_bus(host, command):
+    """What `netgear-cli <command> --host <host>` would print, from the bus.
+
+    Every answer carries `_bus` — which leaves it came from, when the switch
+    said them and whether that is older than NETGEAR_FRESH_S — because a port
+    table read off a retained topic is the switch's last word, not its word now.
+    """
+    if bus_readings is None:
+        return {'error': 'bus_readings is not available in this process'}
+    state, _age = bus_readings.READINGS.netgear_leaf(host, 'state')
+    if command == 'login':
+        if state is None:
+            return {'error': _agent_missing(host, 'state')}
+        if not state.get('reachable'):
+            return {'error': state.get('error') or 'the agent could not log in',
+                    '_bus': {'leaf': 'state', 'at': state.get('at')}}
+        return {'status': 'ok', 'host': host, 'authenticated': True,
+                '_bus': {'leaf': 'state', 'at': state.get('at')}}
+
+    if command in COMMAND_LEAVES:
+        data, meta = _leaf(host, COMMAND_LEAVES[command])
+        if data is None:
+            return {'error': meta}
+        result = dict(data) if isinstance(data, dict) else {'data': data}
+        result['_bus'] = meta
+        if state is not None and not state.get('reachable'):
+            meta['switch_unreachable'] = state.get('error') or True
+        return result
+
+    kind, keys = COMMAND_COMPOSITIONS[command]
+    result = {'host': host}
+    if kind:
+        result['type'] = kind
+    metas = []
+    for key, leaf in keys.items():
+        data, meta = _leaf(host, leaf)
+        if data is None:
+            return {'error': meta}
+        result[key] = data
+        metas.append(meta)
+    result['_bus'] = {'leaves': metas, 'stale': any(m['stale'] for m in metas)}
+    if state is not None and not state.get('reachable'):
+        result['_bus']['switch_unreachable'] = state.get('error') or True
+    return result
+
+
 def read_switch(switch_id, command):
-    """One read against one switch, snapshotted."""
+    """One read against one switch, off the bus, snapshotted."""
     if command not in COMMANDS:
         return {'error': f'unknown command: {command}'}, 400
 
@@ -723,17 +846,11 @@ def read_switch(switch_id, command):
     refusal = foreign_vendor(switch)
     if refusal:
         return refusal
-    # BEFORE the CLI, not after its timeout. A row for another building is not
-    # a switch that refused a login, and thirty seconds of `netgear-cli` cannot
-    # tell the two apart — this can, from the row's own `network` word.
-    elsewhere = off_network(switch)
-    if elsewhere:
-        return elsewhere
     host = str(switch.get('host') or '')
     if not HOST_OK.match(host):
         return {'error': f'{switch_id} has an unusable host: {host}'}, 400
 
-    result = run_cli([COMMANDS[command], host])
+    result = read_from_bus(host, command)
     if command == 'device-info' and 'error' not in result:
         adopt_identity(switch_id, result)
     save_snapshot(switch, command, result)
@@ -744,7 +861,15 @@ def read_switch(switch_id, command):
 
 
 def push_config(switch_id, payload):
-    """One write to one switch, logged before it is answered."""
+    """One write to one switch, logged before it is answered.
+
+    The one call in this module that still runs a program on the host — see the
+    header. Off with APKOS_NO_NETGEAR=1, where it answers 501 before the push
+    log records an attempt that could never have been made.
+    """
+    if not WRITES_ENABLED:
+        return {'error': 'writes to a switch are off in this process '
+                         '(APKOS_NO_NETGEAR). Reads still come off the bus.'}, 501
     body = payload or {}
     endpoint = str(body.get('endpoint') or '')
     if not ENDPOINT_OK.match(endpoint):
