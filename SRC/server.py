@@ -25,6 +25,9 @@ spelling the shell uses so the WebPortal gateway can route it here):
   GET  /api/instrument/api   -> one instrument's whole command surface, sorted into
                                 Get, Set, Nab, Rig and Do (&model=X [&family=Y]);
                                 with no model, the catalogue of every model held
+  GET  /api/instrument/status -> one discovered box, by &protocol= &resource=
+  GET  /api/instrument/gui   -> a bare page to drive that one box (instrument_page)
+  POST /api/instrument/send  -> one command on that box's Write topic, reply off Read
   GET  /api/engine/scripts   -> ordered widget-engine script manifest
   GET  /api/fs?path=X        -> real filesystem listing for the Folder Navigator
   GET  /api/file?path=X      -> read one file (text/json)
@@ -127,7 +130,7 @@ OS_ROOT = os_roots.OS_ROOT
 REPO_ROOT = os_roots.REPOSITORY_ROOT
 
 # HOST TASKS, SWITCHABLE OFF BY THE ENVIRONMENT. The ICMP echo, `ip neigh` and
-# the netgear-cli READS are no longer here: plugin:PING and netgear-agent do that
+# the netgear-cli READS are no longer here: PLUGIN:PING and netgear-agent do that
 # work from their own containers and this process reads their documents off the
 # bus (bus_readings.py, PLAN-3316.01 step 6.5). What still reaches past HTTP:
 #   APKOS_NO_SWEEP=1        the sweep loop — it rebuilds capture-point panels with
@@ -205,6 +208,20 @@ try:
 except Exception as _names_error:                 # noqa: BLE001 — reported, never fatal
     device_names = None
     print(f'⚠️  [NAMES] not available: {_names_error}')
+# Device consoles as the devices present them on the bus, mirrored to a folder
+# so the readers below that walk a console tree still have one to walk.
+try:
+    import device_panels
+except Exception as _panels_error:                # noqa: BLE001 — reported, never fatal
+    device_panels = None
+    print(f'⚠️  [PANELS] not available: {_panels_error}')
+# One discovered box's status, a bare GUI for it, and a way to send it one
+# command -- the second and third of its three links (the spec is the first).
+try:
+    import instrument_page
+except Exception as _inst_page_error:             # noqa: BLE001 — reported, never fatal
+    instrument_page = None
+    print(f'⚠️  [INSTRUMENT PAGE] not available: {_inst_page_error}')
 # The widget engine tree, resolved to the first candidate that exists so a
 # checkout of any layout serves /engine/* instead of 503-ing every frame.
 # `APK:FrontEnd` under the portal is where it lives; the three below are earlier
@@ -640,6 +657,13 @@ def list_displays():
             # surface switches on; the note is the only thing that makes the flag
             # mean "designed, reasoned, waiting on a named blocker" rather than
             # "broken".
+            # THE DEVICES DRAW THIS ONE. A frames display naming `"panels"`
+            # grafts in every device panel retained under
+            # APK.audio/System/Gui/Panels/ whose placement starts with this
+            # value (OS/Apps/Frames/bus-panels). The panels are published by
+            # the orchestrator on the thick node, not walked from a folder, so
+            # the shell is the only thing that reads them.
+            'panels': manifest.get('panels') or '',
             'pending': bool(manifest.get('pending')),
             'pendingNote': manifest.get('pendingNote') or '',
             # Draws `⟳` on the desktop: a tree a builder owns and has not run.
@@ -1208,10 +1232,11 @@ def komand_skills():
     if not os.path.isdir(KOMAND_LIBRARY):
         return {'skills': [], 'models': [], 'errors': [f'no library at {KOMAND_LIBRARY}']}
 
-    for family in sorted(os.listdir(KOMAND_LIBRARY)):
-        family_directory = os.path.join(KOMAND_LIBRARY, family)
-        if not os.path.isdir(family_directory) or family.startswith(('.', '_')):
+    for folder in sorted(os.listdir(KOMAND_LIBRARY)):
+        family_directory = os.path.join(KOMAND_LIBRARY, folder)
+        if not os.path.isdir(family_directory) or folder.startswith(('.', '_')):
             continue
+        family = os_roots.family_name(folder)
         for model in sorted(os.listdir(family_directory)):
             path = os.path.join(family_directory, model, f'{model}.komand')
             if not os.path.isfile(path):
@@ -1359,12 +1384,13 @@ def instrument_api_index(rebuild=False):
         return _API_INDEX['models']
 
     models = {}
-    for family in sorted(os.listdir(KOMAND_LIBRARY)):
-        if family.startswith(('.', '_')):
+    for folder in sorted(os.listdir(KOMAND_LIBRARY)):
+        if folder.startswith(('.', '_')):
             continue
-        family_dir = os.path.join(KOMAND_LIBRARY, family)
+        family_dir = os.path.join(KOMAND_LIBRARY, folder)
         if not os.path.isdir(family_dir):
             continue
+        family = os_roots.family_name(folder)
         for model in sorted(os.listdir(family_dir)):
             path = os.path.join(family_dir, model, f'{model}.api.json')
             if not os.path.isfile(path):
@@ -1445,7 +1471,7 @@ def device_api(model=None, family=None):
         if found and family:
             fam_str = str(family).strip()
             if fam_str.lower() not in ('visa', 'scpi', 'all', '') and fam_str.upper() != found['family'].upper():
-                if os.path.isdir(os.path.join(KOMAND_LIBRARY, fam_str)):
+                if os.path.isdir(os_roots.family_directory(KOMAND_LIBRARY, fam_str)):
                     found = None
         if not found:
             where = f' in family {family}' if family else ''
@@ -2801,7 +2827,7 @@ def poke_host_of(address):
 
 
 def poke_ping(host):
-    """Is it there? plugin:PING's word off the bus (discovery_sweep.ping). Returns (alive, rtt_ms, note)."""
+    """Is it there? PLUGIN:PING's word off the bus (discovery_sweep.ping). Returns (alive, rtt_ms, note)."""
     if discovery_sweep:
         return discovery_sweep.ping(host)
     return None, None, 'the sweep module is not available, so nothing can ping'
@@ -3486,6 +3512,19 @@ def fold_devices(devices):
     return folded, refusals
 
 
+def device_consoles_source():
+    """The console tree this process may walk.
+
+    A Device Consoles display that names `"panels"` is drawn by the devices
+    themselves off the bus (OS/Apps/Frames/bus-panels), so its own walk is empty
+    and the consoles are `device_panels`' mirror of what is presented right now.
+    """
+    manifest = read_manifest(os.path.join(OS_ROOT, DEVICE_CONSOLES_FOLDER))
+    if manifest.get('panels') and device_panels is not None:
+        return device_panels.PANELS.consoles()
+    return display_source(DEVICE_CONSOLES_FOLDER, manifest)
+
+
 def discovered_devices():
     """Every addressable discovered device, with whatever will drive it.
 
@@ -3493,8 +3532,7 @@ def discovered_devices():
     """
     discovered = display_source(DISCOVERED_FOLDER, read_manifest(
         os.path.join(OS_ROOT, DISCOVERED_FOLDER)))
-    consoles = display_source(DEVICE_CONSOLES_FOLDER, read_manifest(
-        os.path.join(OS_ROOT, DEVICE_CONSOLES_FOLDER)))
+    consoles = device_consoles_source()
 
     fingerprint = device_tree_fingerprint((discovered, consoles))
     if _DEVICES['fingerprint'] == fingerprint and _DEVICES['report'] is not None:
@@ -4759,6 +4797,22 @@ class ApkOsHandler(BaseHTTPRequestHandler):
         if path == '/api/komands':
             return self.send_json(komand_skills())
 
+        if path in ('/api/instrument/status', '/api/instrument/gui'):
+            if not instrument_page:
+                return self.send_json({'error': 'the instrument page module is not available'}, 501)
+            if path.endswith('/status'):
+                return self.send_json(instrument_page.status(
+                    (qs.get('protocol') or [''])[0], (qs.get('resource') or [''])[0],
+                    (qs.get('model') or [''])[0]))
+            body = instrument_page.gui_html(qs).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         if path in ('/api/instrument/api', '/api/device/api', '/api/instruments/api',
                     '/api/instrument', '/api/instruments') or \
            path.startswith('/api/instrument/') or path.startswith('/api/instruments/') or \
@@ -4985,6 +5039,17 @@ class ApkOsHandler(BaseHTTPRequestHandler):
             body, status = file_document(payload)
             return self.send_json(body, status)
 
+        if path == '/api/name-devices':
+            # Label a frame tree the shell built from device panels on the bus
+            # (OS/Apps/Frames/bus-panels). The same `name_devices` pass the
+            # server's own walks get, so a published device and a walked one
+            # wear the same name. Read-only: the tree comes back annotated.
+            if not isinstance(payload, dict):
+                return self.send_json({'error': 'a frame tree is an object'}, 400)
+            if device_names is not None:
+                device_names.name_devices(payload)
+            return self.send_json(payload)
+
         if path == '/api/big-picture':
             body, status = save_big_picture(payload)
             return self.send_json(body, status)
@@ -4995,6 +5060,12 @@ class ApkOsHandler(BaseHTTPRequestHandler):
 
         if path == '/api/device/command':
             body, status = device_command(payload)
+            return self.send_json(body, status)
+
+        if path == '/api/instrument/send':
+            if not instrument_page:
+                return self.send_json({'error': 'the instrument page module is not available'}, 501)
+            body, status = instrument_page.send(payload)
             return self.send_json(body, status)
 
         if path.startswith('/api/instrument/') or path.startswith('/api/instruments/'):
@@ -5342,6 +5413,11 @@ def main():
         print('                  at any address but localhost, so a password-protected')
         print('                  OBS deck cannot be reached from a bench. Fix with:')
         print('                      python3 ".apk.scripts/make_bench_cert.py"')
+
+    if device_panels is not None:
+        device_panels.PANELS.start()
+        print(f'    Consoles    : presented by the devices at {device_panels.PANELS_ROOT}/+, '
+              f'mirrored to {device_panels.PANELS.directory}')
 
     if discovery_sweep and not args.no_sweep:
         state = discovery_sweep.start()

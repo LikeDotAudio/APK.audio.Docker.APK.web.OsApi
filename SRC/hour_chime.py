@@ -182,6 +182,15 @@ def console_source():
                 manifest = json.load(fh)
         except (OSError, ValueError):
             manifest = {}
+    # Drawn by the devices themselves: the consoles are whatever is presented
+    # on the bus right now, mirrored by `device_panels`. See server's
+    # `device_consoles_source`, which this matches.
+    if manifest.get('panels'):
+        try:
+            import device_panels
+            return device_panels.PANELS.consoles()
+        except Exception:                            # noqa: BLE001 — fall through to a file tree
+            pass
     source = manifest.get('source') or ('APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/'
                                         'APK:FrontEnd/Gui_Frames/7_Device_Consoles')
     # As written from the checkout, then re-rooted at whichever APK:FrontEnd is

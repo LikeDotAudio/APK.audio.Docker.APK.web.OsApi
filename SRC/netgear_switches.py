@@ -13,10 +13,10 @@ checkout path, it is the only spelling a request ever carries. PLAN-960.01. That
 M4350 itself: the switch's REST API is same-origin to nobody, and the password
 must not reach a browser. So the page asks this module, and this module runs
 `netgear-cli` — the Rust binary at
-`PODS/POD:THICK/plugin/plugin:NETGEAR/SRC/apkaudio-netgear` — for a WRITE only.
+`PODS/POD:THICK/plugin/PLUGIN:NETGEAR/SRC/apkaudio-netgear` — for a WRITE only.
 
 READS COME OFF THE BUS (PLAN-3316.01 step 6.5). `netgear-agent`, the same
-crate's daemon, runs one container per switch (plugin:NETGEAR, profile
+crate's daemon, runs one container per switch (PLUGIN:NETGEAR, profile
 `switches`, APK_NETGEAR_HOST) and publishes every endpoint the display reads,
 retained, at `APK.audio/System/Protocols/netgear/Device/{host}/{leaf}` with the
 switch's body verbatim. So a read here is a lookup in `bus_readings`, composed
@@ -49,7 +49,7 @@ sentence instead of failing as hardware. PLAN-505.01.
 THE INVENTORY IS MULTI-VENDOR AND THIS MODULE IS NOT. The bench carries three
 Netgear M4350s and one TRENDnet TEG-240WS, and the second one has no REST API
 to log into — its only machine-readable interface is SNMPv2c, read by
-`trendnet-agent` at `PODS/POD:THICK/plugin/plugin:TRENDNET/SRC/apkaudio-trendnet`
+`trendnet-agent` at `PODS/POD:THICK/plugin/PLUGIN:TRENDNET/SRC/apkaudio-trendnet`
 and
 published on the DataBus, never through this module. So every row carries a
 `vendor` word and `vendor_of()` is the branch in front of every call into the
@@ -238,7 +238,7 @@ NATIVE_VENDOR = 'netgear'
 # file that names a live topic without holding a bus client is what
 # `check.sh bushonesty` reports, correctly: this module has no MQTT client and
 # is never going to grow one.
-VENDOR_CRATE = 'PODS/POD:THICK/plugin/plugin:{vendor_dir}/SRC/apkaudio-{vendor}'
+VENDOR_CRATE = 'PODS/POD:THICK/plugin/PLUGIN:{vendor_dir}/SRC/apkaudio-{vendor}'
 VENDOR_DIRS = {'trendnet': 'TRENDNET', 'netgear': 'NETGEAR'}
 
 
@@ -423,7 +423,7 @@ CLI_TIMEOUT_S = 30
 # --------------------------------------------------------------------------
 
 CRATE_DIRECTORY = os.path.join(
-    REPOSITORY_ROOT, 'PODS/POD:THICK/plugin/plugin:NETGEAR/SRC/apkaudio-netgear')
+    REPOSITORY_ROOT, 'PODS/POD:THICK/plugin/PLUGIN:NETGEAR/SRC/apkaudio-netgear')
 
 # Where cargo puts things, asked once and remembered. The answer cannot change
 # while this process runs -- it is a setting in a file, not a fact about a build
@@ -773,7 +773,7 @@ def remove_switch(switch_id):
 def _agent_missing(host, leaf):
     return (f'netgear-agent has not published `{leaf}` for {host}. Start it for '
             f'this switch: APK_NETGEAR_HOST={host} with the `switches` profile '
-            f'(PODS/POD:THICK/plugin/plugin:NETGEAR). Reads come off the bus now; '
+            f'(PODS/POD:THICK/plugin/PLUGIN:NETGEAR). Reads come off the bus now; '
             f'this server no longer logs into switches.')
 
 

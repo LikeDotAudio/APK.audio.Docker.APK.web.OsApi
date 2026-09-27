@@ -136,6 +136,25 @@ def komand_library():
     return os.path.join(REPOSITORY_ROOT, 'PODS', 'POD:THICK', 'INSTRUMENTS')
 
 
+# A bench family's FOLDER is `INSTRUMENT:<Family>`; its NAME is `<Family>`.
+# The name is what a skill, an API index row and a URL carry -- the prefix
+# never leaves the directory. A bare `<Family>/` folder still reads.
+FAMILY_PREFIX = 'INSTRUMENT:'
+
+
+def family_name(directory_name):
+    """`INSTRUMENT:DMM` -> `DMM`; a bare folder name comes back unchanged."""
+    if directory_name.startswith(FAMILY_PREFIX):
+        return directory_name[len(FAMILY_PREFIX):]
+    return directory_name
+
+
+def family_directory(library, family):
+    """`<library>/INSTRUMENT:<family>` if it exists, else `<library>/<family>`."""
+    prefixed = os.path.join(library, FAMILY_PREFIX + family)
+    return prefixed if os.path.isdir(prefixed) else os.path.join(library, family)
+
+
 def portal_candidates(source):
     """Absolute folders a repository-relative `"source"` may mean, in order."""
     normalized = str(source or '').replace('\\', '/').lstrip('/')
