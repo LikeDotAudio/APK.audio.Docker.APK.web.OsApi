@@ -1,0 +1,699 @@
+#!/usr/bin/env python3
+# Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
+# MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
+"""🔗 One discovered instrument, three links: its spec, its status, its GUI.
+
+The spec is the model's (`/api/instrument/api?model=&family=`). Status and GUI
+are the ONE box in the rack, named the way its container is labelled:
+
+    GET  /api/instrument/status?protocol=visa&resource=ASRL/dev/ttyUSB0::INSTR
+    GET  /api/instrument/gui?protocol=…&resource=…&model=…&family=…
+    POST /api/instrument/send   {protocol, resource, command}
+
+GENERIC ON PURPOSE. Nothing here knows a model. The box is found by the one
+retained document under `APK.audio/System/Protocols/<protocol>/Device/#` that
+carries this resource, its `Write`/`Read` topics hang off that same prefix, and
+the GUI is a bare page drawn from the model's api.json — no panel template, no
+styling, and no edit to any GUI definition.
+
+NOT FOUND IS AN ANSWER. A box whose retained document is absent is reported as
+`found: false` with the reason, never as a guessed prefix.
+"""
+
+import html
+import re
+import json
+import os
+import threading
+import time
+import uuid
+
+try:
+    import paho.mqtt.client as mqtt
+except ImportError:                                  # pragma: no cover — reported
+    mqtt = None
+
+import configparser
+
+# Tunables live in config.ini beside this file, never here; an environment
+# variable APKOS_INSTRUMENT_<KEY> wins over the file.
+_CONFIG = configparser.ConfigParser()
+_CONFIG.read(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.ini'))
+
+
+def _tunable(key):
+    raw = os.environ.get(f'APKOS_INSTRUMENT_{key.upper()}') or _CONFIG.get('instrument', key)
+    return float(raw)
+
+
+BROKER_HOST = os.environ.get('APKOS_BROKER_HOST', '127.0.0.1')
+BROKER_PORT = int(os.environ.get('APKOS_BROKER_PORT', '1883'))
+PROTOCOLS_ROOT = 'APK.audio/System/Protocols'
+RETAINED_WAIT_S = _tunable('retained_wait_s')
+BROKER_ACK_S = _tunable('broker_ack_s')
+
+
+def _client(tag):
+    cid = f'apk-os-api-{tag}-{uuid.uuid4().hex[:8]}'
+    try:
+        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=cid)
+    except AttributeError:                           # paho 1.x
+        client = mqtt.Client(client_id=cid)
+    user = os.environ.get('APK_MQTT_USERNAME') or ''
+    if user:
+        client.username_pw_set(user, os.environ.get('APK_MQTT_PASSWORD') or '')
+    return client
+
+
+def _collect(topic_filter, seconds):
+    """Every retained message under one filter, as {topic: text}."""
+    got = {}
+    client = _client('inst')
+    client.on_connect = lambda c, *_a: c.subscribe(topic_filter, 0)
+
+    def on_message(_c, _u, msg):
+        if msg.retain:
+            got[msg.topic] = msg.payload.decode('utf-8', 'replace')
+    client.on_message = on_message
+    client.connect(BROKER_HOST, BROKER_PORT, keepalive=5)
+    client.loop_start()
+    time.sleep(seconds)
+    client.disconnect()      # first: it wakes the network thread loop_stop joins
+    client.loop_stop()
+    return got
+
+
+def same_resource(a, b):
+    """Two spellings of one VISA resource: board 0 is the default, so
+    `TCPIP0::host::INSTR` and `TCPIP::host::INSTR` are the same box, and VISA
+    resource strings are case-insensitive."""
+    norm = lambda r: re.sub(r'^([A-Za-z]+)0::', r'\1::', str(r).strip()).upper()
+    return norm(a) == norm(b)
+
+
+def own_lan_host(resource):
+    """The host of a TCPIP resource that is the instrument's OWN LAN port, else ''.
+
+    `TCPIP0::host::5025::SOCKET` and `TCPIP::host::INSTR` are one box spoken to
+    two ways — the Discovery tab names the first, the agent files the second.
+    A GPIB address behind a gateway (`TCPIP::gw::gpib7,6::INSTR`) is NOT: every
+    instrument on that bus shares the gateway's host, so it never matches here.
+    """
+    parts = str(resource).strip().split('::')
+    if len(parts) < 2 or not re.match(r'^TCPIP\d*$', parts[0], re.I):
+        return ''
+    if any(re.match(r'^(g|h)pib', p, re.I) for p in parts[2:]):
+        return ''
+    return parts[1].lower()
+
+
+def find(protocol, resource, model=''):
+    """(prefix, fields) of the device document carrying `resource`, or (None, why).
+
+    ONE PORT CAN CARRY TWO DOCUMENTS: the meter identified on it, and the bare
+    `Serial_Port` the VISA agent files when a later pass found the port busy.
+    So among the exact matches, the one naming the model asked about wins, then
+    one that is not marked stale, then the first in topic order.
+    """
+    if mqtt is None:
+        return None, 'paho-mqtt is not installed'
+    if not protocol or not resource:
+        return None, 'protocol and resource are both needed'
+    try:
+        seen = _collect(f'{PROTOCOLS_ROOT}/{protocol}/Device/#', RETAINED_WAIT_S)
+    except Exception as err:                         # noqa: BLE001 — any broker fault
+        return None, f'broker unreachable: {err}'
+    exact, loose, same_host = [], None, []
+    host = own_lan_host(resource)
+    for topic, text in sorted(seen.items()):
+        try:
+            fields = json.loads(text)
+        except ValueError:
+            continue
+        if not isinstance(fields, dict):
+            continue
+        if same_resource(fields.get('resource') or '', resource):
+            exact.append((topic, fields))
+        elif host and own_lan_host(fields.get('resource') or '') == host:
+            same_host.append((topic, fields))
+        elif loose is None and any(same_resource(v, resource) for v in fields.values()
+                                   if isinstance(v, str)):
+            loose = (topic, fields)
+    want = str(model or '').strip().upper()
+    for found in (exact, same_host):
+        if not found:
+            continue
+        return min(found, key=lambda tf: (
+            not (want and str(tf[1].get('model') or '').upper() == want),
+            str(tf[1].get('status') or '') == 'stale'))
+    if loose:
+        return loose
+    return None, (f'no retained document under {PROTOCOLS_ROOT}/{protocol}/Device/ '
+                  f'carries resource {resource}')
+
+
+def status(protocol, resource, model=''):
+    prefix, fields = find(protocol, resource, model)
+    if prefix is None:
+        return {'found': False, 'protocol': protocol, 'resource': resource,
+                'why': fields, 'at': int(time.time())}
+    verified = fields.get('verified_at')
+    age = None
+    try:
+        age = int(time.time() - float(verified)) if verified else None
+    except (TypeError, ValueError):
+        pass
+    return {'found': True, 'protocol': protocol, 'resource': resource,
+            'topic': prefix, 'write_topic': prefix + '/Write',
+            'read_topic': prefix + '/Read', 'verified_age_s': age,
+            'fields': fields, 'at': int(time.time())}
+
+
+# Where a box was found, for a few seconds: a Loop asks the same box many times
+# a second, and re-reading every retained device document for each ask would
+# make the rate it reports the lookup's rather than the instrument's. Only a
+# box that WAS found is remembered, and not for long.
+FOUND_TTL_S = _tunable('found_ttl_s')
+_found = {}
+
+
+def _find_recent(protocol, resource, model=''):
+    key = (protocol, resource, model)
+    hit = _found.get(key)
+    if hit and time.time() - hit[0] < FOUND_TTL_S:
+        return hit[1], None
+    prefix, fields = find(protocol, resource, model)
+    if prefix is None:
+        _found.pop(key, None)
+        return None, fields
+    _found[key] = (time.time(), prefix)
+    return prefix, None
+
+
+# The VISA agent says every outcome of every command on `<device>/Reply`:
+# `{command, raw}`, `{command, block: {bytes, format, base64}}`, `{command,
+# done}` or `{command, error}`. So a caller BLOCKS on that answer instead of
+# putting a clock on it: a big transfer still flowing is not late, and the
+# agent's own timeout (the instrument going quiet) arrives as a real error.
+#
+# The one clock left is a safety net for an agent that is not running at all.
+SAFETY_S = _tunable('safety_s')
+# A device that has never said `/Reply` (another protocol's agent) is answered
+# by its `/Read` for a query, or by the broker's ack for a set. Learned, not
+# declared: a prefix joins the moment it is heard on `/Reply`.
+_speaks_reply = set()
+READ_GRACE_S = _tunable('read_grace_s')
+
+
+def send(payload):
+    """Publish one command on the box's own Write topic and block on its answer."""
+    protocol = str(payload.get('protocol') or '').strip()
+    resource = str(payload.get('resource') or '').strip()
+    command = str(payload.get('command') or '').strip()
+    if not command:
+        return {'error': 'no command'}, 400
+    prefix, why = _find_recent(protocol, resource, str(payload.get('model') or '').strip())
+    if prefix is None:
+        return {'error': why}, 404
+    where = prefix.split('/Device/', 1)[-1]
+
+    # A query is anything with a `?` in it — the VISA agent's own rule, so a
+    # compound `A?;B?` or `MEAS? (@1)` is read back too.
+    query = '?' in command
+    lock = threading.Condition()
+    got = {'reply': None, 'read': None, 'read_at': None}
+    ready = threading.Event()
+    published = []
+    client = _client('send')
+
+    def on_connect(c, *_a):
+        c.subscribe([(prefix + '/Reply', 1), (prefix + '/Read', 0)])
+
+    def on_subscribe(c, *_a):
+        published.append(c.publish(prefix + '/Write', command, qos=1, retain=False))
+        ready.set()
+
+    def on_message(_c, _u, msg):
+        if msg.retain:
+            return
+        with lock:
+            if msg.topic.endswith('/Reply'):
+                try:
+                    envelope = json.loads(msg.payload)
+                except ValueError:
+                    return
+                if isinstance(envelope, dict) and envelope.get('command') == command:
+                    _speaks_reply.add(prefix)
+                    got['reply'] = envelope
+                    lock.notify_all()
+            elif query and got['read'] is None:
+                got['read'] = msg.payload.decode('utf-8', 'replace').strip()
+                got['read_at'] = time.time()
+                lock.notify_all()
+    client.on_connect, client.on_subscribe, client.on_message = on_connect, on_subscribe, on_message
+    try:
+        client.connect(BROKER_HOST, BROKER_PORT, keepalive=30)
+    except Exception as err:                         # noqa: BLE001
+        return {'error': f'broker unreachable: {err}'}, 502
+    client.loop_start()
+    started = time.time()
+    try:
+        if not ready.wait(BROKER_ACK_S):
+            return {'error': 'broker never took the command'}, 502
+        try:
+            published[0].wait_for_publish(BROKER_ACK_S)
+        except Exception:                            # noqa: BLE001
+            return {'error': 'broker never took the command'}, 502
+        speaks = prefix in _speaks_reply
+        with lock:
+            while got['reply'] is None:
+                now = time.time()
+                if now - started > SAFETY_S:
+                    return {'error': f'nothing answered in {SAFETY_S:g} s from {where} — '
+                                     'is its agent running?', 'topic': prefix + '/Write',
+                            'command': command}, 504
+                if not speaks:
+                    if not query and now - started > READ_GRACE_S:
+                        break                        # a set, to a device with no /Reply
+                    if got['read'] is not None and now - got['read_at'] > READ_GRACE_S:
+                        break                        # a query answered on /Read alone
+                lock.wait(0.1)
+    finally:
+        client.disconnect()      # first: it wakes the network thread loop_stop joins
+        client.loop_stop()
+
+    took = round(time.time() - started, 3)
+    base = {'topic': prefix + '/Write', 'command': command, 'seconds': took,
+            'at': int(time.time())}
+    envelope = got['reply']
+    # WHO ACTUALLY ANSWERED. The agent names the resource it ran the command
+    # on; if that is not this box, the topic pointed somewhere else at that
+    # moment (its `Dev<n>` was renumbered) and the answer is someone else's.
+    ran_on = str((envelope or {}).get('resource') or '')
+    if ran_on and not (same_resource(ran_on, resource)
+                       or (own_lan_host(resource) and own_lan_host(ran_on) == own_lan_host(resource))):
+        return {**base, 'sent': True,
+                'error': f'ran on {ran_on}, not {resource} — {where} pointed at another '
+                         'instrument; nothing from it is shown'}, 409
+    if envelope is None:
+        return {**base, 'sent': True, 'reply': got['read']}, 200
+    if envelope.get('error'):
+        # The agent's diagnosis of a failure rides beside the error: what the
+        # instrument's error queue held, how many failures in a row, whether
+        # it was sent a clear. Passed through for the page to show.
+        diagnosis = {k: envelope[k] for k in
+                     ('instrument_errors', 'error_queue_unread', 'failures_in_row', 'cleared')
+                     if k in envelope}
+        return {**base, **diagnosis, 'sent': True, 'error': f"{envelope['error']} ({where})"}, 502
+    if envelope.get('block'):
+        return {**base, 'sent': True, 'block': envelope['block']}, 200
+    return {**base, 'sent': True, 'reply': envelope.get('raw')}, 200
+
+
+PAGE = """<!doctype html>
+<html><head><meta charset="utf-8"><title>%(title)s</title>
+<style>
+table { border-collapse: collapse; }
+tr:nth-child(odd) { background: #fff; }
+tr:nth-child(even) { background: #eee; }
+td { padding: 2px 6px; }
+td.buttons { white-space: nowrap; }
+/* A command wider than 300 characters wraps rather than widening the table;
+   the break falls after a `;` (see commandRow) where it can. */
+td.cmd { max-width: 300ch; overflow-wrap: anywhere; }
+td.cmd span { white-space: pre-wrap; }
+td.cmd span.again { font-style: italic; color: #666; }
+/* The breakout: hovering the long command shows every piece of it, the
+   short form beside each long mnemonic, what each query answers, the args
+   and the notes. Below the cell, over the rows under it; it never takes the
+   pointer, so the fields in the cell stay usable. */
+td.cmd { position: relative; }
+td.cmd .breakout { display: none; position: absolute; left: 0; top: 100%%; z-index: 10;
+  min-width: 40ch; max-width: 110ch; padding: 6px 10px; margin: 0;
+  background: #ffffe8; border: 1px solid #aa9; box-shadow: 2px 2px 6px #0004;
+  font-size: 12px; white-space: pre-wrap; pointer-events: none; }
+td.cmd:hover .breakout { display: block; }
+button.stop { background: #d00; color: #fff; border-color: #900; }
+</style></head>
+<body>
+<h1>%(title)s</h1>
+<p>protocol <code>%(protocol)s</code> · resource <code>%(resource)s</code> ·
+<a href="%(spec)s">specification</a> · <a href="%(status)s">status (json)</a></p>
+
+<h2>Status</h2>
+<pre id="status">…</pre>
+
+<h2>Send</h2>
+<form id="raw"><input id="cmd" size="60" placeholder="*IDN?"> <button>Send</button>
+<button type="button" id="raw-loop">Loop</button> <output id="reply"></output> <output id="raw-rate"></output></form>
+
+<h2>Commands</h2>
+<div id="commands">…</div>
+
+<script>
+const Q = %(query)s;
+const qs = new URLSearchParams(Q).toString();
+async function refresh() {
+  try {
+    const r = await fetch('/api/instrument/status?' + qs);
+    document.getElementById('status').textContent = JSON.stringify(await r.json(), null, 2);
+  } catch (e) { document.getElementById('status').textContent = String(e); }
+}
+/* Every answer carries its HTTP status and how long it took, so an error can
+   be told apart: a 504 after 3 s is the instrument silent, a 404 in 1 s is the
+   box missing from the bus, a 502 is the broker, a non-JSON page the gateway. */
+async function post(command) {
+  const t = performance.now();
+  let body, status = 0;
+  try {
+    const r = await fetch('/api/instrument/send', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({protocol: Q.protocol, resource: Q.resource, model: Q.model, command})});
+    status = r.status;
+    /* Not JSON is the gateway's own error page: the OS API behind it is down
+       or restarting. Say that, with the status, rather than a parse error. */
+    const text = await r.text();
+    try { body = JSON.parse(text); }
+    catch (_) { body = {error: 'the OS API did not answer (restarting?)'}; }
+  } catch (e) { body = {error: String(e)}; }
+  body.status = status;
+  body.ms = Math.round(performance.now() - t);
+  return body;
+}
+/* A failure the VISA agent diagnosed says how many in a row: the reason is in
+   the error text itself (the instrument's own error queue), the streak is not,
+   so the loop's tally keeps one row per cause. */
+const streak = body => body.failures_in_row > 1 ? ' · ' + body.failures_in_row + ' in a row' : '';
+const shown = body => body.error
+  ? 'ERROR ' + body.error + ' (HTTP ' + body.status + ', ' + body.ms + ' ms)' + streak(body)
+  : body.block
+    ? body.block.format + (IMAGES[body.block.format] ? ' image' : '') + ' · '
+      + body.block.bytes.toLocaleString() + ' bytes · ' + (body.ms / 1000).toFixed(1) + ' s'
+    : (body.reply ?? 'sent');
+/* A binary block the browser can draw is drawn: a screen dump is a picture. */
+const IMAGES = {bmp: 'image/bmp', png: 'image/png', jpeg: 'image/jpeg', gif: 'image/gif'};
+/* The answer is written into `out`, the cell right beside the button pressed.
+   Blocking: nothing else is sent from this page's button until it answers. */
+async function send(command, out) {
+  out.textContent = '…';
+  const body = await post(command);
+  out.textContent = shown(body);
+  out.title = command;
+  const type = body.block && IMAGES[body.block.format];
+  if (type) {
+    const img = document.createElement('img');
+    img.src = 'data:' + type + ';base64,' + body.block.base64;
+    img.style.display = 'block'; img.style.maxWidth = '640px';
+    out.append(img);
+  }
+}
+/* ONE LOOP AT A TIME. Pressing Loop anywhere stops whichever loop is running
+   and waits for its last ask to come back before starting, so two loops never
+   share the instrument; pressing the running loop's own button just stops it.
+   The rate is completed round trips per second since the loop started.
+
+   ERRORS ARE KEPT, NOT JUST COUNTED: tallied by message (with HTTP status),
+   each with how many, when last, and how long it took — listed under the rate
+   and still there after Stop, until that row loops again. */
+let LOOP = null;
+async function loop(build, button, out, rate) {
+  const was = LOOP;
+  if (was) { was.stop = true; await was.done; if (was.button === button) return; }
+  const me = {stop: false, button};
+  let finish; me.done = new Promise(r => { finish = r; });
+  LOOP = me; button.textContent = 'Stop'; button.classList.add('stop');
+  let n = 0, errors = 0;
+  const tally = new Map();
+  rate.textContent = '';
+  const line = document.createElement('span');
+  const details = document.createElement('details');
+  const summary = document.createElement('summary');
+  const list = document.createElement('ul');
+  details.append(summary, list);
+  rate.append(line);
+  const t0 = performance.now();
+  while (!me.stop) {
+    const command = build();
+    const body = await post(command);
+    n++;
+    if (body.error) {
+      errors++;
+      const key = 'HTTP ' + body.status + ' — ' + body.error;
+      const seen = tally.get(key) || {n: 0};
+      seen.n++; seen.last = new Date().toLocaleTimeString(); seen.ms = body.ms; seen.command = command;
+      tally.set(key, seen);
+      if (!details.isConnected) rate.append(details);
+      summary.textContent = errors + ' errors — ' + tally.size + ' kind' + (tally.size > 1 ? 's' : '');
+      list.textContent = '';
+      for (const [k, v] of [...tally].sort((a, b) => b[1].n - a[1].n)) {
+        const li = document.createElement('li');
+        li.textContent = v.n + ' × ' + k + ' · last ' + v.last + ' after ' + v.ms + ' ms · ' + v.command;
+        list.append(li);
+      }
+    }
+    out.textContent = shown(body); out.title = command;
+    const secs = (performance.now() - t0) / 1000;
+    line.textContent = n + ' in ' + secs.toFixed(1) + ' s · ' + (n / secs).toFixed(2) + '/s'
+      + ' · last ' + body.ms + ' ms' + (errors ? ' · ' + errors + ' errors' : '');
+  }
+  button.textContent = 'Loop'; button.classList.remove('stop');
+  if (LOOP === me) LOOP = null;
+  finish();
+}
+document.getElementById('raw').onsubmit = e => {
+  e.preventDefault();
+  send(document.getElementById('cmd').value, document.getElementById('reply'));
+};
+document.getElementById('raw-loop').onclick = e => loop(
+  () => document.getElementById('cmd').value, e.target,
+  document.getElementById('reply'), document.getElementById('raw-rate'));
+/* THE BREAKOUT of one command, as text: what it is, both spellings, then
+   statement by statement — each mnemonic's long form beside its short form
+   (the capitals are the short form, SCPI's rule), its parameters, and for a
+   query what that answer is called — then the args, the returns and the
+   notes. Everything the table knows about the command, on one hover. */
+function mnemonic(node) {
+  const m = node.match(/^([A-Za-z]+)(.*)$/);
+  if (!m) return [node, ''];
+  const [, letters, suffix] = m;
+  const short = letters.replace(/[a-z]/g, '');
+  /* All capitals (`STOP`, `SPAN`) is its own short form; no capitals is a
+     spelling that does not say which letters are the short form. */
+  if (!short) return [letters + suffix, '(no short form marked)'];
+  return [letters + suffix, short === letters ? short + suffix + '  (same)' : short + suffix];
+}
+function statements(template) {
+  return template.split(';').map(s => s.trim()).filter(Boolean);
+}
+function breakout(name, def) {
+  const L = [];
+  const long = def.scpi || def.command || name;
+  const fast = def.scpi_fast || def.scpiFast;
+  L.push(name + (def.verb ? '  ·  ' + def.verb.toUpperCase() : '')
+    + (def.unverified ? '  ·  UNVERIFIED' : ''));
+  if (def.description) L.push(def.description);
+  L.push('');
+  L.push('Long  ' + long);
+  L.push('Fast  ' + (fast || '(same as long)'));
+  const where = [def.subsystem && 'subsystem ' + def.subsystem,
+                 def.group && def.group !== def.subsystem && 'group ' + def.group].filter(Boolean);
+  if (where.length) L.push(where.join('  ·  '));
+
+  const said = statements(long);
+  const queries = said.filter(s => s.split(' ')[0].endsWith('?'));
+  const r = def.returns || {};
+  const named = Array.isArray(r.fields) && r.fields.length === queries.length ? r.fields : null;
+  const answer = f => f.name + (f.type ? ' ' + f.type : '') + (f.unit ? ' ' + f.unit : '');
+  L.push('');
+  L.push(said.length + ' statement' + (said.length > 1 ? 's' : '') + ':');
+  let q = 0;
+  said.forEach((s, i) => {
+    const gap = s.indexOf(' ');
+    const header = gap < 0 ? s : s.slice(0, gap);
+    const params = gap < 0 ? '' : s.slice(gap + 1).trim();
+    const query = header.endsWith('?');
+    let tail = '';
+    if (query) {
+      if (named) tail = '  ->  ' + answer(named[q]);
+      else if (queries.length === 1 && r.type) tail = '  ->  ' + [r.type, r.unit].filter(Boolean).join(' ');
+      q++;
+    }
+    L.push('  ' + (i + 1) + '. ' + s + (query ? '   (query)' : '   (command)') + tail);
+    if (header.startsWith('*')) {
+      L.push('       ' + header + '   IEEE 488.2 common command');
+    } else {
+      const nodes = header.replace(/^:/, '').replace(/[?]$/, '').split(':');
+      const width = Math.max(...nodes.map(n => n.length));
+      for (const n of nodes) {
+        const [longForm, shortForm] = mnemonic(n);
+        L.push('       ' + longForm.padEnd(width) + '   ' + shortForm);
+      }
+    }
+    if (params) L.push('       parameters: ' + params.split(',').map(p => p.trim()).join(', '));
+  });
+
+  const args = def.args || [];
+  const arg = def.arg || {};
+  if (args.length || (arg.kind && arg.kind !== 'none')) {
+    L.push('');
+    L.push('Args: ' + (args.length ? args.join(', ') : '(none named)'));
+    const about = [arg.kind && 'kind ' + arg.kind, arg.unit && 'unit ' + arg.unit,
+                   arg.min !== undefined && 'min ' + arg.min, arg.max !== undefined && 'max ' + arg.max,
+                   Array.isArray(arg.values) && 'values ' + arg.values.join(' | ')].filter(Boolean);
+    if (about.length) L.push('      ' + about.join('  ·  '));
+  }
+  if (def.returns) {
+    L.push('');
+    L.push('Returns: ' + [r.count !== undefined && r.count + ' value' + (r.count === 1 ? '' : 's'),
+                          r.type, r.unit, r.separator && 'separated by "' + r.separator + '"']
+                         .filter(Boolean).join('  ·  '));
+    if (Array.isArray(r.fields)) r.fields.forEach((f, i) => L.push('  ' + (i + 1) + '. ' + answer(f)));
+  }
+  if (def.mqtt && def.mqtt.topic) {
+    L.push('');
+    L.push('MQTT  ' + def.mqtt.topic);
+    if (def.mqtt.reading_topic) L.push('Reads ' + def.mqtt.reading_topic);
+  }
+  if (def.notes) { L.push(''); L.push('Notes: ' + def.notes); }
+  const box = document.createElement('pre');
+  box.className = 'breakout';
+  box.textContent = L.join('\\n');
+  return box;
+}
+/* A command's variable inputs are its <placeholders>: `:CONF:VOLT:AC <range>,<resolution>`
+   is the fixed text around two fields of their own. ONE field per NAME: a
+   placeholder written twice (`TRACe<n>:COUNt …;TRACe<n>:STATe …`) is one
+   value, and the fast spelling is filled from the same fields as the long. */
+function commandRow(table, name, def) {
+  const template = def.scpi || def.command || name;
+  const fastTemplate = def.scpi_fast || def.scpiFast || template;
+  const tr = table.insertRow();
+  tr.insertCell().textContent = def.description || name;
+  const cell = tr.insertCell();
+  cell.className = 'cmd';
+  const fields = new Map();
+  for (const piece of template.split(/(<[^>]+>)/)) {
+    if (!piece) continue;
+    const m = piece.match(/^<([^>]+)>$/);
+    if (m && !fields.has(m[1])) {
+      const input = document.createElement('input');
+      input.placeholder = m[1] + (def.arg && def.arg.unit ? ' (' + def.arg.unit + ')' : '');
+      input.size = Math.max(8, input.placeholder.length);
+      cell.append(input); fields.set(m[1], input);
+    } else if (m) {
+      /* The same value again — shown by name, filled from the first field. */
+      const text = document.createElement('span');
+      text.className = 'again'; text.textContent = '<' + m[1] + '>';
+      cell.append(text);
+    } else {
+      /* pre-wrap (td.cmd span), so the space SCPI puts between a header and
+         its value is visible and not mistaken for a missing separator. */
+      const text = document.createElement('span');
+      /* `;` gets a break opportunity after it (a zero-width space in the
+         DISPLAY only — the command is built from the template as written). */
+      text.textContent = piece.replace(/;/g, ';​');
+      cell.append(text);
+    }
+  }
+  cell.append(breakout(name, def));
+  /* A SCPI string is quoted on the wire: `:DISP:TEXT yo` is -148 "Character
+     data not allowed", `:DISP:TEXT "yo"` is what the meter takes. Quote it
+     here unless whoever typed it already did. */
+  const quoted = def.arg && def.arg.kind === 'string';
+  const value = input => {
+    const v = input ? input.value.trim() : '';
+    return quoted && v && !/^(".*"|'.*')$/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  };
+  const fill = t => t.split(/(<[^>]+>)/).map(piece => {
+    const m = piece.match(/^<([^>]+)>$/);
+    return m ? value(fields.get(m[1])) : piece;
+  }).join('');
+  const buildLong = () => fill(template);
+  const buildFast = () => fill(fastTemplate);
+  const sendFast = document.createElement('button'); sendFast.textContent = 'Send Fast';
+  sendFast.title = fastTemplate === template ? 'no short spelling declared — sends the long form'
+                                             : fastTemplate;
+  const sendLong = document.createElement('button'); sendLong.textContent = 'Send Long';
+  sendLong.title = template;
+  const again = document.createElement('button'); again.textContent = 'Loop';
+  const out = document.createElement('output');
+  const rate = document.createElement('output');
+  sendFast.onclick = () => send(buildFast(), out);
+  sendLong.onclick = () => send(buildLong(), out);
+  /* For the group's Send All: a row with a field left empty is skipped, not
+     sent half-built — `:ACQ:COUNT ` with no value is an error on the box. */
+  tr.fire = () => [...fields.values()].some(input => !input.value.trim())
+    ? (out.textContent = 'skipped — fill in its value', Promise.resolve())
+    : send(buildLong(), out);
+  again.onclick = () => loop(buildLong, again, out, rate);
+  const buttons = tr.insertCell(); buttons.className = 'buttons';
+  buttons.append(sendFast, ' ', sendLong, ' ', again);
+  tr.insertCell().append(out);
+  tr.insertCell().append(rate);
+}
+/* SEND ALL, ONE GROUP. Every row in order, ONE AT A TIME — one instrument
+   answers one ask at a time, and a burst would read as a page of timeouts.
+   Each reply lands in its own row. Pressing it again while it runs stops it
+   after the ask in flight. */
+function sendAll(table) {
+  const button = document.createElement('button'); button.textContent = 'SEND ALL';
+  const progress = document.createElement('output');
+  const bar = document.createElement('p'); bar.append(button, ' ', progress);
+  let run = null;
+  button.onclick = async () => {
+    if (run) { run.stop = true; return; }
+    const me = run = {stop: false};
+    button.textContent = 'Stop'; button.classList.add('stop');
+    const rows = [...table.rows];
+    const t0 = performance.now();
+    let n = 0;
+    for (const tr of rows) {
+      if (me.stop) break;
+      progress.textContent = (n + 1) + ' of ' + rows.length + '…';
+      await tr.fire();
+      n++;
+    }
+    progress.textContent = (me.stop ? 'stopped after ' : 'sent ') + n + ' of ' + rows.length
+      + ' in ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s';
+    button.textContent = 'SEND ALL'; button.classList.remove('stop');
+    run = null;
+  };
+  return bar;
+}
+async function commands() {
+  const box = document.getElementById('commands');
+  if (!Q.model) { box.textContent = 'no model named'; return; }
+  const r = await fetch('/api/instrument/api?model=' + encodeURIComponent(Q.model) +
+                        '&family=' + encodeURIComponent(Q.family || ''));
+  const api = await r.json();
+  if (!api.endpoints) { box.textContent = api.error || 'no endpoints'; return; }
+  box.textContent = '';
+  for (const verb of Object.keys(api.endpoints)) {
+    const h = document.createElement('h3'); h.textContent = verb; box.append(h);
+    const table = document.createElement('table');
+    for (const [name, def] of Object.entries(api.endpoints[verb])) commandRow(table, name, def);
+    box.append(sendAll(table), table);
+  }
+}
+refresh(); setInterval(refresh, %(refresh_ms)d); commands();
+</script>
+</body></html>
+"""
+
+
+def gui_html(q):
+    """The bare GUI page for one box. Everything it shows it fetches live."""
+    query = {k: (q.get(k) or [''])[0] for k in ('protocol', 'resource', 'model', 'family')}
+    from urllib.parse import urlencode
+    esc = {k: html.escape(v) for k, v in query.items()}
+    return PAGE % {
+        'title': html.escape(' '.join(v for v in (query['family'], query['model'],
+                                                   query['resource']) if v) or 'instrument'),
+        'protocol': esc['protocol'], 'resource': esc['resource'],
+        'spec': html.escape('/api/instrument/api?' + urlencode(
+            {'model': query['model'], 'family': query['family']})),
+        'status': html.escape('/api/instrument/status?' + urlencode(
+            {'protocol': query['protocol'], 'resource': query['resource']})),
+        'query': json.dumps(query).replace('</', '<\\/'),
+        'refresh_ms': int(_tunable('status_refresh_s') * 1000),
+    }
