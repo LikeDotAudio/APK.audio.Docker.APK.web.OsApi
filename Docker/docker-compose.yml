@@ -45,7 +45,7 @@ services:
       - APK_MANAGER_ORIGIN
     volumes:
       # Colon-free targets; the image links APK:OS/Artifacts and
-      # APK:Softapps/TIME/GANTT to them (see the Dockerfile for why).
+      # Softapps/TIME/TIME.gantt to them (see the Dockerfile for why).
       - type: volume
         source: os-artifacts
         target: /data/artifacts

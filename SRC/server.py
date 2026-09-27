@@ -2685,13 +2685,7 @@ APP_ROOT_SKIP = {'APK:OS', 'FrontEnd',
                  'APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/APK:FrontEnd',
                  # The pod-root spellings of the same two (PLAN-3328.01) ...
                  'PODS/POD:THIN/OS',
-                 'PODS/POD:THIN/web:Frontend-Assets/SRC/FrontEnd',
-                 # ... and the compatibility shim: three TRACKED symlinks back into
-                 # POD:THIN (APK:OS, APK:FrontEnd, APK:Softapps/AUDIO.Sampler). They
-                 # must stay, because Heartbeat's `include_str!` compiles through
-                 # the APK:OS one. But walked, they list the OS and the engine a
-                 # second time as applications.
-                 'PODS/POD:THICK/APK:web:Frontend-Assets'}
+                 'PODS/POD:THIN/web:Frontend-Assets/SRC/FrontEnd'}
 
 APP_MAX_DEPTH = 5
 
@@ -4127,7 +4121,7 @@ MANAGER_STREAM_TIMEOUT_S = 45
 # --------------------------------------------------------------------------
 # Saving a GANTT project back to disk
 # --------------------------------------------------------------------------
-# The same PUT the GANTT's own `APK:Softapps/TIME/GANTT/server.py` serves, so
+# The same PUT the GANTT's own `Softapps/TIME/TIME.gantt/server.py` serves, so
 # File > Save writes the project into the folder it was served from on either
 # host. Without it the editor autosaves only into localStorage and Save produces
 # a download, so no edit can ever become a commit.
@@ -4135,7 +4129,13 @@ MANAGER_STREAM_TIMEOUT_S = 45
 # Deliberately narrow: one folder, one extension. This server hands out the whole
 # repository over /repo/ and /APK:, and a general write endpoint behind that would
 # be a very different thing from a Save button.
-GANTT_PROJECTS_ROOT = os.path.join(PORTAL_ROOT, 'APK:Softapps', 'TIME', 'GANTT')
+# The Softapp is `Softapps/TIME/TIME.gantt` since the category regrouping; the
+# portal spells its Softapps tree `Softapps` today and `APK:Softapps` before
+# the pod split, so the folder is looked up rather than typed (PLAN-3360.01).
+GANTT_PROJECTS_ROOT = os.path.join(
+    PORTAL_ROOT,
+    'Softapps' if os.path.isdir(os.path.join(PORTAL_ROOT, 'Softapps')) else 'APK:Softapps',
+    'TIME', 'TIME.gantt')
 
 # A project is a file name in that folder, never a path. `%` is refused because
 # it only ever arrives from a double-encoded path, and a leading dot because a
@@ -4482,7 +4482,7 @@ class ApkOsHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_PUT(self):
-        """Write one GANTT project back to APK:Softapps/TIME/GANTT/.
+        """Write one GANTT project back to Softapps/TIME/TIME.gantt/.
 
         Mirrors the GANTT's own server.py so File > Save lands on disk whichever
         host is serving the editor. Nothing else on this server is writable by
@@ -4503,8 +4503,11 @@ class ApkOsHandler(BaseHTTPRequestHandler):
         # The `/repo/` spelling is derived, not written: the portal has moved
         # twice (WebPortal, then web-static), and a literal here went stale both
         # times with nothing going red but a Save that answered 400.
+        # Both web-root spellings of the Softapps tree reach this server, so
+        # both are accepted.
         GANTT_URL_DIRS = (
-            'APK:Softapps/TIME/GANTT',
+            'APK:Softapps/TIME/TIME.gantt',
+            'Softapps/TIME/TIME.gantt',
             'repo/' + os.path.relpath(GANTT_PROJECTS_ROOT, REPO_ROOT).replace(os.sep, '/'),
         )
         if (not PROJECT_FILE_NAME.match(os.path.basename(relative))

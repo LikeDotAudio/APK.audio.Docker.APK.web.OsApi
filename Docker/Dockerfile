@@ -43,7 +43,7 @@ COPY ["PODS/POD:THIN/web:OsApi/SRC",                       "/srv/os-api"]
 # Built here, with the tracked contents moved in first, because a named volume
 # mounted over a non-empty image folder copies that folder in on first use: the
 # Artifacts display's own display.json has to survive the move or the display
-# drops out of the registry. The GANTT store starts empty — TIME/GANTT's own
+# drops out of the registry. The GANTT store starts empty — TIME.gantt's own
 # files are web-static's to serve.
 RUN useradd --system --uid 10001 --home-dir /srv/portal apkos \
     && ln -s /srv/portal/OS /srv/portal/APK:OS \
@@ -52,7 +52,7 @@ RUN useradd --system --uid 10001 --home-dir /srv/portal apkos \
     && ln -s /srv/portal/Softapps /srv/portal/APK:Softapps \
     && mv "/srv/portal/OS/Artifacts" /data/artifacts \
     && ln -s /data/artifacts "/srv/portal/OS/Artifacts" \
-    && ln -s /data/gantt "/srv/portal/Softapps/TIME/GANTT" \
+    && ln -s /data/gantt "/srv/portal/Softapps/TIME/TIME.gantt" \
     && chown -R apkos /data "/srv/portal/OS/system" "/srv/portal/Instruments"
 
 USER apkos
