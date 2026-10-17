@@ -3,7 +3,7 @@
 # MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
 """A presented panel becomes a console folder, and leaves with its device.
 
-    python3 "PODS/POD:THIN/web:OsApi/SRC/device_panels_test.py"
+    python3 "PODS/POD.THIN/WEB.OsApi/SRC/device_panels_test.py"
 """
 
 import json

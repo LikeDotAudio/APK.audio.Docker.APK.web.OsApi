@@ -12,11 +12,11 @@ server.py used to reach past HTTP into the machine it ran on for two answers:
 Both answers are published on the DataBus by a plugin whose whole job is that
 question, from a container that holds exactly the capability it needs:
 
-    APK.audio/System/Protocols/ping/Device/{ip}               PLUGIN:PING
+    APK.audio/System/Protocols/ping/Device/{ip}               PLUGIN.PING
         one JSON document per answering host, NOT retained, said on change and
         restated every 30 s; a host silent for two sweeps stops being said.
         { ip, mac, vendor, hostname, interface, subnet, rtt_ms, answered, status, … }
-    APK.audio/System/Protocols/netgear/Device/{host}/{leaf}   PLUGIN:NETGEAR (netgear-agent)
+    APK.audio/System/Protocols/netgear/Device/{host}/{leaf}   PLUGIN.NETGEAR (netgear-agent)
         RETAINED, one envelope per leaf, `data` = the switch's own body verbatim —
         byte for byte what `netgear-cli` prints for the same endpoint.
 
@@ -27,7 +27,7 @@ It opens no raw socket, runs no subprocess, and talks to no switch.
 WHAT A MISSING WORD MEANS — the owner's rule is that unreachable is dead and a
 stored discovery is only a hint, so every answer here says how old it is:
 
-  · PLUGIN:PING has said NOTHING at all since this process connected, or the
+  · PLUGIN.PING has said NOTHING at all since this process connected, or the
     address is outside every subnet it sweeps → `alive` is None ("cannot tell"),
     never False. A bench with the discovery profile down is not a dead bench.
   · the address is inside a swept subnet and has not been said for
@@ -72,7 +72,7 @@ WARMUP_S = 35
 def sanitize_segment(raw):
     """`apkaudio_contracts::topics::sanitize_segment`, the same rule in Python.
 
-    netgear-agent and PLUGIN:PING address a host by this, so `10.201.100.164`
+    netgear-agent and PLUGIN.PING address a host by this, so `10.201.100.164`
     is the level `10_201_100_164`.
     """
     cleaned = ''.join(c if (c.isascii() and c.isalnum()) or c == '-' else '_'
@@ -82,7 +82,7 @@ def sanitize_segment(raw):
 
 
 class BusReadings:
-    """The last word of PLUGIN:PING and netgear-agent, with its age."""
+    """The last word of PLUGIN.PING and netgear-agent, with its age."""
 
     def __init__(self, host=BROKER_HOST, port=BROKER_PORT, clock=time.monotonic):
         self.host, self.port, self.clock = host, port, clock
@@ -157,7 +157,7 @@ class BusReadings:
     # -------------------------------------------------------- reachability
 
     def _swept(self):
-        """The subnets PLUGIN:PING has reported hosts on — what it sweeps."""
+        """The subnets PLUGIN.PING has reported hosts on — what it sweeps."""
         nets = set()
         for doc, _at in self.ping.values():
             try:
@@ -179,7 +179,7 @@ class BusReadings:
             return None
 
     def reachability(self, host):
-        """(alive, rtt_ms, note, mac) for one host, from PLUGIN:PING's word.
+        """(alive, rtt_ms, note, mac) for one host, from PLUGIN.PING's word.
 
         alive is True, False, or None for "cannot tell" — see the header.
         """
@@ -190,9 +190,9 @@ class BusReadings:
             if self.error and self.connected_at is None:
                 return None, None, f'no reachability: {self.error}', None
             if self.connected_at is None or now - self.connected_at < WARMUP_S:
-                return None, None, 'reading the bus — PLUGIN:PING restates every 30 s', None
+                return None, None, 'reading the bus — PLUGIN.PING restates every 30 s', None
             if self.last_ping_at is None:
-                return (None, None, 'PLUGIN:PING has said nothing on the bus '
+                return (None, None, 'PLUGIN.PING has said nothing on the bus '
                         '(is the discovery profile up?)', None)
             if ip is None:
                 return None, None, f'{host} does not resolve to an address', None
@@ -206,8 +206,8 @@ class BusReadings:
             addr = ipaddress.ip_address(ip)
             inside = any(addr.version == net.version and addr in net for net in swept)
             if not inside:
-                return (None, None, f'{ip} is outside every subnet PLUGIN:PING sweeps', None)
-            return False, None, f'PLUGIN:PING last heard {ip} {age}', None
+                return (None, None, f'{ip} is outside every subnet PLUGIN.PING sweeps', None)
+            return False, None, f'PLUGIN.PING last heard {ip} {age}', None
 
     # ------------------------------------------------------------- netgear
 

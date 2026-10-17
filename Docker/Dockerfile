@@ -29,10 +29,10 @@ RUN pip install --no-cache-dir "paho-mqtt>=2,<3"
 # (ENGINE_ROOT) and APK:Softapps under PORTAL_ROOT exactly as in a checkout.
 WORKDIR /srv/portal
 
-COPY ["PODS/POD:THIN/web:Frontend-Assets/SRC/FrontEnd", "/srv/portal/FrontEnd"]
-COPY ["PODS/POD:THIN/OS",                                   "/srv/portal/OS"]
-COPY ["PODS/POD:THICK/INSTRUMENTS",                         "/srv/portal/Instruments"]
-COPY ["PODS/POD:THIN/web:OsApi/SRC",                       "/srv/os-api"]
+COPY ["PODS/POD.THIN/WEB.Frontend-Assets/SRC/FrontEnd", "/srv/portal/FrontEnd"]
+COPY ["PODS/POD.THIN/OS",                                   "/srv/portal/OS"]
+COPY ["PODS/POD.THICK/INSTRUMENTS",                         "/srv/portal/Instruments"]
+COPY ["PODS/POD.THIN/WEB.OsApi/SRC",                       "/srv/os-api"]
 
 # THE TWO STORES server.py WRITES, on colon-free mount points. A volume TARGET
 # may not contain a colon — compose re-serialises the mount into

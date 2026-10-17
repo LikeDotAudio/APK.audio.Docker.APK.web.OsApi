@@ -56,7 +56,7 @@ CODE_ROOT = os.path.dirname(os.path.abspath(__file__))
 # root first: that is where `APK:OS` is today. The Frontend-Assets spelling is
 # the pre-split one and stays as a fallback — see the note in the docstring.
 POD_FROM_CODE = ('..', '..')
-STATIC_FROM_CODE = ('..', '..', 'web:Frontend-Assets', 'SRC')
+STATIC_FROM_CODE = ('..', '..', 'WEB.Frontend-Assets', 'SRC')
 STATIC_FROM_CODE_LEGACY = ('..', '..', 'APK:web:Frontend-Assets', 'SRC')
 
 
@@ -107,7 +107,7 @@ PORTAL_TREES = ('OS', 'FrontEnd', 'Softapps', 'APK:OS', 'APK:FrontEnd', 'APK:Sof
 def komand_library():
     """The instrument library — `INSTRUMENTS` — wherever it is.
 
-    A checkout has it in PODS/POD:THICK/INSTRUMENTS. An image that wants it
+    A checkout has it in PODS/POD.THICK/INSTRUMENTS. An image that wants it
     lands it at `<portal>/Instruments` or sets `APKOS_KOMAND_LIBRARY`.
     """
     override = os.environ.get('APKOS_KOMAND_LIBRARY', '').strip()
@@ -116,7 +116,7 @@ def komand_library():
         os.path.join(PORTAL_ROOT, 'Instruments'),
         os.path.join(PORTAL_ROOT, 'INSTRUMENTS'),
         os.path.join(PORTAL_ROOT, 'APK:INSTRUMENTS'),
-        os.path.join(REPOSITORY_ROOT, 'PODS', 'POD:THICK', 'INSTRUMENTS'),
+        os.path.join(REPOSITORY_ROOT, 'PODS', 'POD.THICK', 'INSTRUMENTS'),
         os.path.join(REPOSITORY_ROOT, 'PODS', 'INSTRUMENTS'),
         os.path.join(REPOSITORY_ROOT, 'APK:PODS', 'POD:APK_THICK', 'APK:INSTRUMENTS'),
         os.path.join(POD_ROOT, 'data:INSTRUMENTS', 'SRC'),
@@ -125,7 +125,7 @@ def komand_library():
         os.path.join(PORTAL_ROOT, '..', 'APK:data:INSTRUMENTS', 'SRC'),
         os.path.join(PORTAL_ROOT, 'data:INSTRUMENTS', 'SRC'),
         os.path.join(PORTAL_ROOT, 'APK:data:INSTRUMENTS', 'SRC'),
-        os.path.join(REPOSITORY_ROOT, 'PODS', 'POD:THICK', 'BareMetal', 'SRC', 'Instruments:VISA'),
+        os.path.join(REPOSITORY_ROOT, 'PODS', 'POD.THICK', 'NODE.BareMetal', 'SRC', 'Instruments:VISA'),
         os.path.join(REPOSITORY_ROOT, 'APK:PODS', 'APK:BareMetal', 'SRC', 'Instruments:VISA'),
         os.path.join(PORTAL_ROOT, '..', 'BareMetal', 'Instruments:VISA'),
         os.path.join(PORTAL_ROOT, '..', 'APK:BareMetal', 'Instruments:VISA'),
@@ -133,24 +133,27 @@ def komand_library():
     for candidate in candidates:
         if os.path.isdir(candidate):
             return os.path.abspath(candidate)
-    return os.path.join(REPOSITORY_ROOT, 'PODS', 'POD:THICK', 'INSTRUMENTS')
+    return os.path.join(REPOSITORY_ROOT, 'PODS', 'POD.THICK', 'INSTRUMENTS')
 
 
-# A bench family's FOLDER is `INSTRUMENT:<Family>`; its NAME is `<Family>`.
+# A bench family's FOLDER is `INSTRUMENT.<Family>`; its NAME is `<Family>`.
 # The name is what a skill, an API index row and a URL carry -- the prefix
 # never leaves the directory. A bare `<Family>/` folder still reads.
-FAMILY_PREFIX = 'INSTRUMENT:'
+FAMILY_PREFIX = 'INSTRUMENT.'
+# The spelling before the 2026-10 dot rename, still read so an old tree resolves.
+LEGACY_FAMILY_PREFIX = 'INSTRUMENT:'
 
 
 def family_name(directory_name):
-    """`INSTRUMENT:DMM` -> `DMM`; a bare folder name comes back unchanged."""
-    if directory_name.startswith(FAMILY_PREFIX):
-        return directory_name[len(FAMILY_PREFIX):]
+    """`INSTRUMENT.DMM` -> `DMM`; a bare folder name comes back unchanged."""
+    for prefix in (FAMILY_PREFIX, LEGACY_FAMILY_PREFIX):
+        if directory_name.startswith(prefix):
+            return directory_name[len(prefix):]
     return directory_name
 
 
 def family_directory(library, family):
-    """`<library>/INSTRUMENT:<family>` if it exists, else `<library>/<family>`."""
+    """`<library>/INSTRUMENT.<family>` if it exists, else `<library>/<family>`."""
     prefixed = os.path.join(library, FAMILY_PREFIX + family)
     return prefixed if os.path.isdir(prefixed) else os.path.join(library, family)
 

@@ -130,7 +130,7 @@ OS_ROOT = os_roots.OS_ROOT
 REPO_ROOT = os_roots.REPOSITORY_ROOT
 
 # HOST TASKS, SWITCHABLE OFF BY THE ENVIRONMENT. The ICMP echo, `ip neigh` and
-# the netgear-cli READS are no longer here: PLUGIN:PING and netgear-agent do that
+# the netgear-cli READS are no longer here: PLUGIN.PING and netgear-agent do that
 # work from their own containers and this process reads their documents off the
 # bus (bus_readings.py, PLAN-3316.01 step 6.5). What still reaches past HTTP:
 #   APKOS_NO_SWEEP=1        the sweep loop — it rebuilds capture-point panels with
@@ -228,14 +228,14 @@ except Exception as _inst_page_error:             # noqa: BLE001 — reported, n
 # layouts. If every candidate goes stale, ENGINE_ROOT points at nothing and every
 # frames display answers "Widget engine not available" -- so verify a path exists
 # before adding or removing one here.
-# The second candidate is the pod-root checkout: PORTAL_ROOT is PODS/POD:THIN
-# there, and the engine is web:Frontend-Assets's SRC/FrontEnd (PLAN-3328.01).
+# The second candidate is the pod-root checkout: PORTAL_ROOT is PODS/POD.THIN
+# there, and the engine is WEB.Frontend-Assets's SRC/FrontEnd (PLAN-3328.01).
 # Without it a checkout fell through to a PORTAL_ROOT/APK:FrontEnd that does not
 # exist, and the builder wrote an empty engine list. The image still resolves on
 # the first candidate, its /srv/portal/APK:FrontEnd symlink.
 ENGINE_ROOT = next(
     (c for c in (os.path.join(PORTAL_ROOT, 'APK:FrontEnd'),
-                 os.path.join(PORTAL_ROOT, 'web:Frontend-Assets', 'SRC', 'FrontEnd'),
+                 os.path.join(PORTAL_ROOT, 'WEB.Frontend-Assets', 'SRC', 'FrontEnd'),
                  os.path.join(PORTAL_ROOT, 'FrontEnd'),
                  os.path.join(REPO_ROOT, 'FrontEnd'),
                  os.path.join(PORTAL_ROOT, 'APK:Softapps', 'APK.audio', 'FrontEnd'),
@@ -2684,8 +2684,8 @@ APP_ROOT_SKIP = {'APK:OS', 'FrontEnd',
                  'APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/APK:OS',
                  'APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/APK:FrontEnd',
                  # The pod-root spellings of the same two (PLAN-3328.01) ...
-                 'PODS/POD:THIN/OS',
-                 'PODS/POD:THIN/web:Frontend-Assets/SRC/FrontEnd'}
+                 'PODS/POD.THIN/OS',
+                 'PODS/POD.THIN/WEB.Frontend-Assets/SRC/FrontEnd'}
 
 APP_MAX_DEPTH = 5
 
@@ -2821,7 +2821,7 @@ def poke_host_of(address):
 
 
 def poke_ping(host):
-    """Is it there? PLUGIN:PING's word off the bus (discovery_sweep.ping). Returns (alive, rtt_ms, note)."""
+    """Is it there? PLUGIN.PING's word off the bus (discovery_sweep.ping). Returns (alive, rtt_ms, note)."""
     if discovery_sweep:
         return discovery_sweep.ping(host)
     return None, None, 'the sweep module is not available, so nothing can ping'
@@ -3966,11 +3966,11 @@ def protocol_crate(proto):
     if not os.path.isdir(COMPROTOCOLS_ROOT):
         return None
 
-    # One stack, one crate: `APK:plugin:DANTE/SRC` answers `dante`.
+    # One stack, one crate: `PLUGIN.DANTE/SRC` (or the older `APK:plugin:DANTE`)
+    # answers `dante`.
     for entry in sorted(os.listdir(COMPROTOCOLS_ROOT)):
-        parts = entry.split(':')
-        if (len(parts) == 3 and parts[0] == 'APK' and parts[1] in PROTOCOL_STACK_KINDS
-                and parts[2].lower() == wanted):
+        kind, _, token = entry.removeprefix('APK:').replace(':', '.').partition('.')
+        if kind.lower() in PROTOCOL_STACK_KINDS and token.lower() == wanted:
             crate = os.path.join(COMPROTOCOLS_ROOT, entry, 'SRC')
             if os.path.isfile(os.path.join(crate, 'config.ini')):
                 return crate
@@ -4079,7 +4079,7 @@ FRAME_HOST_URLS = ('/FrontEnd/apkos-frame-host.html',
 # --------------------------------------------------------------------------
 # DockTor, reached through this server rather than beside it
 # --------------------------------------------------------------------------
-# The manager is a whole second server -- `APK:PODS/K8:runner.py`,
+# The manager is a whole second server -- `APK:PODS/POD.manager/MANAGER.Docktor/bin/K8:runner.py`,
 # running in the `DockTor` container -- and the shell frames it as a
 # `web` display. It is proxied rather than framed at its own address, for three
 # reasons, any one of which is on its own enough:
@@ -4364,7 +4364,7 @@ class ApkOsHandler(BaseHTTPRequestHandler):
             'It runs in the <code>DockTor</code> container. Start it with'
             '<br><br><code>./"APK:PODS/APK:Docktor/SRC/APK.audio:mount.sh"</code>'
             '<br><br>or run it on the host with<br><br>'
-            '<code>python3 "APK:PODS/K8:runner.py" serve</code>'
+            '<code>python3 "APK:PODS/POD.manager/MANAGER.Docktor/bin/K8:runner.py" serve</code>'
             '</div>').encode('utf-8')
         self.send_response(503)
         self.send_header('Content-Type', 'text/html; charset=utf-8')

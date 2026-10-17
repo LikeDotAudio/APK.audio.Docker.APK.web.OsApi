@@ -18,7 +18,7 @@ three things on a cadence:
     DERIVE     the capture points from the discovery snapshots, so a device the
                scan found five seconds ago has its points before anybody looks.
     VALIDATE   every point that carries an address — one reachability verdict
-               per BOX, not per point, read off PLUGIN:PING's documents on the
+               per BOX, not per point, read off PLUGIN.PING's documents on the
                bus (its echo and ARP, and the MAC that answered) — so `status`
                is a measurement rather than a memory. This process sends no
                packet itself: that host work moved to the plugin with the
@@ -70,7 +70,7 @@ except Exception as _candidates_error:            # noqa: BLE001 — reported, n
 
 import os_roots
 
-# The reachability PLUGIN:PING publishes. Soft, like every optional import here:
+# The reachability PLUGIN.PING publishes. Soft, like every optional import here:
 # without it the sweep still derives points, and every verdict says it cannot tell.
 try:
     import bus_readings
@@ -115,7 +115,7 @@ SWEEP_INTERVAL_S = int(os.environ.get('APKOS_SWEEP_INTERVAL', '60'))
 #                          rate, since the answer has been the same for hours.
 #
 # Measured against cost, not taste: each is now a dictionary lookup in
-# bus_readings (PLUGIN:PING does the echoing), and the dead set is by definition
+# bus_readings (PLUGIN.PING does the echoing), and the dead set is by definition
 # the small one.
 LIVE_INTERVAL_S = int(os.environ.get('APKOS_SWEEP_LIVE_INTERVAL', '300'))
 DEAD_FRESH_INTERVAL_S = int(os.environ.get('APKOS_SWEEP_DEAD_FRESH_INTERVAL', '30'))
@@ -233,7 +233,7 @@ def ping(host):
     READ OFF THE BUS, NOT ASKED. This was `ping -c 1` from inside the web
     server — host work in the one process a browser talks to, which is why the
     `os-api` container had to switch the whole sweep off (PLAN-3316.01). The
-    question is PLUGIN:PING's whole job: it echoes and ARPs every local address
+    question is PLUGIN.PING's whole job: it echoes and ARPs every local address
     each minute from a container that holds NET_RAW and nothing else, and says
     each host that answers at `System/Protocols/ping/Device/{ip}`. So this asks
     `bus_readings`, which holds that word and how old it is. "Cannot tell" (the
@@ -247,7 +247,7 @@ def ping(host):
 
 
 def neighbour_mac(host):
-    """The MAC PLUGIN:PING read for this address when it last answered, if any.
+    """The MAC PLUGIN.PING read for this address when it last answered, if any.
 
     From the same document as the echo — ping reads the kernel's neighbour
     table after its sweep, and ARP-replies carry the MAC directly. Only
