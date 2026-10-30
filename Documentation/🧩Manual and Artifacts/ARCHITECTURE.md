@@ -20,7 +20,7 @@ CODE_ROOT        SRC/                          imports only
 PORTAL_ROOT      first of: $APKOS_PORTAL_ROOT, ../.. (PODS/POD.THIN), …   holds OS/ (and FrontEnd/ in an image)
 OS_ROOT          PORTAL_ROOT/OS                display folders, system/, Artifacts/
 REPOSITORY_ROOT  $APKOS_REPO_ROOT, else first parent holding PODS/, else PORTAL_ROOT
-komand_library() $APKOS_KOMAND_LIBRARY, <portal>/Instruments, PODS/POD.THICK/INSTRUMENTS, …
+komand_library() $APKOS_KOMAND_LIBRARY, <portal>/Instruments, PODS/POD.THICK/INSTRUMENTS
 ```
 
 A display's `"source"` is spelled from the checkout (`PODS/POD.THIN/WEB.Frontend-Assets/SRC/FrontEnd/Gui_Frames/…`);

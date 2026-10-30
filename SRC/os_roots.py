@@ -119,28 +119,18 @@ PORTAL_TREES = ('OS', 'FrontEnd', 'Softapps', 'APK:OS', 'APK:FrontEnd', 'APK:Sof
 def komand_library():
     """The instrument library — `INSTRUMENTS` — wherever it is.
 
-    A checkout has it in PODS/POD.THICK/INSTRUMENTS. An image that wants it
-    lands it at `<portal>/Instruments` or sets `APKOS_KOMAND_LIBRARY`.
+    A checkout has it in PODS/POD.THICK/INSTRUMENTS. The image lands it at
+    `<portal>/Instruments` (Docker/Dockerfile), or a deployment sets
+    `APKOS_KOMAND_LIBRARY`. Only those three: the pre-rename `APK:PODS/…`,
+    `data:INSTRUMENTS` and `Instruments:VISA` spellings exist in no checkout
+    and no image any more, and a probe for them could only ever find a stale
+    copy someone left behind.
     """
     override = os.environ.get('APKOS_KOMAND_LIBRARY', '').strip()
     candidates = [override] if override else []
     candidates += [
         os.path.join(PORTAL_ROOT, 'Instruments'),
-        os.path.join(PORTAL_ROOT, 'INSTRUMENTS'),
-        os.path.join(PORTAL_ROOT, 'APK:INSTRUMENTS'),
         os.path.join(REPOSITORY_ROOT, 'PODS', 'POD.THICK', 'INSTRUMENTS'),
-        os.path.join(REPOSITORY_ROOT, 'PODS', 'INSTRUMENTS'),
-        os.path.join(REPOSITORY_ROOT, 'APK:PODS', 'POD:APK_THICK', 'APK:INSTRUMENTS'),
-        os.path.join(POD_ROOT, 'data:INSTRUMENTS', 'SRC'),
-        os.path.join(POD_ROOT, 'APK:data:INSTRUMENTS', 'SRC'),
-        os.path.join(PORTAL_ROOT, '..', 'data:INSTRUMENTS', 'SRC'),
-        os.path.join(PORTAL_ROOT, '..', 'APK:data:INSTRUMENTS', 'SRC'),
-        os.path.join(PORTAL_ROOT, 'data:INSTRUMENTS', 'SRC'),
-        os.path.join(PORTAL_ROOT, 'APK:data:INSTRUMENTS', 'SRC'),
-        os.path.join(REPOSITORY_ROOT, 'PODS', 'POD.THICK', 'NODE.BareMetal', 'SRC', 'Instruments:VISA'),
-        os.path.join(REPOSITORY_ROOT, 'APK:PODS', 'APK:BareMetal', 'SRC', 'Instruments:VISA'),
-        os.path.join(PORTAL_ROOT, '..', 'BareMetal', 'Instruments:VISA'),
-        os.path.join(PORTAL_ROOT, '..', 'APK:BareMetal', 'Instruments:VISA'),
     ]
     for candidate in candidates:
         if os.path.isdir(candidate):
