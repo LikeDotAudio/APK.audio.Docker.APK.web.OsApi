@@ -26,8 +26,9 @@ WHAT THIS MUST NOT DO
     rows; `discovery_sweep` builds the topic and puts them on the bus, because
     that module already owns the broker address, the one-shot publisher and the
     mute that keeps a slow broker from stalling a sweep. A second broker policy
-    here is a second thing to get wrong, and `check.sh bushonesty` is right to
-    refuse a file that names a live topic it cannot talk to.
+    here is a second thing to get wrong, and a file that names a live topic it
+    cannot talk to is a lie about the bus (the rule the retired `check.sh
+    bushonesty` lane enforced; nothing enforces it now).
 
 THE INTERFACE TABLE IS NOT COPIED HERE. `Baremetal:Manager/interfaces_report.py`
 already walks /sys/class/net and already decides what counts as ethernet,
@@ -63,10 +64,12 @@ CODE_ROOT = os.path.dirname(os.path.abspath(__file__))
 # RELATIVE TO THIS FILE, and by plain joins only. Two levels up from
 # APK:web:OsApi/SRC is POD:APK, where APK:BareMetal is a sibling stack — so
 # there is no probe for a repository root here and no ternary. That is not only
-# simpler: `check.sh dynimports` folds a path built from `__file__` and joins to
-# prove `report_network` below really exists in what gets loaded, and it cannot
-# fold a conditional. A path this gate cannot read is a path nothing checks. An
-# image without APK:BareMetal beside it gets None from _reporter(), as before.
+# simpler: a reader (or a checker) can fold a path built from `__file__` and
+# joins to see that `report_network` below really exists in what gets loaded,
+# and cannot fold a conditional. The old `check.sh dynimports` lane did exactly
+# that fold; it was retired with the old orchestrator (2240c51e5) and nothing
+# runs it now. An image without APK:BareMetal beside it gets None from
+# _reporter(), as before.
 REPORTER_PATH = os.path.abspath(os.path.join(
     CODE_ROOT, '..', '..',
     'APK:BareMetal', 'SRC', 'Baremetal:Manager', 'interfaces_report.py'))

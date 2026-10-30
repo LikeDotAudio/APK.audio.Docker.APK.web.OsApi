@@ -2676,9 +2676,10 @@ def list_dir(abs_path, rel_path):
     the checkout — and the first sat in one of the largest folders in the tree.
     Any walk of the repository lost that entire subtree, silently. `Inputs` and
     its sibling `Outputs` were deleted under PLAN-102.03 (their `OpenAir/`
-    target predates the monorepo reorg and appears nowhere in history), and
-    `check.sh symlinks` now fails on a broken tracked link rather than waiting
-    for somebody to notice a folder had gone quiet.
+    target predates the monorepo reorg and appears nowhere in history). The
+    old `check.sh symlinks` lane that failed on a broken tracked link went with
+    the old orchestrator (2240c51e5) and nothing replaces it yet, so a broken
+    link is again noticed only when a folder goes quiet.
 
     The defensiveness below stays regardless. A link breaks between commits, an
     untracked one never had a gate, and a listing is not the place to discover

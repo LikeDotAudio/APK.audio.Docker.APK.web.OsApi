@@ -235,9 +235,9 @@ NATIVE_VENDOR = 'netgear'
 # derived by the orchestrator from the crate's folder name and declared once in
 # the crate's own `config.ini` (`topic_publish`), so a copy in this file would be
 # a second opinion about a load-bearing name that nothing keeps in step. And a
-# file that names a live topic without holding a bus client is what
-# `check.sh bushonesty` reports, correctly: this module has no MQTT client and
-# is never going to grow one.
+# file that names a live topic without holding a bus client is a lie about the
+# bus (what the retired `check.sh bushonesty` lane reported): this module has
+# no MQTT client and is never going to grow one.
 VENDOR_CRATE = 'PODS/POD.THICK/PLUGINS/PLUGIN.{vendor_dir}/SRC/apkaudio-{vendor}'
 VENDOR_DIRS = {'trendnet': 'TRENDNET', 'netgear': 'NETGEAR'}
 

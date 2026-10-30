@@ -432,8 +432,10 @@ def _publish_rows(panels, everything):
 # THE TOPIC IS SPELLED HERE AND NOWHERE ELSE, because this is the file that can
 # actually send it. `network_candidates.py` deliberately holds no bus client, so
 # a copy of this name over there would be a live topic nothing in that file
-# talks to — which `check.sh bushonesty` refuses, and rightly: whoever renames
-# this family should be reading the publisher while they do it.
+# talks to. The old `check.sh bushonesty` lane refused exactly that; it was
+# retired with the old orchestrator (2240c51e5) and nothing checks it now, so
+# the rule lives in this comment: whoever renames this family should be reading
+# the publisher while they do it.
 CANDIDATE_TOPIC = 'APK.audio/System/BareMetal/NETWORK/{node}/announce'
 
 
