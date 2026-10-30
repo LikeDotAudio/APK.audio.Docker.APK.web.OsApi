@@ -87,6 +87,11 @@ Other topics `server.py` publishes: `APK.audio/System/CapturePoints/Poke`, `APK.
 
 - **Folders are the UI.** A display is a folder with a `display.json`; `list_displays()` walks the OS tree and the
   shell builds itself from the answer (`SRC/server.py`, header docstring and `list_displays`).
+- **A manifest says what it needs; the shell judges it.** `requires` (`{"plugins", "services", "api"}`, the older
+  list form read as `api`) and `pluginAlive` are carried normalised by both readers — `list_displays()` and
+  `place_app()` — and never evaluated here; whether a plugin is alive is the shell's call off the bus
+  (`OS/core/plugin-alive`). A Softapp folder may be only a pointer: `"route": "#/<display>"` is carried by
+  `place_app()` and opened as that OS window (`SRC/server.py`, `normalize_requires`).
 - **Refusal over fabrication.** `/api/documents` answers 503 rather than an empty 200 when the schema is missing;
   `/api/netbox/config` returns no token rather than a committed fallback; `bus_readings.py` says `alive: None`
   ("cannot tell") rather than `False` when PLUGIN.PING has said nothing — unreachable is dead, but silence from the

@@ -569,6 +569,44 @@ def app_url(app):
     return '/' + urllib.parse.quote(app[:cut], safe='/') + app[cut:]
 
 
+# --------------------------------------------------------------------------
+# `requires` — WHAT AN APP NEEDS RUNNING TO BE WORTH OPENING (PLAN-3412.01)
+# --------------------------------------------------------------------------
+#
+#   "requires": {"plugins": ["midi"], "services": ["broker"]}
+#
+#   plugins   plugin tokens exactly as incoming/api spells them -- the <token>
+#             in APK.audio/System/Protocols/<token>/incoming/api. The Launch
+#             Pad asks OS.pluginAlive(token) of each and marks the app
+#             "needs <token> (not running)" when one is not alive.
+#   services  the bench's own services by name: `broker` (the MQTT broker the
+#             shell is on), `osapi` (this server's /api), `node` (the
+#             BareMetal node's /plugins gateway).
+#   api       the /api routes an app calls. This is what the older LIST form
+#             meant -- three manifests say "requires": ["/api/time"] -- so a
+#             list is read as {"api": [...]} and nothing that wrote it breaks.
+#
+# Written in display.json under OS/ and under Softapps/ alike; both readers
+# (list_displays and place_app) carry it normalised, so the shell only ever
+# sees the object form. An absent key is an empty object, not a guess.
+REQUIRES_KEYS = ('plugins', 'services', 'api')
+
+
+def normalize_requires(value):
+    if isinstance(value, list):
+        value = {'api': value}
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    for key in REQUIRES_KEYS:
+        items = value.get(key)
+        if isinstance(items, str):
+            items = [items]
+        if isinstance(items, list):
+            out[key] = [str(item) for item in items if item]
+    return out
+
+
 def list_displays():
     displays = []
     for name in sorted(os.listdir(OS_ROOT)):
@@ -666,6 +704,12 @@ def list_displays():
             'panels': manifest.get('panels') or '',
             'pending': bool(manifest.get('pending')),
             'pendingNote': manifest.get('pendingNote') or '',
+            # THE PLUGIN THIS WINDOW IS FED BY (PLAN-3414.01). A token, or
+            # {"token", "grey", "note"}; OS/core/plugin-alive draws the banner
+            # and greys the window while that plugin is not alive. Passed as
+            # written -- the shell owns the reading of it.
+            'pluginAlive': manifest.get('pluginAlive') or '',
+            'requires': normalize_requires(manifest.get('requires')),
             # Draws `⟳` on the desktop: a tree a builder owns and has not run.
             # Read off the STAMP the generator drops, NOT the manifest -- none of
             # the 67 display.json files carry a `generated` key, so
@@ -2702,12 +2746,13 @@ APP_MAX_DEPTH = 5
 #   list_displays()  (:282)  walks OS_ROOT only — APK:OS/*  ->  system/displays.json
 #       reads: id name icon group subGroup kind class description app url topic
 #              autostart taskStage stage role feeds busDisplays pending
-#              pendingNote
+#              pendingNote pluginAlive requires
 #
 #   walk_project()/place_app()  (:1894, :1840)  walks the repo root, minus
 #       APP_ROOT_SKIP                            ->  system/project-apps.json
-#       reads: entry tech name icon description stage role feeds,
-#              subGroup as a stage fallback, group for the role default
+#       reads: entry tech name icon description stage role feeds route
+#              requires, subGroup as a stage fallback, group for the role
+#              default
 #
 # So a folder under APK:Softapps/ needs `entry` and `tech`; `app` and `kind` are
 # inert there. Write both halves and the file is correct under either reader —
@@ -3752,6 +3797,15 @@ def place_app(node, manifest, placements):
 
     feeds = manifest.get('feeds') or placed.get('feeds') or []
     node['feeds'] = [feeds] if isinstance(feeds, str) else list(feeds)
+
+    # A folder that is only a POINTER to an OS window: `"route": "#/<display>"`
+    # (or a path this server answers). The Launch Pad opens the route instead
+    # of the folder -- Window Manager/launch-app. PLAN-3415.01.
+    if manifest.get('route'):
+        node['route'] = manifest['route']
+    requires = normalize_requires(manifest.get('requires'))
+    if requires:
+        node['requires'] = requires
 
     node['declared'] = bool(manifest) or bool(placed)
     return node
