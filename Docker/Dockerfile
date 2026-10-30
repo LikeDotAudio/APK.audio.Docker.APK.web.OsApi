@@ -30,6 +30,17 @@ RUN pip install --no-cache-dir "paho-mqtt>=2,<3"
 # (ENGINE_ROOT) and APK:Softapps under PORTAL_ROOT exactly as in a checkout.
 WORKDIR /srv/portal
 
+# THE WHOLE OS TREE, AND THAT IS WHAT server.py READS (PLAN-3421.01 measured it
+# before cutting). It is not a few named files: os_modules() and
+# sound_modules() walk every folder and list every .js and .css by name — the
+# shell loads exactly that list — list_displays() and walk_tree() open every
+# display.json and every frame .json, the /api/fs listing reports every entry
+# with its size, and the fixed reads (system/*.json, the frame-host template,
+# Missions/Re-Cycle/cycles.json) sit beside them. It also WRITES here
+# (system/, Artifacts/), so the copy has to be a writable tree of its own and
+# cannot be web-static's over HTTP. What this image does not do is SERVE it:
+# the browser gets the OS from web-static, and Storage-Portal proxies there too,
+# so web-static is the one served copy (PLAN-3421.01).
 COPY ["PODS/POD.THIN/WEB.Frontend-Assets/SRC/FrontEnd", "/srv/portal/FrontEnd"]
 COPY ["PODS/POD.THIN/OS",                                   "/srv/portal/OS"]
 COPY ["PODS/POD.THICK/INSTRUMENTS",                         "/srv/portal/Instruments"]
