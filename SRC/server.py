@@ -709,6 +709,12 @@ def list_displays():
             # and greys the window while that plugin is not alive. Passed as
             # written -- the shell owns the reading of it.
             'pluginAlive': manifest.get('pluginAlive') or '',
+            # THE ENGINE A `dsp` WINDOW DRAWS. render-app-body opens
+            # Mixer/index.html?fx=<plugin || id>, and the Sampler registers its
+            # engines under lower-case ids (`drumsynth`, `chorus`), so a display
+            # whose folder id is not the engine id must say which engine it is.
+            # Dropped here, the DrumSynth window asked for `fx=DrumSynth`.
+            'plugin': manifest.get('plugin') or '',
             'requires': normalize_requires(manifest.get('requires')),
             # Draws `⟳` on the desktop: a tree a builder owns and has not run.
             # Read off the STAMP the generator drops, NOT the manifest -- none of
