@@ -44,6 +44,11 @@ services:
       - NETBOX_URL
       - NETBOX_API_TOKEN
       - APK_MANAGER_ORIGIN
+      # The broker identity machine_command.py publishes a CONFIRMED machine
+      # command as (PLAN-3394.01) — the only one the operator ACL lets write
+      # …/outgoing/command. Pass-through; unset, the route refuses with 503.
+      - APK_MQTT_OPERATOR_USERNAME
+      - APK_MQTT_OPERATOR_PASSWORD
     volumes:
       # Colon-free targets; the image links APK:OS/Artifacts and
       # Softapps/TIME/TIME.gantt to them (see the Dockerfile for why).

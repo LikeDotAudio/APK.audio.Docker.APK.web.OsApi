@@ -43,6 +43,9 @@ spelling the shell uses so the WebPortal gateway can route it here):
   ANY  /manager/*            -> relayed to DockTor; see MANAGER_MOUNT
   POST /api/poke             -> ping one capture point, report it on the bus
   GET  /api/documents        -> the document type graph and everything filed
+  POST /api/machine/command  -> a power / run / deploy for one machine, in two
+                                steps (ticket, then confirm), logged and published
+                                as apkaudio-operator (machine_command.py)
   POST /api/capture          -> file one still from a bench camera as a `capture`
                                 document — bench, position, source, time and unit
   POST /api/document         -> file one document: validate against the declared
@@ -222,6 +225,13 @@ try:
 except Exception as _inst_page_error:             # noqa: BLE001 — reported, never fatal
     instrument_page = None
     print(f'⚠️  [INSTRUMENT PAGE] not available: {_inst_page_error}')
+# The confirmed write path to a machine (PLAN-3394.01): TRUNK-CASTER declares,
+# the shell confirms, this logs and publishes as apkaudio-operator.
+try:
+    import machine_command
+except Exception as _machine_error:                # noqa: BLE001 — reported, never fatal
+    machine_command = None
+    print(f'⚠️  [MACHINE COMMAND] not available: {_machine_error}')
 # The widget engine tree, resolved to the first candidate that exists so a
 # checkout of any layout serves /engine/* instead of 503-ing every frame.
 # `APK:FrontEnd` under the portal is where it lives; the three below are earlier
@@ -5157,6 +5167,15 @@ class ApkOsHandler(BaseHTTPRequestHandler):
 
         if path == '/api/device/command':
             body, status = device_command(payload)
+            return self.send_json(body, status)
+
+        if path == '/api/machine/command':
+            # Two steps — ask (a ticket and the sentence to show), then confirm —
+            # and only the second, from the same sign-in, logs and publishes.
+            # See machine_command.py for who may, and as which broker user.
+            if not machine_command:
+                return self.send_json({'error': 'the machine command module is not available'}, 501)
+            body, status = machine_command.handle(payload, OS_ROOT)
             return self.send_json(body, status)
 
         if path == '/api/instrument/send':

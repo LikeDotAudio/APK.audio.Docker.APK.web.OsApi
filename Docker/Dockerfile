@@ -45,6 +45,9 @@ COPY ["PODS/POD.THIN/WEB.Frontend-Assets/SRC/FrontEnd", "/srv/portal/FrontEnd"]
 COPY ["PODS/POD.THIN/OS",                                   "/srv/portal/OS"]
 COPY ["PODS/POD.THICK/INSTRUMENTS",                         "/srv/portal/Instruments"]
 COPY ["PODS/POD.THIN/WEB.OsApi/SRC",                       "/srv/os-api"]
+# The machine command contract (PLAN-3394.01), beside server.py so
+# machine_command.py validates with the same rules the agent obeys.
+COPY ["contracts/python/apkaudio_contracts",                "/srv/os-api/apkaudio_contracts"]
 
 # THE TWO STORES server.py WRITES, on colon-free mount points. A volume TARGET
 # may not contain a colon — compose re-serialises the mount into
