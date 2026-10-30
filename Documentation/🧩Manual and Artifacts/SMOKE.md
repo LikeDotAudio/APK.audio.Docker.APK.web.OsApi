@@ -13,4 +13,4 @@ Is `WEB.OsApi` deployed? Written by `.apk.scripts/smoke.py` from the module's ow
 
 Re-run: `python3 .apk.scripts/smoke.py PODS/POD.THIN/WEB.OsApi`
 
-<!-- smoke:sig 47e6d876e4c9 since 2026-10-30 12:51 EDT -->
+<!-- smoke:sig a75bb2c5c5c8 since 2026-10-30 12:51 EDT -->
