@@ -100,6 +100,18 @@ REPOSITORY_ROOT = _repository_root()
 # exists only in a checkout; callers that follow one say what they do without it.
 POD_ROOT = os.path.join(REPOSITORY_ROOT, 'PODS') if os.path.isdir(os.path.join(REPOSITORY_ROOT, 'PODS')) else os.path.join(REPOSITORY_ROOT, 'APK:PODS', 'POD:APK')
 
+# The generated GUI frame trees (`Gui_Frames/<n>_<name>`) are WEB.Frontend-Assets'.
+# Spelled from the checkout, as a display.json `"source"` is; portal_source()
+# re-roots it at `<portal>/FrontEnd/…` in an image, which has no checkout. The
+# one spelling every fallback here uses, so a rename is one edit, not three.
+GUI_FRAMES_SOURCE = 'PODS/POD.THIN/WEB.Frontend-Assets/SRC/FrontEnd/Gui_Frames'
+
+
+def gui_frames_source(tree):
+    """The checkout-spelled `"source"` of one Gui_Frames tree, e.g. `6_Capture_Points`."""
+    return GUI_FRAMES_SOURCE + '/' + tree
+
+
 # The trees the portal holds, by the name a `"source"` or a URL spells.
 PORTAL_TREES = ('OS', 'FrontEnd', 'Softapps', 'APK:OS', 'APK:FrontEnd', 'APK:Softapps')
 

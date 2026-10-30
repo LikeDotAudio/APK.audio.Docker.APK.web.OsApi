@@ -53,8 +53,7 @@ COMMAND_TOPIC = 'APK.audio/System/DeviceGroups/Command'
 # Read out of the display's own manifest for the reason `console_source` is: a
 # move of the tree moves the join with it.
 CAPTURE_DISPLAY = 'Capture Points'
-CAPTURE_FALLBACK = ('APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/APK:FrontEnd/'
-                    'Gui_Frames/6_Capture_Points')
+CAPTURE_FALLBACK = os_roots.gui_frames_source('6_Capture_Points')
 
 
 def capture_source():

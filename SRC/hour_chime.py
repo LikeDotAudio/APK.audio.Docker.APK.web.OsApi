@@ -191,8 +191,7 @@ def console_source():
             return device_panels.PANELS.consoles()
         except Exception:                            # noqa: BLE001 — fall through to a file tree
             pass
-    source = manifest.get('source') or ('APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/'
-                                        'APK:FrontEnd/Gui_Frames/7_Device_Consoles')
+    source = manifest.get('source') or os_roots.gui_frames_source('7_Device_Consoles')
     # As written from the checkout, then re-rooted at whichever APK:FrontEnd is
     # actually here: the image drops the checkout prefix and lands the trees as
     # siblings, and a manifest written before a move still names the old one.
