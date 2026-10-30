@@ -13,7 +13,9 @@ short form of this page.
    (`SRC/server.py:610`) walks the OS tree and the shell builds its desktop and menus from the
    answer. Softapps are placed by `walk_project()` / `place_app()`, and a folder's own
    `display.json` outranks the central placement map; its `"entry"` may name a file below the
-   folder (`dist/index.html`), as long as the file is there.
+   folder (`dist/index.html`), as long as the file is there. A `display.json` with no openable
+   entry makes its folder one application only when no application sits below it; a group
+   folder that describes itself (`Softapps/GAMES`, `Softapps/DATABASE`) still lists its children.
 
 2. **A manifest says what it needs; the shell judges it.** `normalize_requires()` (`:595`)
    carries `requires` and `pluginAlive` through both readers and never evaluates them; whether a

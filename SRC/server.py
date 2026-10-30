@@ -3906,13 +3906,6 @@ def walk_project(folder, rel, depth, placements):
         return place_app(app_node(name, rel, pages[0], 'web', '\N{GLOBE WITH MERIDIANS}'),
                          manifest, placements)
 
-    # Named in pipeline.json or carrying its own display.json, but with nothing
-    # a browser can open: it is still an application — a crate of probes, a
-    # folder of scripts — so it ends the chain and opens as itself.
-    if declared:
-        return place_app(app_node(name, rel, '', 'folder', '\N{FILE FOLDER}'),
-                         manifest, placements)
-
     children = []
     if depth < APP_MAX_DEPTH:
         for child in dirs:
@@ -3921,6 +3914,16 @@ def walk_project(folder, rel, depth, placements):
                                 depth + 1, placements)
             if node:
                 children.append(node)
+
+    # Named in pipeline.json or carrying its own display.json, but with nothing
+    # a browser can open AND no application under it: it is still one — a
+    # crate of probes, a folder of scripts — so it ends the chain and opens as
+    # itself. A GROUP folder that describes itself (Softapps/GAMES,
+    # Softapps/DATABASE) holds applications, and ending the chain there hid
+    # every one of them from the menu (LOOSE---podspodthinsoftappsdatabasedisplayjson-root-repo).
+    if declared and not children:
+        return place_app(app_node(name, rel, '', 'folder', '\N{FILE FOLDER}'),
+                         manifest, placements)
 
     # Several pages and no single entry: each page is its own end of the chain.
     children.extend(
