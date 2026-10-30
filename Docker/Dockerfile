@@ -1,5 +1,5 @@
 # APK.audio — os-api image: SRC/server.py, the OS shell's API, on a bridge.
-#   docker compose -f 'APK:PODS/POD:APK_THIN/APK:web:OsApi/Docker/docker-compose.yml' build
+#   docker compose -f 'PODS/POD.THIN/WEB.OsApi/Docker/docker-compose.yml' build
 # Until this file, NOTHING started server.py: every compose and image skipped it
 # and it ran by hand on :8080, so the OS's half of the API existed only on the
 # machine somebody had typed `python3 server.py` into. PLAN-3314.01.
@@ -22,7 +22,8 @@ FROM python:3.12-slim
 RUN pip install --no-cache-dir "paho-mqtt>=2,<3"
 
 # TWO REPOSITORIES, TWO FOLDERS. The Python is this stack's SRC/; the trees it
-# serves are APK:web:Frontend-Assets's SRC/{APK:FrontEnd,APK:OS}. PORTAL_ROOT is the
+# serves are PODS/POD.THIN/OS, WEB.Frontend-Assets's SRC/FrontEnd and
+# PODS/POD.THICK/INSTRUMENTS. PORTAL_ROOT is the
 # folder holding APK:OS, and os_roots.py resolves it — APKOS_PORTAL_ROOT below
 # names it outright, so the code sits at a colon-free path of its own and no
 # `..` count has to match a checkout. server.py resolves APK:FrontEnd

@@ -1,4 +1,4 @@
-# APK:web:OsApi — host-networking overlay. Always AFTER
+# WEB.OsApi — host-networking overlay. Always AFTER
 # POD.databus/DATABUS.Broker.MQTT/Docker/docker-compose.portal-broker.host.yml
 # (launch.py passes both).
 #

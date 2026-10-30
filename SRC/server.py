@@ -97,8 +97,8 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # THIS FILE IS NOT IN APK:OS ANY MORE. The pod-repo split put the Python in
-# `APK:PODS/POD:APK_THIN/APK:web:OsApi/SRC/` and the trees it serves in
-# `APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/`, so `dirname(__file__)` is where the
+# `PODS/POD.THIN/WEB.OsApi/SRC/` and the trees it serves in `PODS/POD.THIN/OS`
+# and `PODS/POD.THIN/WEB.Frontend-Assets/SRC/FrontEnd`, so `dirname(__file__)` is where the
 # helpers are imported from and nothing else. `os_roots` resolves the rest once,
 # for a checkout and for the image alike (APKOS_PORTAL_ROOT / APKOS_REPO_ROOT
 # override it), and every helper module reads the same answer.

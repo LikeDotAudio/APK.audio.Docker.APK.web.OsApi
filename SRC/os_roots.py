@@ -6,9 +6,9 @@
 THE CODE AND THE TREES LIVE IN TWO REPOSITORIES NOW. Until the pod-repo split
 server.py sat INSIDE `APK:OS`, so `dirname(__file__)` was the shell's own
 folder and every module here derived the rest from it by counting `..`. The
-split put the Python in `APK:PODS/POD:APK_THIN/APK:web:OsApi/SRC/` and the trees it
-hands a browser in `APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/{APK:OS, APK:FrontEnd,
-APK:Softapps}` — one repo, one container each — and a `..` count taken from
+split put the Python in `PODS/POD.THIN/WEB.OsApi/SRC/` and the trees it hands a
+browser in `PODS/POD.THIN/OS`, `PODS/POD.THIN/WEB.Frontend-Assets/SRC/FrontEnd` and
+`PODS/POD.THIN/Softapps` — separate repos — and a `..` count taken from
 this file now names the wrong repository.
 
 So the three roots are resolved ONCE, here, and every module imports them:
