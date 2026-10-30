@@ -2723,17 +2723,14 @@ APP_IGNORED_DIRS = {
     '__pycache__', '.cache', '.idea', '.vscode',
 }
 
-# Not walked as project folders. APK:OS's folders are displays and /api/displays
+# Not walked as project folders. OS's folders are displays and /api/displays
 # already reports them; the engine folder is the widget engine itself -- mounted
 # at /engine/, and its Gui_Frames folders are displays too, so listing it as one
-# more application would put the whole OS back inside a single window. Both
-# spellings are held, for the same reason ENGINE_ROOT carries four candidates.
-APP_ROOT_SKIP = {'APK:OS', 'FrontEnd',
-                 'APK:PODS/APK:audio:WebPortal/SRC/APK:OS',
-                 'APK:PODS/APK:audio:WebPortal/SRC/APK:FrontEnd',
-                 'APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/APK:OS',
-                 'APK:PODS/POD:APK_THIN/APK:web:Frontend-Assets/SRC/APK:FrontEnd',
-                 # The pod-root spellings of the same two (PLAN-3328.01) ...
+# more application would put the whole OS back inside a single window. Two
+# spellings of each: the image's (`OS`, `FrontEnd` at the portal root) and the
+# checkout's pod-root paths. The pre-rename `APK:PODS/…` spellings are gone --
+# no checkout or image has them since the POD.task rename.
+APP_ROOT_SKIP = {'OS', 'FrontEnd',
                  'PODS/POD.THIN/OS',
                  'PODS/POD.THIN/WEB.Frontend-Assets/SRC/FrontEnd'}
 
@@ -3845,6 +3842,27 @@ def app_node(name, rel, entry, tech, icon):
     }
 
 
+def declared_entry_file(folder, entry):
+    """A display.json `"entry"` as a path inside `folder`, or None.
+
+    The entry is a relative path, not just a sibling filename: `dist/index.html`
+    (a built page), `Database/schema.html`, `UCS/README.md` all name a file one
+    or more folders down, and an app that declares one must open there rather
+    than fall back to the root index.html or to the folder itself. Anything that
+    climbs out of the folder, is absolute, or names a file that is not there
+    (a `dist/` not built yet) is no entry -- the walk carries on as if none were
+    declared.
+    """
+    if not isinstance(entry, str) or not entry.strip():
+        return None
+    entry = posixpath.normpath(entry.strip().replace('\\', '/'))
+    if entry.startswith(('/', '../')) or entry in ('.', '..'):
+        return None
+    if not os.path.isfile(os.path.join(folder, *entry.split('/'))):
+        return None
+    return entry
+
+
 def walk_project(folder, rel, depth, placements):
     """Chain node for one branch, or None when nothing runnable is under it."""
     # Matched on `rel`, not on the top-level name: these two sit three levels
@@ -3873,8 +3891,8 @@ def walk_project(folder, rel, depth, placements):
 
     declared = manifest or placements.get(rel)
 
-    declared_entry = manifest.get('entry')
-    if declared_entry and declared_entry in files:
+    declared_entry = declared_entry_file(folder, manifest.get('entry'))
+    if declared_entry:
         return place_app(app_node(name, rel, declared_entry,
                                   manifest.get('tech') or 'web',
                                   manifest.get('icon') or '\N{GLOBE WITH MERIDIANS}'),

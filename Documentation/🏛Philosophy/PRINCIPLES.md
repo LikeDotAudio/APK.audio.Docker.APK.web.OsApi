@@ -11,8 +11,9 @@ short form of this page.
 
 1. **Folders are the UI.** A display is a folder with a `display.json`; `list_displays()`
    (`SRC/server.py:610`) walks the OS tree and the shell builds its desktop and menus from the
-   answer. Softapps are placed by `walk_project()` / `place_app()` (`:3842`, `:3779`), and a
-   folder's own `display.json` outranks the central placement map.
+   answer. Softapps are placed by `walk_project()` / `place_app()`, and a folder's own
+   `display.json` outranks the central placement map; its `"entry"` may name a file below the
+   folder (`dist/index.html`), as long as the file is there.
 
 2. **A manifest says what it needs; the shell judges it.** `normalize_requires()` (`:595`)
    carries `requires` and `pluginAlive` through both readers and never evaluates them; whether a
@@ -61,8 +62,8 @@ short form of this page.
   `ip -j addr show` and the `netgear-cli set` write (`netgear_switches.py:328`, `:675`), and the
   discovery sweep, which runs `.apk.scripts` builders from a checkout (`discovery_sweep.py:881`).
   In the container they are off rather than moved.
-- **Stale spellings remain in comments and dead fallbacks** — `APK:PODS/POD:APK_THIN/…` in
-  `server.py` (e.g. the prefix list near `:2726`) and in `os_roots.komand_library()`'s candidate
-  list. They are probed after the current path and harmless while it exists.
+- **Stale spellings remain in comments** — `APK:PODS/POD:APK_THIN/…` still appears in prose and
+  in the `portal_source()` re-anchoring prefixes. `APP_ROOT_SKIP` and `os_roots.komand_library()`
+  probe only the current pod-root and image paths.
 - **One 5 500-line module.** `server.py` holds routing, the display registry, the builder and the
   snapshot writer together; helpers were split out one concern at a time, not all.
