@@ -108,6 +108,10 @@ Other topics `server.py` publishes: `APK.audio/System/CapturePoints/Poke`, `APK.
 - **Tunables in a file, not in source.** `SRC/config.ini` with environment overrides (`instrument_page.py`).
 - **Writes land whole.** The GANTT save writes a `.partial` beside the target and renames it (`do_PUT`).
 
+## 📚 Wiki
+
+The depth lives in [Documentation/README.md](Documentation/README.md): principles, architecture and delivery.
+
 ## 🛣 Plans
 
 None in this repository. Plans live in `Documentation/🛣Roadmap/roadmap.htm` at the APK.audio root.

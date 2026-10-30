@@ -7,5 +7,6 @@ How to use it and how it is built.
 <!-- wiki:index -->
 | Page | What |
 |---|---|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Architecture — WEB.OsApi |
 | [SMOKE.md](SMOKE.md) | Smoke test — WEB.OsApi |
 <!-- /wiki:index -->
