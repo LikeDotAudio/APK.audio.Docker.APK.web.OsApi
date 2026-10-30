@@ -3806,7 +3806,20 @@ def place_app(node, manifest, placements):
     # of the folder -- Window Manager/launch-app. PLAN-3415.01.
     if manifest.get('route'):
         node['route'] = manifest['route']
-    requires = normalize_requires(manifest.get('requires'))
+    # A folder whose page has to be BUILT: `"app": "APK:SPOG/index.htm"` names
+    # the built copy under the portal, as an OS web display's `app` does
+    # (list_displays). `entry` stays the source page the walk found -- a Vite
+    # index that loads /src/app/main.ts and cannot run statically -- and the
+    # Launch Pad frames `app` instead (OS.projectAppUrl), so a TypeScript
+    # project opens its build rather than its source.
+    # Only a PORTAL path (`APK:...`) is carried: a soft app that wrote its
+    # page folder-relative (`"app": "index.html"`) already has it as `entry`,
+    # and `../index.html` from the shell would be some other page.
+    # LOOSE-web-osapi-the-launch-pads.
+    app = manifest.get('app')
+    if isinstance(app, str) and app.strip().startswith('APK:'):
+        node['app'] = app.strip()
+    requires =normalize_requires(manifest.get('requires'))
     if requires:
         node['requires'] = requires
 

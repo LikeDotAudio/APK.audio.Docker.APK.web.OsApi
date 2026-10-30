@@ -16,6 +16,9 @@ short form of this page.
    folder (`dist/index.html`), as long as the file is there. A `display.json` with no openable
    entry makes its folder one application only when no application sits below it; a group
    folder that describes itself (`Softapps/GAMES`, `Softapps/DATABASE`) still lists its children.
+   A project that must be built (a Vite/TypeScript `WEB.SPOG`) names its published build as a
+   portal path, `"app": "APK:SPOG/index.htm"`; `place_app()` carries it and the Launch Pad
+   frames that instead of the source `entry`.
 
 2. **A manifest says what it needs; the shell judges it.** `normalize_requires()` (`:595`)
    carries `requires` and `pluginAlive` through both readers and never evaluates them; whether a
