@@ -28,7 +28,7 @@ widget engine or INSTRUMENTS** reaches a bench only after `up-stack.sh WEB.OsApi
 
 | Command | Checked 2026-10-30 |
 |---|---|
-| `./check.sh` | `py_compile` of `SRC/*.py` and `SRC/osapi/*.py`, then `pytest` over `SRC/` — 69 passed |
+| `./check.sh` | `py_compile` of `SRC/*.py` and `SRC/osapi/*.py`, then `pytest` over `SRC/` — 77 passed |
 | `python3 -m pytest SRC/http_routes_test.py` | the HTTP contract: a real `ApkOsHandler` on an ephemeral port over a fixture portal, no broker — 31 passed |
 | `docker build -f PODS/POD.THIN/WEB.OsApi/Docker/Dockerfile .` (from the monorepo root) | builds; prints `apkaudio_contracts 0.2.0 (pinned)`; the image answered `/api/os/displays`, `/api/os/modules`, `/api/os/tree`, `/api/instrument/api`, `/api/os/devices` with `--network none` |
 | `python3 SRC/server.py --help` | the cheap import check; prints usage |
@@ -132,3 +132,23 @@ push; bare-metal runs are started by hand; the snapshot step runs only inside a 
   the OS's `system/*.json` snapshots by importing this folder's `server` directly (roots from
   `os_roots`); `--check` gives the same answer as the Frontend-Assets copy. Handoff back to W09 to
   drop its copy and call this one. Tested by `build_os_manifests_test.py`.
+- **PLUGIN.NETGEAR's serial-keyed tree** (P03 handoff, for PLUGIN.NETGEAR IMPROVEMENTS #1/#2) —
+  `bus_readings.py` keys netgear leaves by the envelope's `host` (topics are now
+  `…/netgear/Device/<serial>/<leaf>`) and clears a key by its topic; `netgear_switches.py`
+  answers netgear-cli's shape from `device-vendor`, `poe-vendor`, `neighbors-vendor` (the
+  `device`/`poe`/`neighbors` leaves carry APK documents now). Verified by `netgear_bus_test.py`,
+  which also checks every leaf read is one the agent's `LEAVES` publishes.
+- **`netgear-cli set` → a bus write** (P03 handoff, for PLUGIN.NETGEAR IMPROVEMENTS #3) — Kept by
+  design: the owner settled (2026-10-30, LOOSE-web-osapi-server) that the switch write stays
+  host-side and human-confirmed and that netgear-agent stays read-only; it has no
+  `outgoing/command` handler. The fallback the handoff names is kept instead: `COMMANDS` and
+  `run_cli()`'s read / set argv are held to PLUGIN.NETGEAR's
+  `tests/fixtures/osapi_cli_contract.json` by `netgear_bus_test.py` (`CliContract`).
+- **Contract topic families adopted** (W01 landed them; our handoff closed) — `os_topics.py` builds
+  DeviceGroups State/Command, HourChime State/Struck, Capture/Filed, Writes, Gui/Panels and
+  `BareMetal/NETWORK/<node>/announce` with `families.topic`/`wildcard`; nothing is spelled on ROOT
+  any more. A node id the contract refuses is skipped with a warning, not published. Verified by
+  `bus_test.py` (every value unchanged).
+- **`GET /api/bim/parts`** (S06 handoff, optional, for EDITORS.Acoustic.Like.audio SDK WS-04) —
+  serves `OS/BIM/parts.json` read-only (503 when missing), so a softapp names a route instead of
+  the OS file path. Tested in `http_routes_test.py`.

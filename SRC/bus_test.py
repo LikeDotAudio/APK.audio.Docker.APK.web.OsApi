@@ -100,6 +100,18 @@ class Topics(unittest.TestCase):
         self.assertEqual(os_topics.KOMAND_ACTIVITY, 'APK.audio/System/Protocols/komand/Activity')
         self.assertEqual(os_topics.CAPTURE_POINT_POKE, 'APK.audio/System/CapturePoints/Poke')
         self.assertEqual(os_topics.gui_display('Test_Display'), 'APK.audio/Gui/Display/Test_Display')
+        # The six that were built on ROOT until the contracts declared them.
+        self.assertEqual(os_topics.DEVICE_GROUPS_STATE, 'APK.audio/System/DeviceGroups/State')
+        self.assertEqual(os_topics.DEVICE_GROUPS_COMMAND, 'APK.audio/System/DeviceGroups/Command')
+        self.assertEqual(os_topics.HOUR_CHIME_STATE, 'APK.audio/System/HourChime/State')
+        self.assertEqual(os_topics.HOUR_CHIME_STRUCK, 'APK.audio/System/HourChime/Struck')
+        self.assertEqual(os_topics.CAPTURE_FILED, 'APK.audio/System/Capture/Filed')
+        self.assertEqual(os_topics.WRITES, 'APK.audio/System/Writes')
+        self.assertEqual(os_topics.PANELS_ROOT, 'APK.audio/System/Gui/Panels')
+        self.assertEqual(os_topics.candidate_topic('enp12s0-345A60BE6FE8'),
+                         'APK.audio/System/BareMetal/NETWORK/enp12s0-345A60BE6FE8/announce')
+        with self.assertRaises(os_topics.TopicError):
+            os_topics.candidate_topic('bad/name')
 
     def test_the_contract_is_the_pinned_edition(self):
         self.assertEqual(os_topics.CONTRACT_VERSION, os_topics.PINNED_CONTRACT_VERSION)

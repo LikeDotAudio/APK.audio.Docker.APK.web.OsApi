@@ -37,7 +37,8 @@ browser ─▶ Traffic-Router ─▶ ApkOsHandler (SRC/server.py)
                  exact path first, then the first matching prefix
              ├─ routes_shell        /, /api/time, /api/health, /api/displays, /api/tree, /api/frame,
              │                      /api/os/modules, /api/os/sound-modules, /api/apps,
-             │                      /api/engine/scripts, the frame host, POST /api/name-devices
+             │                      /api/engine/scripts, the frame host, /api/bim/parts,
+             │                      POST /api/name-devices
              ├─ routes_documents    /api/documents, /api/document, /api/v1/big-picture (≡ /api/big-picture), /api/capture,
              │                      /api/bench/program
              ├─ routes_builder      /api/builder/{tasks,job,jobs,run}, /api/mission/cycles
@@ -99,13 +100,14 @@ One adapter, `SRC/bus.py`: `APKOS_BROKER_HOST`/`APKOS_BROKER_PORT`, credentials 
 `APK_MQTT_USERNAME`/`APK_MQTT_PASSWORD` by the contract's `broker_auth` (both or anonymous),
 paho 2.x with a 1.x fallback, `client(id, auth=, mqtt5=)` for sessions and `publish_one` /
 `publish_many` for one-shot publishes. Every topic is built in `SRC/os_topics.py` from
-`apkaudio_contracts` (`families.topic`, `device_incoming`, `segments.sanitize_segment`);
+`apkaudio_contracts` (`families.topic`, `device_incoming`, `segments.sanitize_segment`) — every
+one a declared contract family;
 `bus_test.py` fails if any other module imports paho or spells an `'APK.audio/…'` literal.
 
 | Direction | Topic | Owner |
 |---|---|---|
 | reads | `APK.audio/System/Protocols/ping/Device/{ip}` | `bus_readings.py` |
-| reads | `APK.audio/System/Protocols/netgear/Device/{host}/{leaf}` (retained) | `bus_readings.py` |
+| reads | `APK.audio/System/Protocols/netgear/Device/{serial}/{leaf}` (retained; keyed here by the envelope's `host`; netgear-cli's shape from the `-vendor` leaves) | `bus_readings.py`, `netgear_switches.py` |
 | reads | `APK.audio/System/BareMetal/MonitorProbes/+/+/incoming/detail` (retained) | `bus_readings.py` |
 | reads | `APK.audio/System/Protocols/<p>/Device/#` (retained), writes `…/Write` | `instrument_page.py` |
 | reads | `APK.audio/System/Gui/Panels/<device>` (retained) | `device_panels.py` |

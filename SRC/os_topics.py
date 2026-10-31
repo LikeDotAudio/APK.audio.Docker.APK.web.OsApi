@@ -20,10 +20,10 @@ BUILT, NOT SPELLED, WHERE THE CONTRACT HAS THE FAMILY: `protocols`,
 `apkaudio_contracts.segments` (vector-held with the Rust function). Subscription
 filters with a `+` level are the builder's topic plus the wildcard level.
 
-THE TOPICS THE CONTRACT DOES NOT DECLARE YET — System/DeviceGroups, HourChime,
-Capture/Filed, Writes, Gui/Panels, and BareMetal/NETWORK (NETWORK is not in the
-`bareMetalTarget` vocabulary) — are built on the contract's ROOT here, in this
-file only; declaring them as families is handed to the contracts repo.
+EVERY TOPIC IS A DECLARED FAMILY now: the contracts declared the six OsApi used
+to build on ROOT (deviceGroupsState/Command, hourChimeState/Struck,
+captureFiled, systemWrites, guiPanels, and NETWORK as a bareMetal target), so
+nothing here is spelled by hand except the `+` level of a subscription filter.
 """
 
 import configparser
@@ -79,24 +79,32 @@ KOMAND_ACTIVITY = families.topic('protocols', proto='komand', path=['Activity'])
 MACHINE_ROOT = f'{SYSTEM}/BareMetal/MonitorProbes'
 MACHINE_FILTER = device_incoming('MonitorProbes', ['+', '+'], 'detail')[0]
 
-# One interface's "hello, it's me" (discovery_sweep._publish_candidates).
-CANDIDATE_TOPIC = f'{SYSTEM}/BareMetal/NETWORK/{{node}}/announce'
+TopicError = families.TopicError
 
-# The device consoles devices present on the bus (device_panels.py).
-PANELS_ROOT = f'{SYSTEM}/Gui/Panels'
+
+def candidate_topic(node):
+    """One interface's "hello, it's me" (discovery_sweep._publish_candidates):
+    `…/BareMetal/NETWORK/<node>/announce`. Raises TopicError for a node id the
+    contract's address charset refuses."""
+    return families.topic('bareMetal', target='NETWORK', path=[node, 'announce'])
+
+
+# The device consoles devices present on the bus (device_panels.py):
+# `…/Gui/Panels/<key>`, so the root is the family's wildcard minus its `#`.
+PANELS_ROOT = families.wildcard('guiPanels')[:-2]
 
 
 # ------------------------------------------------------- what this server says
 
-DEVICE_GROUPS_STATE = f'{SYSTEM}/DeviceGroups/State'
-DEVICE_GROUPS_COMMAND = f'{SYSTEM}/DeviceGroups/Command'
+DEVICE_GROUPS_STATE = families.topic('deviceGroupsState')
+DEVICE_GROUPS_COMMAND = families.topic('deviceGroupsCommand')
 
-HOUR_CHIME_STATE = f'{SYSTEM}/HourChime/State'
-HOUR_CHIME_STRUCK = f'{SYSTEM}/HourChime/Struck'
+HOUR_CHIME_STATE = families.topic('hourChimeState')
+HOUR_CHIME_STRUCK = families.topic('hourChimeStruck')
 
-CAPTURE_FILED = f'{SYSTEM}/Capture/Filed'
+CAPTURE_FILED = families.topic('captureFiled')
 CAPTURE_POINT_POKE = families.topic('capturePointPoke')
-WRITES = f'{SYSTEM}/Writes'
+WRITES = families.topic('systemWrites')
 
 
 def gui_display(name):

@@ -181,6 +181,10 @@ SNAPSHOT_DIRECTORY = os.path.join(CONFIG_DIRECTORY, 'snapshots')
 # segment arrives from a URL and becomes argv[1] of a subprocess, and `set` is
 # deliberately absent because a write goes through push_config() where it is
 # logged. The names on the right are a contract with src/main.rs's Commands enum.
+# PINNED BOTH WAYS: PLUGIN.NETGEAR's tests/fixtures/osapi_cli_contract.json
+# copies these keys and run_cli()'s read / set argv, its
+# `the_cli_accepts_what_osapi_sends` holds the CLI to them, and
+# netgear_bus_test.py holds this side. Change all three together.
 COMMANDS = {
     'login': 'login',
     'device-info': 'device-info',
@@ -199,21 +203,26 @@ COMMANDS = {
 # composition are `netgear-cli`'s own (src/main.rs run_vlans/run_qos/run_config),
 # so the display reads the same object either way. `login` is answered from the
 # agent's `state` leaf: a login is exactly what that leaf reports on.
+#
+# THE `-vendor` LEAVES, because this answers in netgear-cli's own shape — the
+# switch's body verbatim. Since PLUGIN.NETGEAR c5db749 `device`, `poe` and
+# `neighbors` carry APK documents (netgear.<leaf>/1, src/translate.rs) and the
+# verbatim bodies moved to `device-vendor`, `poe-vendor`, `neighbors-vendor`.
 COMMAND_LEAVES = {
-    'device-info': 'device',
+    'device-info': 'device-vendor',
     'ports': 'ports-config',
     'port-status': 'ports-vendor',
-    'neighbors': 'neighbors',
-    'poe': 'poe',
+    'neighbors': 'neighbors-vendor',
+    'poe': 'poe-vendor',
     'lag': 'lag',
 }
 COMMAND_COMPOSITIONS = {
     'vlans': (None, {'networks': 'networks', 'port_status': 'ports-vendor'}),
     'qos': (None, {'profile_templates': 'profile-templates', 'networks': 'networks',
                    'port_status': 'ports-vendor'}),
-    'config': ('full_config', {'device_info': 'device', 'port_config': 'ports-config',
-                               'port_status': 'ports-vendor', 'neighbors': 'neighbors',
-                               'poe_config': 'poe', 'lag_config': 'lag'}),
+    'config': ('full_config', {'device_info': 'device-vendor', 'port_config': 'ports-config',
+                               'port_status': 'ports-vendor', 'neighbors': 'neighbors-vendor',
+                               'poe_config': 'poe-vendor', 'lag_config': 'lag'}),
 }
 
 # The vendors this inventory can describe, and the ONE of them this module can

@@ -156,3 +156,22 @@ def post_name_devices(self, path, payload):
     if device_names is not None:
         device_names.name_devices(payload)
     return self.send_json(payload)
+
+
+# The BIM parts catalogue — what a device IS as a matter of the metal — as a
+# route, so a softapp (EDITORS.Acoustic.Like.audio's `catalogue`) names an API
+# instead of the OS's file layout (`../../../OS/BIM/parts.json`). Read-only; the
+# file is the OS repo's to edit. 503, not an empty catalogue, when it is missing
+# or unreadable: an absent catalogue and an empty one mean different things.
+BIM_PARTS_FILE = os.path.join(OS_ROOT, 'BIM', 'parts.json')
+
+
+@GET.route('/api/bim/parts')
+def get_bim_parts(self, path, qs):
+    try:
+        with open(BIM_PARTS_FILE, 'r', encoding='utf-8') as fh:
+            parts = json.load(fh)
+    except (OSError, ValueError) as exc:
+        return self.send_json({'error': f'the parts catalogue is missing or unreadable: {exc}',
+                               'file': 'OS/BIM/parts.json'}, 503)
+    return self.send_json(parts)

@@ -86,6 +86,7 @@ class BusReadings:
         self.lock = threading.Lock()
         self.ping = {}          # ip text -> (doc, received_at)
         self.netgear = {}       # (host segment, leaf) -> (envelope, received_at)
+        self.netgear_topics = {}  # topic -> its key above, to clear by topic
         self.clocks = {}        # boot_id -> (clock block, host, received_at)
         self.connected_at = None
         self.last_ping_at = None
@@ -139,10 +140,18 @@ class BusReadings:
                     self.ping[str(doc['ip'])] = (doc, now)
                     self.last_ping_at = now
             elif topic.startswith(f'{ROOT}/netgear/Device/') and len(parts) == 7:
-                key = (parts[5], parts[6])
+                # KEYED BY THE ENVELOPE'S `host`, NOT THE TOPIC LEVEL. PLUGIN.NETGEAR
+                # files a switch under its device id (the serial) since c5db749,
+                # and `host` — where the switch was reached — rides unmodified in
+                # every envelope. The topic is remembered so a cleared retained
+                # topic (an empty payload carries no host) still drops its key.
                 if doc is None:
-                    self.netgear.pop(key, None)       # a retained topic cleared
-                else:
+                    key = self.netgear_topics.pop(topic, None)
+                    if key is not None:
+                        self.netgear.pop(key, None)   # a retained topic cleared
+                elif isinstance(doc, dict) and doc.get('host'):
+                    key = (sanitize_segment(doc['host']), parts[6])
+                    self.netgear_topics[topic] = key
                     self.netgear[key] = (doc, now)
             elif (topic.startswith(f'{MACHINE_ROOT}/') and len(parts) == 8
                   and parts[6:] == ['incoming', 'detail']):

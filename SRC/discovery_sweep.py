@@ -435,7 +435,7 @@ def _publish_rows(panels, everything):
 # retired with the old orchestrator (2240c51e5) and nothing checks it now, so
 # the rule lives in this comment: whoever renames this family should be reading
 # the publisher while they do it.
-CANDIDATE_TOPIC = os_topics.CANDIDATE_TOPIC
+candidate_topic = os_topics.candidate_topic
 
 
 def _publish_candidates():
@@ -459,10 +459,15 @@ def _publish_candidates():
     except Exception as err:                      # noqa: BLE001 — never fatal
         print(f'⚠️  [SWEEP] candidates not announced: {err}')
         return None
-    return _publish([{'topic': CANDIDATE_TOPIC.format(node=row['id']),
-                      'payload': json.dumps(row),
-                      'retain': True}
-                     for row in rows])
+    messages = []
+    for row in rows:
+        try:
+            topic = candidate_topic(row['id'])
+        except os_topics.TopicError as err:      # an interface name the contract refuses
+            print(f'⚠️  [SWEEP] candidate {row.get("id")!r} not announced: {err}')
+            continue
+        messages.append({'topic': topic, 'payload': json.dumps(row), 'retain': True})
+    return _publish(messages)
 
 
 # --------------------------------------------------------------------------

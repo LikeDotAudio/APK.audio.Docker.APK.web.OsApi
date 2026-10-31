@@ -48,7 +48,7 @@ row this module emits and no reader may treat a candidate as hardware.
 
   GET /api/network/candidates  -> the list, over HTTP. The same rows go out
                                   retained on the bus; `discovery_sweep`'s
-                                  `CANDIDATE_TOPIC` is where that name lives.
+                                  `os_topics.candidate_topic` is where that name lives.
 
 A row's `id` is `<interface>-<mac without separators>`, which is stable across a
 reboot and unique on a host with two identical NICs — the interface name alone

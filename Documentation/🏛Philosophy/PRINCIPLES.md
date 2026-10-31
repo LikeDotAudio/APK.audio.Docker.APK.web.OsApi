@@ -85,6 +85,3 @@ short form of this page.
 - **Stale spellings remain in comments** — `APK:PODS/POD:APK_THIN/…` still appears in prose and
   in the `portal_source()` re-anchoring prefixes. `APP_ROOT_SKIP` and `os_roots.komand_library()`
   probe only the current pod-root and image paths.
-- **Six topic families are not in the contract yet** (System/DeviceGroups, HourChime,
-  Capture/Filed, Writes, Gui/Panels, BareMetal/NETWORK): `os_topics.py` builds them on the
-  contract's ROOT until the contracts repo declares them (handoff filed 2026-10-30).

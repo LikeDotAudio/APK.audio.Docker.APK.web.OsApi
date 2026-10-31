@@ -232,6 +232,19 @@ def test_manager_root_redirects_to_the_slash(served):
     assert status == 301 and headers['Location'] == '/manager/'
 
 
+def test_bim_parts_is_served_from_the_os_tree(served):
+    _server, _port, portal = served
+    target = os.path.join(portal, 'OS', 'BIM', 'parts.json')
+    assert ask(served, 'GET', '/api/os/bim/parts')[0] == 503
+    _write(target, {'parts': {'54641D': {'ports': 4}}})
+    try:
+        status, _h, body = ask(served, 'GET', '/api/os/bim/parts')
+    finally:
+        os.remove(target)
+        os.rmdir(os.path.dirname(target))
+    assert status == 200 and body['parts']['54641D']['ports'] == 4
+
+
 def test_apps_skip_a_folder_whose_display_json_says_menu_false(served):
     status, _h, body = ask(served, 'GET', '/api/apps')
     text = json.dumps(body)
