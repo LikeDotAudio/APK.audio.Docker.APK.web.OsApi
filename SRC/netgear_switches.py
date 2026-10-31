@@ -22,10 +22,12 @@ retained, at `APK.audio/System/Protocols/netgear/Device/{host}/{leaf}` with the
 switch's body verbatim. So a read here is a lookup in `bus_readings`, composed
 into exactly what `netgear-cli <command>` would have printed — no subprocess, no
 login and no credential in this process. The ONE thing still run on the host is
-`netgear-cli set`, the logged, human-confirmed write: the agent is read-only by
-design (agent.rs header) and a bus write path is an owner decision (the plugin
-API is read-only today). APKOS_NO_NETGEAR=1 switches that write off and leaves
-every read working.
+`netgear-cli set`, the logged, human-confirmed write, with its `ip -j addr`
+preflight: the agent is read-only by design (agent.rs header), the plugin API
+stays read-only, and the owner settled (2026-10-30, LOOSE-web-osapi-server)
+that this write stays host-side and human-confirmed BY DESIGN — it is not
+waiting for a bus write path. APKOS_NO_NETGEAR=1 switches that write off and
+leaves every read working.
 
 WHAT THIS OWNS
   · the inventory        `APK:Softapps/Networking/Switch/config/switches.json`
