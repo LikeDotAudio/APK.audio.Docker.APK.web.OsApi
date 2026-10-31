@@ -2,7 +2,7 @@
 # MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
 """The HTTP surface the OS shell consumes — real requests, a fixture tree, no broker.
 
-    python3 -m pytest PODS/POD.THIN/WEB.OsApi/SRC          (or ./check.sh)
+    python3 -m pytest PODS/POD.THIN/WEB.OsApi/SRC          (or SRC/check.sh)
 
 ApkOsHandler is served on 127.0.0.1:<ephemeral> in this process, over a portal
 built in a temporary folder (one display with one frame, the core modules, one

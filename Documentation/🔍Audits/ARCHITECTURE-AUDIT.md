@@ -31,7 +31,7 @@ Sampled: `Docker/` (all three files), `SRC/server.py` (docstring, route table in
 | Coupling & Cohesion | 3 | `server.py` is split into `SRC/osapi/` (16 domain modules, 9 route modules behind `osapi/routing.py`). The trees the image copies (OS, INSTRUMENTS, FrontEnd) are baked by design; contracts are a pinned, installed package; `netgear-cli` is an installed binary. |
 | Boundary Integrity | 3 | One MQTT adapter (`bus.py`); `/api/fs`, `/api/file`, `/repo/*` and the NetBox pass-through are kept by design with the reason in ARCHITECTURE.md. |
 | Duplication Control | 3 | Every topic built in `os_topics.py` from `apkaudio_contracts`; `sanitize_segment` is the contract's; no paho set-up outside `bus.py` (both held by `bus_test.py`). Six families still built on the contract ROOT pending their declaration in contracts. |
-| Testing & Contracts | 3 | `http_routes_test.py` exercises the HTTP surface over a fixture tree with no broker; `./check.sh` is the one command (no CI by design). |
+| Testing & Contracts | 3 | `http_routes_test.py` exercises the HTTP surface over a fixture tree with no broker; `SRC/check.sh` is the one command (no CI by design). |
 | Change management | 3 | Canonical spellings declared (ARCHITECTURE.md "Route spellings"); aliases answer with `Deprecation` / `Sunset: 2027-04-30` / `Link`. |
 Score key: 3 meets the standard · 2 minor gaps · 1 significant gaps · 0 absent / violated.
 

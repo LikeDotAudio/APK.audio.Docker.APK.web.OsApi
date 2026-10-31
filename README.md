@@ -92,7 +92,7 @@ Other topics this server publishes: `APK.audio/System/CapturePoints/Poke`, `APK.
 `safety_s`, `read_grace_s`, `status_refresh_s`; each overridable as `APKOS_INSTRUMENT_<KEY>`), `[machine]`,
 `[contracts] version` (the pinned contracts edition) and `[netgear] cli` (where `netgear-cli` is, blank = `PATH`).
 
-**Tests.** `./check.sh` — `py_compile` of every module and `pytest` over `SRC/`: the HTTP contract tests
+**Tests.** `SRC/check.sh` — `py_compile` of every module and `pytest` over `SRC/`: the HTTP contract tests
 (`http_routes_test.py`, a real `ApkOsHandler` over a fixture tree, no broker), the bus adapter and topic table
 (`bus_test.py`), the netgear-cli lookup (`netgear_cli_test.py`) and the payload tests (`bus_readings_test.py`,
 `device_panels_test.py`, `machine_command_test.py`, `build_os_manifests_test.py`, `netgear_bus_test.py`, `contracts_test.py`, `endpoints_relay_test.py`). 90 passing on 2026-10-30. No CI on purpose — run it before a push.

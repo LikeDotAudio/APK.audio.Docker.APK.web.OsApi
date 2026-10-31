@@ -135,4 +135,4 @@ and logged, and the plugin API stays read-only; the builders run where a checkou
 sub-domains and route tables — see its `__init__.py`), `bus.py`, `os_topics.py`, `os_roots.py`,
 `bus_readings.py`, `device_names.py`, `device_panels.py`, `device_groups.py`,
 `instrument_page.py`, `machine_command.py`, `discovery_sweep.py`, `network_candidates.py`,
-`netgear_switches.py`, `hour_chime.py`, `config.ini`; tests `*_test.py`, run by `./check.sh`.
+`netgear_switches.py`, `hour_chime.py`, `config.ini`; tests `*_test.py`, run by `SRC/check.sh`.

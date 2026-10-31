@@ -31,7 +31,7 @@ widget engine, INSTRUMENTS, CLOCK.NTP.json or DATA.PI** reaches a bench only aft
 
 | Command | Checked 2026-10-30 |
 |---|---|
-| `./check.sh` | `py_compile` of `SRC/*.py` and `SRC/osapi/*.py`, then `pytest` over `SRC/` — 90 passed |
+| `SRC/check.sh` | `py_compile` of `SRC/*.py` and `SRC/osapi/*.py`, then `pytest` over `SRC/` — 90 passed |
 | `python3 -m pytest SRC/http_routes_test.py` | the HTTP contract: a real `ApkOsHandler` on an ephemeral port over a fixture portal, no broker — 31 passed |
 | `docker build -f PODS/POD.THIN/WEB.OsApi/Docker/Dockerfile .` (from the monorepo root) | builds; prints `apkaudio_contracts 0.2.0 (pinned)`; the image answered `/api/os/displays`, `/api/os/modules`, `/api/os/tree`, `/api/instrument/api`, `/api/os/devices` with `--network none` |
 | `python3 SRC/server.py --help` | the cheap import check; prints usage |
@@ -44,7 +44,7 @@ https://github.com/LikeDotAudio/APK.audio.Docker.APK.web.OsApi — a submodule a
 
 ## Not automated
 
-No CI in this repo (no `.github/`), on purpose: `./check.sh` is the one command, run by hand
+No CI in this repo (no `.github/`), on purpose: `SRC/check.sh` is the one command, run by hand
 before a push (the monorepo's checks run the same way). Nothing rebuilds `Portal-OsApi` on a
 push; bare-metal runs are started by hand; the snapshot step runs only inside a deploy or by hand.
 
@@ -63,7 +63,7 @@ push; bare-metal runs are started by hand; the snapshot step runs only inside a 
   request) and every one-shot publish; `bus_readings.py`, `device_panels.py`, `instrument_page.py`,
   `machine_command.py`, `device_groups.py`, `discovery_sweep.py`, `hour_chime.py` and the four
   publishers that were in `server.py` route through it. `bus_test.py` fails if any other module
-  imports paho. Verified by `./check.sh` and the golden route comparison below.
+  imports paho. Verified by `SRC/check.sh` and the golden route comparison below.
 - **Topics and `sanitize_segment` from apkaudio_contracts** — `SRC/os_topics.py` builds every topic
   from the contracts (`families.topic` / `wildcard` for `protocols`, `capturePointPoke`, `gui`;
   `device_incoming` for the MonitorProbes filter; `segments.sanitize_segment` replaces
@@ -84,7 +84,7 @@ push; bare-metal runs are started by hand; the snapshot step runs only inside a 
   `/api/os` fold, modules order, tree / `content=0`, frame, devices, instrument API and aliases,
   health, time, 404s, HEAD, fs/file roots, manager redirect, the POST guards, PUT, DELETE, the
   names `build_os_manifests.py` reads, every documented route registered) plus `bus_test.py` and
-  `netgear_cli_test.py`; `./check.sh` runs them all. No CI added (no workflow in this repo; the
+  `netgear_cli_test.py`; `SRC/check.sh` runs them all. No CI added (no workflow in this repo; the
   check is the single local command).
 - **Contracts consumed as a pinned package** — the image pip-installs `contracts/python` and stops
   the build unless its version equals `SRC/config.ini` `[contracts] version` (0.2.0); checkouts
