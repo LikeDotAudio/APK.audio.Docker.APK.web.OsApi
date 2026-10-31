@@ -19,7 +19,7 @@ from osapi.routing import GET
 # --------------------------------------------------------------------------
 # DockTor, reached through this server rather than beside it
 # --------------------------------------------------------------------------
-# The manager is a whole second server -- `APK:PODS/POD.manager/MANAGER.Docktor/bin/K8:runner.py`,
+# The manager is a whole second server -- `APK:PODS/POD.manager/MANAGER.Docktor/bin/K8.runner.py`,
 # running in the `DockTor` container -- and the shell frames it as a
 # `web` display. It is proxied rather than framed at its own address, for three
 # reasons, any one of which is on its own enough:
@@ -97,9 +97,9 @@ def manager_unreachable(self, path, problem):
         f'This shell relays it from <code>{MANAGER_ORIGIN}</code>, which said: '
         f'<code>{reason}</code>.<br><br>'
         'It runs in the <code>DockTor</code> container. Start it with'
-        '<br><br><code>./"APK:PODS/APK:Docktor/SRC/APK.audio:mount.sh"</code>'
+        '<br><br><code>./"APK:PODS/APK:Docktor/SRC/APK.audio.mount.sh"</code>'
         '<br><br>or run it on the host with<br><br>'
-        '<code>python3 "APK:PODS/POD.manager/MANAGER.Docktor/bin/K8:runner.py" serve</code>'
+        '<code>python3 "APK:PODS/POD.manager/MANAGER.Docktor/bin/K8.runner.py" serve</code>'
         '</div>').encode('utf-8')
     self.send_response(503)
     self.send_header('Content-Type', 'text/html; charset=utf-8')

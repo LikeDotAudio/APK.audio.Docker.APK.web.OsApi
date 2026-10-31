@@ -30,7 +30,7 @@ WHAT THIS MUST NOT DO
     cannot talk to is a lie about the bus (the rule the retired `check.sh
     bushonesty` lane enforced; nothing enforces it now).
 
-THE INTERFACE TABLE IS NOT COPIED HERE. `Baremetal:Manager/interfaces_report.py`
+THE INTERFACE TABLE IS NOT COPIED HERE. `Baremetal.Manager/interfaces_report.py`
 already walks /sys/class/net and already decides what counts as ethernet,
 wireless, virtual and loopback — VIRTUAL_PREFIXES, the phy80211 test, the
 `device` symlink test. That module is loaded by path and asked, exactly the way
@@ -72,7 +72,7 @@ CODE_ROOT = os.path.dirname(os.path.abspath(__file__))
 # _reporter(), as before.
 REPORTER_PATH = os.path.abspath(os.path.join(
     CODE_ROOT, '..', '..',
-    'APK:BareMetal', 'SRC', 'Baremetal:Manager', 'interfaces_report.py'))
+    'APK:BareMetal', 'SRC', 'Baremetal.Manager', 'interfaces_report.py'))
 
 # What a physical interface's far end could be, by the kind of interface it is.
 # The ORDER IS THE HEADLINE: the first entry is what the announcement greets

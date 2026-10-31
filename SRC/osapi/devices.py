@@ -45,7 +45,7 @@ from osapi.instruments import instrument_api_for
 #
 # A CONTROL IS A TOPIC UNDER `/Control/` THAT A CONSOLE BINDS WITHOUT
 # `read_only`. Not a convention invented here: the agents on the other end
-# match that branch and nothing else (Vendors/Google/Discovery:ChromeCast's
+# match that branch and nothing else (Vendors/Google/Discovery.ChromeCast's
 # control.rs takes `["Control", verb]`), so a writable topic outside it reaches
 # nobody and would be a button that cannot fail visibly.
 
