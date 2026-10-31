@@ -144,6 +144,9 @@ SOUND_SITE_SHARED = [
     # `recycleReadNumber`, the one reader the desk's bus leaves share with
     # Re-Cycle's. Every other function in the file is inert until called.
     'Apps/Recycle/plan/recycle-bus.js',
+    # OS.accent / OS.accentRgba: the brand token for a canvas (the sampler's
+    # waveform), read off the contract bundle the sound site already loads.
+    'core/theme/accent.js',
 ]
 
 
