@@ -49,6 +49,8 @@ before a push (the monorepo's checks run the same way). Nothing rebuilds `Portal
 push; bare-metal runs are started by hand; the snapshot step runs only inside a deploy or by hand.
 
 ## Delivered from the 2026-10-30 audit
+- **`netgear-cli` installed on the bench host** — `cargo install --path PODS/POD.THICK/PLUGINS/PLUGIN.NETGEAR/SRC/apkaudio-netgear` (2026-10-31, owner's go-ahead); `netgear_switches.cli_binary()` resolves `~/.cargo/bin/netgear-cli` for the host-run OsApi (the switch write is host-side by design, see `Docker/docker-compose.yml:17`).
+- **Owner-held (owner decision 2026-10-31): host firewall for the endpoints relay.** DockTor's labels listener is live on `172.17.0.1:8766`, and `/api/os/endpoints` answers 503 until UFW admits the stack bridge. Command (needs sudo): `sudo ufw allow in on br-d9a9540c8106 from 172.22.0.0/16 to 172.17.0.1 port 8766 proto tcp`.
 
 - **One MQTT adapter** — `SRC/bus.py` builds every paho client (VERSION2 with the 1.x fallback,
   credentials by the contract's `broker_auth`, an explicit pair for the operator, MQTT 5 on
