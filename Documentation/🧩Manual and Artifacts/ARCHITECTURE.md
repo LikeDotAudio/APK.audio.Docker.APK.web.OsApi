@@ -49,7 +49,8 @@ browser ─▶ Traffic-Router ─▶ ApkOsHandler (SRC/server.py)
              │                      /chime.wav, /api/device/groups, /api/device/group/command,
              │                      /api/poke, /api/machine/command
              ├─ routes_network      /api/netbox, /api/config, /api/network/candidates, /api/netgear/*
-             ├─ routes_manager      /manager, /manager/*  (POST relayed before the JSON parse)
+             ├─ routes_manager      /manager, /manager/*  (POST relayed before the JSON parse);
+             │                      /api/endpoints → $APKOS_DOCKTOR_URL/api/endpoints/labels only
              ├─ /api/search         (server.py — the search index stays beside the handler)
              └─ no route            /api/* → JSON 404; MOUNTS (/FrontEnd/, /engine/, /repo/);
                                     /APK:… portal-first then repository; else the OS tree

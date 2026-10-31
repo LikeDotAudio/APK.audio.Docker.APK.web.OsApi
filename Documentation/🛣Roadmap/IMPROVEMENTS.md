@@ -5,4 +5,4 @@ What this repo should change to meet the standard, most valuable first. Source: 
 
 All audit items delivered — see [🌍Publishing/DELIVERY.md](../%F0%9F%8C%8DPublishing/DELIVERY.md).
 
-One owner action remains open in the audit (finding 3: install `netgear-cli` on the bench host).
+Open in the audit: finding 3 (needs owner: install `netgear-cli` on the bench host) and finding 4 (waiting on MANAGER.Docktor: a read-only labels listener the container can reach, handoff filed).

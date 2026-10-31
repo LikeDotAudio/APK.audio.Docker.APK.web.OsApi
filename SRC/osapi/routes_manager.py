@@ -7,6 +7,7 @@ Cut out of server.py's `do_GET` / `do_POST` chains (2026-10-30 audit, IMPROVEMEN
 with every route's body unchanged; registered in osapi.routing by importing this module.
 """
 
+import json
 import os
 import urllib.error
 import urllib.parse
@@ -200,3 +201,49 @@ def get_manager_root(self, path, qs):
 def get_manager(self, path, qs):
     return proxy_to_manager(
         self, path, urllib.parse.urlparse(self.path).query)
+
+
+# --------------------------------------------------------------------------
+# The bench's endpoint list, relayed from DockTor — ONE route, read-only
+# --------------------------------------------------------------------------
+# Owner decision (2026-10-30): browsers get the bench port list through
+# DockTor's read-only `GET /api/endpoints/labels` (MANAGER.Docktor 42624f8), and
+# this server relays exactly that one URL at `GET /api/endpoints` (behind the
+# gateway, `/api/os/endpoints`). NOTHING ELSE of DockTor is reachable this way:
+# no path, no query string and no method is passed through — the relay always
+# asks the one fixed URL — so the rest of an unauthenticated API that can stop
+# the bench stays where it is. (`/manager/*` above is the separate, operator
+# relay of the whole client.)
+#
+# WHERE: APKOS_DOCKTOR_URL, default the host loopback DockTor binds. In the
+# container (a bridge, `apk-audio_default`) host loopback is not reachable, so
+# the compose points this at host.docker.internal — see Docker/docker-compose.yml
+# for what DockTor has to listen on for that to answer.
+DOCKTOR_URL = os.environ.get('APKOS_DOCKTOR_URL', 'http://127.0.0.1:8765').rstrip('/')
+ENDPOINTS_PATH = '/api/endpoints/labels'
+ENDPOINTS_TIMEOUT_S = 2
+ENDPOINTS_MAX_BYTES = 4 * 1024 * 1024
+
+
+@GET.route('/api/endpoints')
+def get_endpoints(self, path, qs):
+    url = DOCKTOR_URL + ENDPOINTS_PATH
+    try:
+        upstream = urllib.request.urlopen(url, timeout=ENDPOINTS_TIMEOUT_S)
+    except urllib.error.HTTPError as answer:
+        upstream = answer                         # DockTor's own error is an answer
+    except (urllib.error.URLError, OSError, ValueError):
+        return self.send_json({'error': 'docktor unreachable'}, 503)
+    with upstream:
+        try:
+            raw = upstream.read(ENDPOINTS_MAX_BYTES + 1)
+        except OSError:
+            return self.send_json({'error': 'docktor unreachable'}, 503)
+        status = upstream.status
+    if len(raw) > ENDPOINTS_MAX_BYTES:
+        return self.send_json({'error': 'docktor answered more than 4 MB'}, 502)
+    try:
+        payload = json.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError):
+        return self.send_json({'error': 'docktor answered something that is not JSON'}, 502)
+    return self.send_json(payload, status)

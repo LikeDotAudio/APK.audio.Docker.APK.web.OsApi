@@ -31,7 +31,7 @@ widget engine, INSTRUMENTS, CLOCK.NTP.json or DATA.PI** reaches a bench only aft
 
 | Command | Checked 2026-10-30 |
 |---|---|
-| `./check.sh` | `py_compile` of `SRC/*.py` and `SRC/osapi/*.py`, then `pytest` over `SRC/` — 86 passed |
+| `./check.sh` | `py_compile` of `SRC/*.py` and `SRC/osapi/*.py`, then `pytest` over `SRC/` — 90 passed |
 | `python3 -m pytest SRC/http_routes_test.py` | the HTTP contract: a real `ApkOsHandler` on an ephemeral port over a fixture portal, no broker — 31 passed |
 | `docker build -f PODS/POD.THIN/WEB.OsApi/Docker/Dockerfile .` (from the monorepo root) | builds; prints `apkaudio_contracts 0.2.0 (pinned)`; the image answered `/api/os/displays`, `/api/os/modules`, `/api/os/tree`, `/api/instrument/api`, `/api/os/devices` with `--network none` |
 | `python3 SRC/server.py --help` | the cheap import check; prints usage |
@@ -180,3 +180,13 @@ push; bare-metal runs are started by hand; the snapshot step runs only inside a 
   `families.topic('bareMetal', target='NETWORK', …)`) to `NETWORK.json`'s
   `blocks.Identity.fields.topic.lbl`, and a `network_candidates.candidates()` row's keys to its
   `payload.fields` (identical today).
+- **`GET /api/endpoints` — the bench port list, relayed from DockTor** (owner decision, 2026-10-30) —
+  a thin read-only relay of exactly one URL, `$APKOS_DOCKTOR_URL/api/endpoints/labels`
+  (MANAGER.Docktor 42624f8; default `http://127.0.0.1:8765`), 2 s timeout, 503
+  `{"error": "docktor unreachable"}` when it is down; no path, query or method is passed through
+  (`osapi/routes_manager.py`). Tested against a stub DockTor (`endpoints_relay_test.py`).
+  **In the container it cannot answer yet:** Portal-OsApi is on the `apk-audio_default` bridge and
+  DockTor binds host loopback only (on purpose — its API stops the bench, unauthenticated), so the
+  compose points the relay at `http://host.docker.internal:8766` (`extra_hosts: host-gateway`), a
+  separate read-only listener for that one route that MANAGER.Docktor has been asked to add
+  (handoff to W06). Until then the container's answer is the 503.

@@ -43,6 +43,15 @@ services:
       - NETBOX_URL
       - NETBOX_API_TOKEN
       - APK_MANAGER_ORIGIN
+      # GET /api/endpoints relays DockTor's read-only /api/endpoints/labels and
+      # nothing else (osapi/routes_manager.py). THIS CONTAINER IS ON A BRIDGE, so
+      # DockTor's host-loopback 127.0.0.1:8765 is not reachable from here, and it
+      # must stay loopback-only (its API stops the bench, unauthenticated). The
+      # address below is DockTor's SEPARATE read-only listener for that one
+      # route, on the host's docker0 address (host-gateway) port 8766 — asked
+      # of MANAGER.Docktor (W06 handoff, 2026-10-30). Until it listens, the
+      # route answers 503 {"error": "docktor unreachable"}, which is the truth.
+      - APKOS_DOCKTOR_URL=${APKOS_DOCKTOR_URL:-http://host.docker.internal:8766}
       # The broker identity machine_command.py publishes a CONFIRMED machine
       # command as (PLAN-3394.01) — the only one the operator ACL lets write
       # …/outgoing/command. Pass-through; unset, the route refuses with 503.
@@ -54,6 +63,9 @@ services:
       # anonymous, which a broker that allows it still takes (SDK audit WB-04).
       - APK_MQTT_USERNAME
       - APK_MQTT_PASSWORD
+    extra_hosts:
+      # host.docker.internal → the host's docker0 address, for APKOS_DOCKTOR_URL.
+      - "host.docker.internal:host-gateway"
     volumes:
       # Colon-free targets; the image links APK:OS/Artifacts and
       # Softapps/TIME/TIME.gantt to them (see the Dockerfile for why).
