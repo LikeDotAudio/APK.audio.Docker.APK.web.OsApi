@@ -123,7 +123,7 @@ from osapi.routes_gantt import put_project  # noqa: E402
 from osapi.routes_manager import MANAGER_MOUNT, proxy_to_manager  # noqa: E402
 from osapi.routes_network import NETGEAR_MOUNT  # noqa: E402
 
-# READ BY OTHER SCRIPTS BY NAME. `WEB.Frontend-Assets/.apk.scripts/build_os_manifests.py`
+# READ BY OTHER SCRIPTS BY NAME. `PODS/POD.THIN/WEB.OsApi/SRC/build_os_manifests.py`
 # loads this file by path and reads read_manifest, build_tree, display_source,
 # ENGINE_ROOT, render_frame_host, engine_scripts, list_displays, os_modules,
 # sound_modules, project_apps, komand_skills and mission_cycles off it, so every

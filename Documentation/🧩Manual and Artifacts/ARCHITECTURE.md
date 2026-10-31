@@ -11,7 +11,7 @@ table and the run commands; this page is the flow.
 |---|---|
 | `python3 SRC/server.py [--port 8080] [--host 127.0.0.1] [--no-tls] [--no-sweep] [--no-chime]` | the HTTP server (`ThreadingHTTPServer` + `ApkOsHandler`) |
 | `python3 SRC/build_os_manifests.py [--check] [--only NAME]` | write (or check) every `OS/system/*.json` snapshot and `trees/` from this `server.py`, imported as a module — adopted from WEB.Frontend-Assets |
-| `python3 SRC/server.py --snapshot` | write the static snapshots under `OS/system/` (`displays.json`, `project-apps.json`, `trees/*.json`, `os.modules.json`, …) and exit — what `WEB.Frontend-Assets/.apk.scripts/build_os_manifests.py` runs before every deploy |
+| `python3 SRC/server.py --snapshot` | write the static snapshots under `OS/system/` (`displays.json`, `project-apps.json`, `trees/*.json`, `os.modules.json`, …) and exit — what `PODS/POD.THIN/WEB.OsApi/SRC/build_os_manifests.py` runs before every deploy |
 | container `Portal-OsApi` | the same server on `:8080` inside the bridge, behind WEB.Traffic-Router at `/api/os/*` and `/api/*` |
 
 ## Where things are (`os_roots.py`)
@@ -60,7 +60,7 @@ browser ─▶ Traffic-Router ─▶ ApkOsHandler (SRC/server.py)
 Each `routes_*` module holds the route bodies exactly as the old `if path ==` chain had them;
 the domain logic they call lives in the `osapi/` domain modules (`displays`, `devices`,
 `documents`, …), which know nothing about HTTP. `server.py` re-exports the names
-`WEB.Frontend-Assets/.apk.scripts/build_os_manifests.py` reads off it by path
+`PODS/POD.THIN/WEB.OsApi/SRC/build_os_manifests.py` reads off it by path
 (`http_routes_test.py` holds that list). The search index stays in `server.py` because
 `OS/Footer/search/rank-results.test.js` reads its source there.
 
