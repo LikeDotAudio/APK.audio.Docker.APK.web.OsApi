@@ -13,6 +13,7 @@ Sampled: `Docker/` (all three files), `SRC/server.py` (docstring, route table in
 |---|---|---|
 | POD.THIN/OS | Dockerfile `COPY PODS/POD.THIN/OS` (house rule: OS baked in); walked and written (`system/`, `Artifacts/`) | Shared Kernel (by design) |
 | POD.THICK/INSTRUMENTS | Dockerfile `COPY PODS/POD.THICK/INSTRUMENTS` (house rule) | Shared Kernel (by design) |
+| POD.THICK/DATA/DATA.NTP | Dockerfile `COPY …/DATA.NTP/SRC/CLOCK.NTP.json` at its checkout path, served by `/api/os/file` to the OS NTP tab (DA-04) | Conformist (one file, read as declared) |
 | WEB.Frontend-Assets | Dockerfile `COPY …/SRC/FrontEnd`; walked for the engine script list and frame host; served at `/engine/*`, `/FrontEnd/*` | Shared Kernel (by design, as OS) |
 | Root `contracts/python` | pip-installed in the image, pinned to `config.ini [contracts] version`; `os_topics.py` builds every topic from it, `bus.py` takes `broker_auth` | Published Language (versioned) |
 | PLUGIN.NETGEAR | runs an installed `netgear-cli` (env / config / `PATH` / `$CARGO_HOME/bin`) for the one confirmed write | Customer–Supplier (installed CLI) |

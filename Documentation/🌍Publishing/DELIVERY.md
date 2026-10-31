@@ -19,8 +19,10 @@ root): `SRC/` → `/srv/os-api`; root `contracts/python` pip-installed as `apkau
 **pinned** (the build stops unless its `CONTRACT_VERSION` equals `SRC/config.ini` `[contracts]
 version`); and three trees from other repos, baked by design (ARCHITECTURE.md "Kept by design") —
 `PODS/POD.THIN/OS` → `/srv/portal/OS`, `WEB.Frontend-Assets/SRC/FrontEnd` → `/srv/portal/FrontEnd`,
-`PODS/POD.THICK/INSTRUMENTS` → `/srv/portal/Instruments`. So an edit to **this repo, the OS, the
-widget engine or INSTRUMENTS** reaches a bench only after `up-stack.sh WEB.OsApi`. Runs as
+`PODS/POD.THICK/INSTRUMENTS` → `/srv/portal/Instruments`; plus one file, DATA.NTP's
+`SRC/CLOCK.NTP.json`, at its checkout path under `/srv/portal/PODS/…` (the image's repo root), for the
+OS NTP clock tab's `/api/os/file` read (DA-04). So an edit to **this repo, the OS, the
+widget engine, INSTRUMENTS or CLOCK.NTP.json** reaches a bench only after `up-stack.sh WEB.OsApi`. Runs as
 `apkos` (uid 10001); volumes `apkaudio_os-artifacts` (`/data/artifacts`) and `apkaudio_os-gantt`
 (`/data/gantt`). No published port.
 

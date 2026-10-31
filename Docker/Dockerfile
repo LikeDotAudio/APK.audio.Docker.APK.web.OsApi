@@ -48,6 +48,12 @@ WORKDIR /srv/portal
 COPY ["PODS/POD.THIN/WEB.Frontend-Assets/SRC/FrontEnd", "/srv/portal/FrontEnd"]
 COPY ["PODS/POD.THIN/OS",                                   "/srv/portal/OS"]
 COPY ["PODS/POD.THICK/INSTRUMENTS",                         "/srv/portal/Instruments"]
+# DATA.NTP's clock declaration, at its CHECKOUT path under the portal: the OS
+# NTP tab (OS/Clock/ntp/mount-ntp-clock.js) asks /api/os/file for
+# PODS/POD.THICK/DATA/DATA.NTP/SRC/CLOCK.NTP.json, root=repo, and in an image
+# the repo root is the portal (os_roots.REPOSITORY_ROOT). One file, one path,
+# checkout and image alike (SDK audit DA-04).
+COPY ["PODS/POD.THICK/DATA/DATA.NTP/SRC/CLOCK.NTP.json",     "/srv/portal/PODS/POD.THICK/DATA/DATA.NTP/SRC/CLOCK.NTP.json"]
 COPY ["PODS/POD.THIN/WEB.OsApi/SRC",                       "/srv/os-api"]
 # The contracts package (machine command, topic families, segments, broker
 # auth), INSTALLED as the `apkaudio_contracts` package rather than dropped
