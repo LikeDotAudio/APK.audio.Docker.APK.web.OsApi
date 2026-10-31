@@ -57,6 +57,7 @@ push; bare-metal runs are started by hand; the snapshot step runs only inside a 
 ## Delivered from the 2026-10-30 audit
 - **`netgear-cli` installed on the bench host** — `cargo install --path PODS/POD.THICK/PLUGINS/PLUGIN.NETGEAR/SRC/apkaudio-netgear` (2026-10-31, owner's go-ahead); `netgear_switches.cli_binary()` resolves `~/.cargo/bin/netgear-cli` for the host-run OsApi (the switch write is host-side by design, see `Docker/docker-compose.yml:17`).
 - **Host firewall for the endpoints relay — done and verified (2026-10-31).** The owner added `ufw allow in on br-d9a9540c8106 from 172.22.0.0/16 to 172.17.0.1 port 8766 proto tcp`; `GET /api/os/endpoints` through the gateway now answers 200 with DockTor's label-driven endpoint list (NMOS.Server reads it).
+- **Host firewall for the Discovery Engine relay — done and verified (2026-10-31).** `/discovery/*` (osapi/routes_discovery.py) reaches the engine on the host's `:8120`, which a bridge cannot reach by default. The owner added `ufw allow in on br-d9a9540c8106 from 172.22.0.0/16 to 172.17.0.1 port 8120 proto tcp`. Through the gateway, `https://apk.local/discovery/` answers 200 with the engine's page and `/discovery/api/status` with its JSON; the OS window is `OS/Discovery Engine` (group Discovery, subGroup Engine). A new bench needs the same rule, with its own bridge name and subnet.
 
 - **One MQTT adapter** — `SRC/bus.py` builds every paho client (VERSION2 with the 1.x fallback,
   credentials by the contract's `broker_auth`, an explicit pair for the operator, MQTT 5 on
