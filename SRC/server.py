@@ -41,6 +41,7 @@ spelling the shell uses so the WebPortal gateway can route it here):
   GET  /FrontEnd/apkos-frame-host.html -> frame renderer host page for iframes
   GET  /repo/*               -> repository root, read only
   ANY  /manager/*            -> relayed to DockTor; see MANAGER_MOUNT
+  ANY  /discovery/*          -> relayed to the Discovery Engine (:8120); see DISCOVERY_MOUNT
   POST /api/poke             -> ping one capture point, report it on the bus
   GET  /api/documents        -> the document type graph and everything filed
   POST /api/machine/command  -> a power / run / deploy for one machine, in two
@@ -112,6 +113,7 @@ from osapi.shell_manifests import os_modules, sound_modules  # noqa: E402
 # per sub-domain; the order here is the order their PREFIX routes are tried,
 # and no two of them claim overlapping prefixes.
 from osapi import routes_manager  # noqa: E402,F401 — /manager, /manager/*
+from osapi import routes_discovery  # noqa: E402,F401 — /discovery, /discovery/*
 from osapi import routes_shell  # noqa: E402,F401 — the shell, displays, frames, manifests
 from osapi import routes_documents  # noqa: E402,F401 — documents, big picture, captures, programs
 from osapi import routes_builder  # noqa: E402,F401 — builder tasks and jobs, mission cycles
@@ -121,6 +123,7 @@ from osapi import routes_bench  # noqa: E402,F401 — devices, sweep, chime, gro
 from osapi import routes_network  # noqa: E402,F401 — netbox, config, candidates, netgear
 from osapi.routes_gantt import put_project  # noqa: E402
 from osapi.routes_manager import MANAGER_MOUNT, proxy_to_manager  # noqa: E402
+from osapi.routes_discovery import DISCOVERY_MOUNT, proxy_to_discovery  # noqa: E402
 from osapi.routes_network import NETGEAR_MOUNT  # noqa: E402
 
 # READ BY OTHER SCRIPTS BY NAME. `PODS/POD.THIN/WEB.OsApi/SRC/build_os_manifests.py`
@@ -694,6 +697,10 @@ class ApkOsHandler(BaseHTTPRequestHandler):
         # server has had an opinion about.
         if path.startswith(MANAGER_MOUNT):
             return proxy_to_manager(
+                self, path, urllib.parse.urlparse(self.path).query,
+                body=self.rfile.read(length) if length else b'')
+        if path.startswith(DISCOVERY_MOUNT):
+            return proxy_to_discovery(
                 self, path, urllib.parse.urlparse(self.path).query,
                 body=self.rfile.read(length) if length else b'')
 

@@ -43,6 +43,10 @@ services:
       - NETBOX_URL
       - NETBOX_API_TOKEN
       - APK_MANAGER_ORIGIN
+      # /discovery/* relays the Discovery Engine's status page (osapi/routes_discovery.py).
+      # The engine runs with host networking on 0.0.0.0:8120, so from this bridge
+      # it is the host's docker0 address.
+      - APK_DISCOVERY_ORIGIN=${APK_DISCOVERY_ORIGIN:-http://host.docker.internal:8120}
       # GET /api/endpoints relays DockTor's read-only /api/endpoints/labels and
       # nothing else (osapi/routes_manager.py). THIS CONTAINER IS ON A BRIDGE, so
       # DockTor's host-loopback 127.0.0.1:8765 is not reachable from here, and it
