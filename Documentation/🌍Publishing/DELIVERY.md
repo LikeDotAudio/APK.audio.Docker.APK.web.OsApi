@@ -21,8 +21,9 @@ version`); and three trees from other repos, baked by design (ARCHITECTURE.md "K
 `PODS/POD.THIN/OS` → `/srv/portal/OS`, `WEB.Frontend-Assets/SRC/FrontEnd` → `/srv/portal/FrontEnd`,
 `PODS/POD.THICK/INSTRUMENTS` → `/srv/portal/Instruments`; plus one file, DATA.NTP's
 `SRC/CLOCK.NTP.json`, at its checkout path under `/srv/portal/PODS/…` (the image's repo root), for the
-OS NTP clock tab's `/api/os/file` read (DA-04). So an edit to **this repo, the OS, the
-widget engine, INSTRUMENTS or CLOCK.NTP.json** reaches a bench only after `up-stack.sh WEB.OsApi`. Runs as
+OS NTP clock tab's `/api/os/file` read (DA-04), and DATA.PI's `SRC/` the same way for the OS Pi Node
+window's `/api/os/fs` + `/api/os/file` walk. So an edit to **this repo, the OS, the
+widget engine, INSTRUMENTS, CLOCK.NTP.json or DATA.PI** reaches a bench only after `up-stack.sh WEB.OsApi`. Runs as
 `apkos` (uid 10001); volumes `apkaudio_os-artifacts` (`/data/artifacts`) and `apkaudio_os-gantt`
 (`/data/gantt`). No published port.
 

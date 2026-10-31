@@ -54,6 +54,10 @@ COPY ["PODS/POD.THICK/INSTRUMENTS",                         "/srv/portal/Instrum
 # the repo root is the portal (os_roots.REPOSITORY_ROOT). One file, one path,
 # checkout and image alike (SDK audit DA-04).
 COPY ["PODS/POD.THICK/DATA/DATA.NTP/SRC/CLOCK.NTP.json",     "/srv/portal/PODS/POD.THICK/DATA/DATA.NTP/SRC/CLOCK.NTP.json"]
+# DATA.PI's manifest tree, the same way: the OS Pi Node window
+# (OS/Pi Node/pi-node/read-pi-node.js) walks PODS/POD.THICK/DATA/DATA.PI/SRC
+# over /api/os/fs and /api/os/file, root=repo (DA-04).
+COPY ["PODS/POD.THICK/DATA/DATA.PI/SRC",                    "/srv/portal/PODS/POD.THICK/DATA/DATA.PI/SRC"]
 COPY ["PODS/POD.THIN/WEB.OsApi/SRC",                       "/srv/os-api"]
 # The contracts package (machine command, topic families, segments, broker
 # auth), INSTALLED as the `apkaudio_contracts` package rather than dropped
