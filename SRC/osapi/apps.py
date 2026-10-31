@@ -92,6 +92,29 @@ def read_app_manifest(folder):
         return {}
 
 
+_PORTAL_ROOTS = None
+
+
+def portal_roots():
+    """The first path segments the site publishes: every `remote` in
+    OS/system/published.set.json's `carries` (`SPOG`, `APK:OS`, ...). Read, not
+    listed here, so a tree the deploy starts carrying is a portal path at once."""
+    global _PORTAL_ROOTS
+    if _PORTAL_ROOTS is None:
+        try:
+            with open(os.path.join(OS_ROOT, 'system', 'published.set.json'), encoding='utf-8') as fh:
+                carries = json.load(fh).get('carries') or []
+            _PORTAL_ROOTS = frozenset(c['remote'].split('/', 1)[0] for c in carries if c.get('remote'))
+        except (OSError, ValueError, AttributeError, KeyError):
+            _PORTAL_ROOTS = frozenset()
+    return _PORTAL_ROOTS
+
+
+def is_portal_path(app):
+    """True when `app` names a page under the portal rather than the folder."""
+    return app.startswith('APK:') or ('/' in app and app.split('/', 1)[0] in portal_roots())
+
+
 def place_app(node, manifest, placements):
     """Fill in stage, role and flow. The folder's own word beats the map."""
     placed = placements.get(node['path'], {})
@@ -119,18 +142,19 @@ def place_app(node, manifest, placements):
     # of the folder -- Window Manager/launch-app. PLAN-3415.01.
     if manifest.get('route'):
         node['route'] = manifest['route']
-    # A folder whose page has to be BUILT: `"app": "APK:SPOG/index.htm"` names
+    # A folder whose page has to be BUILT: `"app": "SPOG/index.htm"` names
     # the built copy under the portal, as an OS web display's `app` does
     # (list_displays). `entry` stays the source page the walk found -- a Vite
     # index that loads /src/app/main.ts and cannot run statically -- and the
     # Launch Pad frames `app` instead (OS.projectAppUrl), so a TypeScript
     # project opens its build rather than its source.
-    # Only a PORTAL path (`APK:...`) is carried: a soft app that wrote its
-    # page folder-relative (`"app": "index.html"`) already has it as `entry`,
-    # and `../index.html` from the shell would be some other page.
-    # LOOSE-web-osapi-the-launch-pads.
+    # Only a PORTAL path is carried: one under a tree the deploy publishes
+    # (`portal_roots()`, e.g. `SPOG/`), or the older `APK:...` spelling. A soft
+    # app that wrote its page folder-relative (`"app": "index.html"`) already
+    # has it as `entry`, and `../index.html` from the shell would be some other
+    # page. LOOSE-web-osapi-the-launch-pads.
     app = manifest.get('app')
-    if isinstance(app, str) and app.strip().startswith('APK:'):
+    if isinstance(app, str) and is_portal_path(app.strip()):
         node['app'] = app.strip()
     requires =normalize_requires(manifest.get('requires'))
     if requires:
