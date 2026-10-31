@@ -16,10 +16,13 @@ shell builds its desktop, start menu and windows from what this server says thos
 | **Volumes** | `apkaudio_os-artifacts` at `/data/artifacts` (linked from `OS/Artifacts`), `apkaudio_os-gantt` at `/data/gantt` (linked from `Softapps/TIME/TIME.gantt`) |
 | **Bus** | `APKOS_BROKER_HOST=broker`, `APKOS_BROKER_PORT=1883` (paho-mqtt 2.x, the one non-stdlib dependency); the host overlay re-points it at `host.docker.internal` |
 
-**Host tasks are off in the container.** `APKOS_NO_SWEEP`, `APKOS_NO_NETGEAR`, `APKOS_NO_TIMEDATECTL` and
-`APKOS_NO_CHIME` are `1`. On a bridge those threads would not fail — they would answer about the wrong machine.
-Their host-side home is PLAN-3316.01; `bus_readings.py` is the part of it that already landed (it reads PLUGIN.PING and
-PLUGIN.NETGEAR off the bus instead of pinging and shelling out).
+**Host tasks are off in the container.** `APKOS_NO_SWEEP`, `APKOS_NO_NETGEAR` and `APKOS_NO_CHIME` are `1`. On a
+bridge those threads would not fail — they would answer about the wrong machine. They stay host-side **by design**
+(owner, 2026-10-30): the netgear `set` write and its `ip -j addr` preflight are human-confirmed and logged in the shell
+(the plugin API stays read-only), and the sweep's checkout builders run where a checkout is. Everything else is read
+off the bus by `bus_readings.py`: PLUGIN.PING, PLUGIN.NETGEAR, and PLUGIN.MACHINE's `detail.clock` — `/api/time`'s
+`sync` block is the clock PLUGIN.MACHINE says for this process's own kernel (matched by `boot_id`), so there is no
+`timedatectl` and no `APKOS_NO_TIMEDATECTL` any more. No fresh word → `sync` is unknown (`null`), never "synchronised".
 
 **Not in the image: the Softapps tree.** Only an empty `Softapps/TIME/TIME.gantt` (the GANTT volume) is there, so
 `/api/apps` lists what it finds under the image's repo root, not the checkout's softapps. PLAN-3314.01.
@@ -47,7 +50,7 @@ not list:
 
 | Route | What |
 |---|---|
-| `GET /api/time` | the server's clock, and NTP sync where `timedatectl` can say |
+| `GET /api/time` | the server's clock, and its NTP sync as PLUGIN.MACHINE says it on the bus for this kernel |
 | `GET /api/health` | who is answering on this port and out of which checkout — the bind guard in `main()` asks it |
 | `GET /api/config?proto=X` | one protocol crate's `config.ini`, as `{section: {key: value}}` |
 | `GET /api/netbox`, `/api/netbox/config` | NetBox URL and read token for the browser (`NETBOX_URL`, `NETBOX_API_TOKEN`); never a write token |

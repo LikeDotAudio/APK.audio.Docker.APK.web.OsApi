@@ -39,7 +39,7 @@ short form of this page.
    at `APK.audio/System/Gui/Panels/<device>` (`device_panels.py`, `DevicePanels`).
 
 6. **Answer about the right machine, or not at all.** Host threads are switched off by
-   `APKOS_NO_SWEEP/NETGEAR/TIMEDATECTL/CHIME` (`env_switched_off()`, `server.py:144`), all four set
+   `APKOS_NO_SWEEP/NETGEAR/CHIME` (`env_switched_off()`, `server.py`), all three set
    in the image (`Docker/Dockerfile`, `ENV`) because on a bridge they would be confidently wrong.
 
 7. **Found, not counted.** The trees are located once, by probing for the folder rather than

@@ -132,17 +132,22 @@ OS_ROOT = os_roots.OS_ROOT
 # answer in a container, where the portal is everything this server can see.
 REPO_ROOT = os_roots.REPOSITORY_ROOT
 
-# HOST TASKS, SWITCHABLE OFF BY THE ENVIRONMENT. The ICMP echo, `ip neigh` and
-# the netgear-cli READS are no longer here: PLUGIN.PING and netgear-agent do that
-# work from their own containers and this process reads their documents off the
-# bus (bus_readings.py, PLAN-3316.01 step 6.5). What still reaches past HTTP:
+# HOST TASKS, SWITCHABLE OFF BY THE ENVIRONMENT. The ICMP echo, `ip neigh`, the
+# netgear-cli READS and `timedatectl` are no longer here: PLUGIN.PING,
+# netgear-agent and PLUGIN.MACHINE (its `detail.clock`, on every node role) do
+# that work from their own containers and this process reads their documents
+# off the bus (bus_readings.py, PLAN-3316.01 step 6.5; the clock by the owner's
+# pick of 2026-10-30, LOOSE-web-osapi-server). What still reaches past HTTP is
+# there BY DESIGN, settled by the owner — not debt waiting for a bus path:
 #   APKOS_NO_SWEEP=1        the sweep loop — it rebuilds capture-point panels with
-#                           .apk.scripts builders, which need a checkout
-#   APKOS_NO_NETGEAR=1      the one switch WRITE (`netgear-cli set`, logged);
-#                           reads keep working off the bus
-#   APKOS_NO_TIMEDATECTL=1  `timedatectl`, which in a container is not the bench's clock
+#                           .apk.scripts builders, which run where a checkout is
+#   APKOS_NO_NETGEAR=1      the one switch WRITE (`netgear-cli set`) and its
+#                           `ip -j addr` preflight: a human confirms it in the
+#                           shell and it is logged, host-side on purpose (the
+#                           plugin API stays read-only); reads keep working off
+#                           the bus
 #   APKOS_NO_CHIME=1        the hour chime
-# In the WebPortal's `os-api` container all four are set, rather than letting
+# In the WebPortal's `os-api` container all three are set, rather than letting
 # them answer confidently about the wrong machine.
 def env_switched_off(name):
     """True when `name` is set to anything but an empty/0/false/no value."""
@@ -370,56 +375,57 @@ def source_candidates(source):
 # read, immediately before the dictionary is returned -- so the cost of reading
 # the status falls inside the measured window rather than hiding in it.
 #
-# `sync` comes from timedatectl where it exists and is left unknown where it does
-# not. Reporting an unknown discipline as "synchronised" would defeat the panel
-# that reads this, whose job is to say how far the number can be trusted.
+# `sync` comes off the bus: PLUGIN.MACHINE runs on every node role and restates,
+# retained, a `clock` block in its `detail` -- the kernel's own adjtimex answer
+# (which is the host's even from inside a container), the running NTP/PTP
+# daemon and the time zone. This process reads its OWN kernel's boot_id and
+# takes the block with the same one: one kernel is one clock, so the match is
+# exact in a bridge-networked container that cannot know the host's name. No
+# fresh block (no PLUGIN.MACHINE, no broker, or older than CLOCK_FRESH_S) is
+# unknown -- reporting an unknown discipline as "synchronised" would defeat the
+# panel that reads this, whose job is to say how far the number can be trusted.
+#
+# No subprocess, no timedatectl: this is answered inside the window the browser
+# is measuring its round-trip delay with, and a dictionary lookup costs nothing
+# that window would mistake for network delay.
+try:
+    import bus_readings
+except Exception as _readings_error:              # noqa: BLE001 — reported, never fatal
+    bus_readings = None
+    print(f'⚠️  [CLOCK] bus readings not available: {_readings_error}')
 
 
-# Cached for a few seconds. Shelling out to timedatectl costs tens of
-# milliseconds, and it happens inside the window the browser is measuring its
-# round-trip delay with -- so an uncached call does not merely waste time, it
-# inflates the reported network delay by its own duration. Whether a host is
-# NTP-disciplined also does not change between two ticks of a clock.
-CLOCK_DISCIPLINE_TTL = 10.0
-_DISCIPLINE = {'at': 0.0, 'report': None}
+def kernel_boot_id():
+    """This kernel's boot id — the same in every container on it."""
+    try:
+        with open('/proc/sys/kernel/random/boot_id', 'r', encoding='ascii') as handle:
+            return handle.read().strip() or None
+    except OSError:
+        return None
+
+
+BOOT_ID = kernel_boot_id()
 
 
 def clock_discipline():
-    """Whether this machine's own clock is being steered, and by what."""
-    now = time.monotonic()
-    if _DISCIPLINE['report'] is not None and now - _DISCIPLINE['at'] < CLOCK_DISCIPLINE_TTL:
-        return _DISCIPLINE['report']
-
-    report = {'synchronised': None, 'source': None, 'ntp_service': None}
-
-    # Unknown, not synchronised: a container's timedatectl (when it has one at
-    # all) describes a clock that is not the bench's. See env_switched_off.
-    if env_switched_off('APKOS_NO_TIMEDATECTL'):
-        _DISCIPLINE.update(at=now, report=report)
+    """Whether this machine's own clock is being steered, and by what —
+    as PLUGIN.MACHINE said it on the bus for this kernel."""
+    report = {'synchronised': None, 'source': None, 'ntp_service': None,
+              'said_by': None, 'age_s': None}
+    if bus_readings is None:
         return report
-
-    try:
-        out = subprocess.run(['timedatectl', 'show', '--property=NTP',
-                              '--property=NTPSynchronized', '--property=Timezone'],
-                             capture_output=True, text=True, timeout=2)
-    except (OSError, subprocess.SubprocessError):
-        _DISCIPLINE.update(at=now, report=report)
+    clock, host, age = bus_readings.READINGS.machine_clock(BOOT_ID)
+    if clock is None:
         return report
-
-    if out.returncode != 0:
-        _DISCIPLINE.update(at=now, report=report)
-        return report
-
-    for line in out.stdout.splitlines():
-        key, _, value = line.partition('=')
-        if key == 'NTPSynchronized':
-            report['synchronised'] = (value.strip() == 'yes')
-        elif key == 'NTP':
-            report['ntp_service'] = (value.strip() == 'yes')
-        elif key == 'Timezone':
-            report['source'] = value.strip()
-
-    _DISCIPLINE.update(at=now, report=report)
+    report.update(
+        synchronised=clock.get('synchronised'),
+        source=clock.get('timezone'),
+        ntp_service=clock.get('ntp_service'),
+        disciplined_by=clock.get('disciplined_by'),
+        maxerror_us=(clock.get('kernel') or {}).get('maxerror_us'),
+        said_by=f'PLUGIN.MACHINE {host}',
+        age_s=round(age, 1),
+    )
     return report
 
 
@@ -442,9 +448,10 @@ def git_head(repo_root):
     """The commit a checkout is on, read out of `.git` rather than shelled out.
 
     No subprocess: this is answered inside `/api/time`, which is the route the
-    browser measures its own round-trip delay with. `clock_discipline` already
-    documents why a `timedatectl` call there does not merely cost time but
-    LIES about the network by the amount it took -- and `git rev-parse` is the
+    browser measures its own round-trip delay with. A subprocess there (the
+    `timedatectl` clock_discipline used to run, before it read PLUGIN.MACHINE
+    off the bus) does not merely cost time but LIES about the network by the
+    amount it took -- and `git rev-parse` is the
     same shape of mistake. Reading two small files is not.
 
     Returns the 40-character sha, or None when this is not a checkout at all

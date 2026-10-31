@@ -35,7 +35,6 @@ services:
     environment:
       - APKOS_NO_SWEEP=1
       - APKOS_NO_NETGEAR=1
-      - APKOS_NO_TIMEDATECTL=1
       - APKOS_NO_CHIME=1
       - APKOS_BROKER_HOST=broker
       - APKOS_BROKER_PORT=1883

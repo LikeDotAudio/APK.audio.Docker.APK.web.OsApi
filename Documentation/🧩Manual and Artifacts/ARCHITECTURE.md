@@ -56,9 +56,13 @@ paho-mqtt 2.x against `APKOS_BROKER_HOST`/`APKOS_BROKER_PORT` (`bus_readings.py`
 
 ## Host threads (bare metal only)
 
-`discovery_sweep` (capture points derived and checked), `hour_chime`, `timedatectl` for `/api/time`,
-and `netgear-cli set`. Each is switched by an `APKOS_NO_*` variable (`env_switched_off()`); the image
-sets all four. Moving the rest onto the bus is PLAN-3316.01.
+`discovery_sweep` (capture points derived and checked), `hour_chime`, and `netgear-cli set` with its
+`ip -j addr` preflight. Each is switched by an `APKOS_NO_*` variable (`env_switched_off()`); the image
+sets all three. They stay host-side by design (owner, 2026-10-30): the switch write is human-confirmed
+and logged, and the plugin API stays read-only; the builders run where a checkout is.
+`/api/time`'s `sync` is no longer a host call: `clock_discipline()` reads PLUGIN.MACHINE's retained
+`…/MonitorProbes/+/+/incoming/detail` `clock` block for this process's own kernel `boot_id`
+(`bus_readings.py`, `BusReadings.machine_clock`), unknown when none is fresher than `CLOCK_FRESH_S`.
 
 ## Files
 

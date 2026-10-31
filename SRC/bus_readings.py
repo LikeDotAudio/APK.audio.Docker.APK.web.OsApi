@@ -19,6 +19,11 @@ question, from a container that holds exactly the capability it needs:
     APK.audio/System/Protocols/netgear/Device/{host}/{leaf}   PLUGIN.NETGEAR (netgear-agent)
         RETAINED, one envelope per leaf, `data` = the switch's own body verbatim —
         byte for byte what `netgear-cli` prints for the same endpoint.
+    APK.audio/System/BareMetal/MonitorProbes/{probe}/{host}/incoming/detail   PLUGIN.MACHINE
+        RETAINED, restated every 30 s; its `clock` block is that machine's clock
+        discipline (what `timedatectl show` used to tell server.py), with the
+        kernel's `boot_id` — so this process, in a container on the same
+        kernel, finds the document about its OWN clock by matching boot_id.
 
 So this module is a subscriber and nothing else (PLAN-3316.01 step 6.5). It
 holds the last word of each, with the time it arrived, and answers from that.
@@ -59,11 +64,16 @@ BROKER_PORT = int(os.environ.get('APKOS_BROKER_PORT', '1883'))
 ROOT = 'APK.audio/System/Protocols'
 PING_FILTER = f'{ROOT}/ping/Device/+'
 NETGEAR_FILTER = f'{ROOT}/netgear/Device/+/+'
+MACHINE_ROOT = 'APK.audio/System/BareMetal/MonitorProbes'
+MACHINE_FILTER = f'{MACHINE_ROOT}/+/+/incoming/detail'
 
 # Two missed 30 s restatements, plus a little for a slow sweep.
 PING_FRESH_S = int(os.environ.get('APKOS_PING_FRESH_S', '75'))
 # netgear-agent polls every 30 s; three missed polls is stale.
 NETGEAR_FRESH_S = int(os.environ.get('APKOS_NETGEAR_FRESH_S', '120'))
+# PLUGIN.MACHINE restates `detail` every 30 s; two missed restatements and the
+# clock it describes is no longer known — nothing unverified is trusted.
+CLOCK_FRESH_S = int(os.environ.get('APKOS_CLOCK_FRESH_S', '75'))
 # How long after connecting before "never said" may mean "not there": one full
 # restatement cycle, so a fresh process does not call the whole bench dead.
 WARMUP_S = 35
@@ -89,6 +99,7 @@ class BusReadings:
         self.lock = threading.Lock()
         self.ping = {}          # ip text -> (doc, received_at)
         self.netgear = {}       # (host segment, leaf) -> (envelope, received_at)
+        self.clocks = {}        # boot_id -> (clock block, host, received_at)
         self.connected_at = None
         self.last_ping_at = None
         self.error = None
@@ -129,7 +140,7 @@ class BusReadings:
         self.error = None
         with self.lock:
             self.connected_at = self.clock()
-        client.subscribe([(PING_FILTER, 0), (NETGEAR_FILTER, 0)])
+        client.subscribe([(PING_FILTER, 0), (NETGEAR_FILTER, 0), (MACHINE_FILTER, 0)])
 
     def _on_message(self, _client, _userdata, message):
         self.feed(message.topic, message.payload)
@@ -153,6 +164,11 @@ class BusReadings:
                     self.netgear.pop(key, None)       # a retained topic cleared
                 else:
                     self.netgear[key] = (doc, now)
+            elif (topic.startswith(f'{MACHINE_ROOT}/') and len(parts) == 8
+                  and parts[6:] == ['incoming', 'detail']):
+                clock = doc.get('clock') if isinstance(doc, dict) else None
+                if isinstance(clock, dict) and clock.get('boot_id'):
+                    self.clocks[str(clock['boot_id'])] = (clock, parts[5], now)
 
     # -------------------------------------------------------- reachability
 
@@ -221,6 +237,20 @@ class BusReadings:
             return None, None
         return got[0], now - got[1]
 
+    # --------------------------------------------------------------- clock
+
+    def machine_clock(self, boot_id):
+        """(clock block, host, age_s) PLUGIN.MACHINE said for the kernel
+        `boot_id`, or (None, None, None) when nothing fresh was said — the
+        caller reports that as unknown, never as synchronised."""
+        self.start()
+        now = self.clock()
+        with self.lock:
+            got = self.clocks.get(boot_id) if boot_id else None
+        if not got or now - got[2] > CLOCK_FRESH_S:
+            return None, None, None
+        return got[0], got[1], now - got[2]
+
     def status(self):
         with self.lock:
             return {
@@ -229,6 +259,7 @@ class BusReadings:
                 'error': self.error,
                 'ping_hosts': len(self.ping),
                 'netgear_leaves': len(self.netgear),
+                'clocks': len(self.clocks),
             }
 
 

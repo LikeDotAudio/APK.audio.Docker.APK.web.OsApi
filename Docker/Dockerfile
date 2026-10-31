@@ -9,10 +9,11 @@
 #    (the legacy builder, no buildx here) read.
 #
 # WHAT IS NOT IN HERE, ON PURPOSE. The host tasks server.py runs as threads —
-# the discovery sweep (ICMP, `ip neigh`), netgear-cli, timedatectl — and the
-# hour chime are switched off by the APKOS_NO_* variables below. On a bridge
-# with no capabilities they would not fail, they would answer about the wrong
-# machine. Their host-side home is PLAN-3316.01.
+# the discovery sweep's checkout builders, the human-confirmed netgear-cli set
+# write — and the hour chime are switched off by the APKOS_NO_* variables
+# below. On a bridge with no capabilities they would not fail, they would
+# answer about the wrong machine. They stay host-side by design; everything
+# else (ping, switch reads, the clock's discipline) is read off the bus.
 
 FROM python:3.12-slim
 
@@ -76,7 +77,6 @@ ENV APKOS_PORTAL_ROOT=/srv/portal \
     APKOS_KOMAND_LIBRARY=/srv/portal/Instruments \
     APKOS_NO_SWEEP=1 \
     APKOS_NO_NETGEAR=1 \
-    APKOS_NO_TIMEDATECTL=1 \
     APKOS_NO_CHIME=1 \
     APKOS_BROKER_HOST=broker \
     APKOS_BROKER_PORT=1883 \
