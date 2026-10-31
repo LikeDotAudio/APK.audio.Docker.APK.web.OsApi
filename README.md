@@ -8,13 +8,14 @@ shell builds its desktop, start menu and windows from what this server says thos
 | | |
 |---|---|
 | **Recipe** | `Docker/Dockerfile`, `Docker/docker-compose.yml`, `Docker/docker-compose.host.yml` |
-| **Source** | `SRC/` (this repository — https://github.com/LikeDotAudio/APK.audio.Docker.APK.web.OsApi.git) — `server.py` and its helpers; `os_roots.py` finds the trees |
+| **Source** | `SRC/` (this repository — https://github.com/LikeDotAudio/APK.audio.Docker.APK.web.OsApi.git) — `server.py` (the handler, search, snapshots, `main()`), `osapi/` (one module per sub-domain, routes in `osapi/routes_*.py`), `bus.py` (the one MQTT adapter), `os_topics.py` (every topic, from the contracts) and the helpers; `os_roots.py` finds the trees |
 | **Trees it serves** | not in this repository: `PODS/POD.THIN/OS` (the shell), `PODS/POD.THIN/WEB.Frontend-Assets/SRC/FrontEnd` (the widget engine) and `PODS/POD.THICK/INSTRUMENTS` (the komand library). The image **copies** all three, so an edit to any of them needs `PODS/POD.manager/MANAGER.Docktor/K8/up-stack.sh WEB.OsApi` to reach the container. It reads the OS tree whole (every `.js`/`.css` name, every `display.json` and frame `.json`, entry sizes for `/api/fs`) and writes `system/` and `Artifacts/`, so the copy stays whole; it is never served from here — web-static is the one served copy (PLAN-3421.01) |
 | **Build context** | repo root (`../../../..`) — trimmed by `<repo>/.dockerignore`, the one ignore file both compose's BuildKit and a plain `docker build` read |
 | **Publishes** | no ports; listens on 8080 inside the bridge and the gateway is the only way in |
 | **In the image** | code at `/srv/os-api`; trees at `/srv/portal/{OS,FrontEnd,Instruments}` with `APK:OS`, `APK:FrontEnd`, `APK:Softapps` symlinks; `APKOS_PORTAL_ROOT=/srv/portal`, `APKOS_KOMAND_LIBRARY=/srv/portal/Instruments`; runs as user `apkos` (uid 10001) |
 | **Volumes** | `apkaudio_os-artifacts` at `/data/artifacts` (linked from `OS/Artifacts`), `apkaudio_os-gantt` at `/data/gantt` (linked from `Softapps/TIME/TIME.gantt`) |
-| **Bus** | `APKOS_BROKER_HOST=broker`, `APKOS_BROKER_PORT=1883` (paho-mqtt 2.x, the one non-stdlib dependency); the host overlay re-points it at `host.docker.internal` |
+| **Bus** | `APKOS_BROKER_HOST=broker`, `APKOS_BROKER_PORT=1883` (paho-mqtt 2.x, the one non-stdlib dependency, reached only through `SRC/bus.py`; credentials `APK_MQTT_USERNAME`/`_PASSWORD` by the contract's `broker_auth`); the host overlay re-points it at `host.docker.internal` |
+| **Contracts** | root `contracts/python` **pip-installed** as the `apkaudio_contracts` package, **pinned**: `SRC/config.ini` `[contracts] version` (0.2.0) must equal its `CONTRACT_VERSION` or the image build stops |
 
 **Host tasks are off in the container.** `APKOS_NO_SWEEP`, `APKOS_NO_NETGEAR` and `APKOS_NO_CHIME` are `1`. On a
 bridge those threads would not fail — they would answer about the wrong machine. They stay host-side **by design**
@@ -58,7 +59,7 @@ not list:
 | `GET /api/builder/jobs` | every build job |
 | `POST /api/name-devices` | label a frame tree built from bus panels with the same device names a walked tree gets |
 | `POST /api/device/command` | one control value onto a device's own topic — only a topic a generated console already declares |
-| `GET /api/device/…`, `/api/instruments/…` | aliases of `/api/instrument/…` |
+| `GET /api/device/<model>…`, `/api/device/api`, `/api/instruments…`, `/api/instrument` | **deprecated** aliases of `/api/instrument/…` — they answer with `Deprecation: true`, `Sunset: Fri, 30 Apr 2027` and a `Link` to the canonical spelling (see ARCHITECTURE.md "Route spellings") |
 | `PUT /APK:Softapps/TIME/TIME.gantt/<project>.json` | the GANTT editor's save (also the `/Softapps/` spelling) — staged to a `.partial` file and renamed |
 | `DELETE /api/netgear/switches/<id>` | remove one switch from the Network display's inventory; every other DELETE is 404 |
 
@@ -67,24 +68,30 @@ not list:
 | File | Owns |
 |---|---|
 | `os_roots.py` | where the code, the portal trees and the repository are (`APKOS_PORTAL_ROOT`, `APKOS_REPO_ROOT`, `APKOS_KOMAND_LIBRARY`) |
+| `bus.py` | the one MQTT adapter: broker address, credentials, paho 2.x/1.x client, one-shot `publish_one` / `publish_many` — no other module imports paho |
+| `os_topics.py` | every topic this server reads or writes, built from `apkaudio_contracts` (`families`, `device_incoming`, `segments.sanitize_segment`) |
+| `osapi/` | what `server.py` was: `context`, `displays`, `clock`, `shell_manifests`, `instruments`, `builder`, `bench`, `big_picture`, `documents`, `fs`, `pipeline`, `apps`, `capture_points`, `announce`, `devices`, `protocols`, and the route tables `routing` + `routes_*` |
 | `device_names.py` | a device folder's name → maker, kind, address, glyph, over the walked frame tree |
 | `device_panels.py` | device consoles mirrored off the bus from `APK.audio/System/Gui/Panels/<key>` (retained) |
 | `instrument_page.py` | one discovered instrument's status, bare GUI page and `send`; tunables in `config.ini` |
 | `discovery_sweep.py` | the discovery sweep thread: capture points derived and checked, over and over (`APKOS_SWEEP_*`) |
 | `bus_readings.py` | PLUGIN.PING and PLUGIN.NETGEAR answers, held from the bus with their age |
 | `network_candidates.py` | one guess per physical interface about what is on the far end; measures only — `discovery_sweep.py` publishes it on `APK.audio/System/BareMetal/NETWORK/{node}/announce` |
-| `netgear_switches.py` | the Network display's switch inventory and the `netgear-cli` runs behind it |
+| `netgear_switches.py` | the Network display's switch inventory and the `netgear-cli` runs behind it — an installed binary (`APKOS_NETGEAR_CLI` / `[netgear] cli`, `PATH`, `$CARGO_HOME/bin`), never PLUGIN.NETGEAR's cargo target |
 | `device_groups.py` | one instrument's several consoles, and gangs driven together (`APK.audio/System/DeviceGroups/State`, `/Command`) |
 | `hour_chime.py` | strikes the hour on every instrument that can beep (`APK.audio/System/HourChime/State`, `/Struck`) |
 
-Other topics `server.py` publishes: `APK.audio/System/CapturePoints/Poke`, `APK.audio/System/Capture/Filed`,
-`APK.audio/System/Writes`.
+Other topics this server publishes: `APK.audio/System/CapturePoints/Poke`, `APK.audio/System/Capture/Filed`,
+`APK.audio/System/Writes` — every one spelled once, in `SRC/os_topics.py`.
 
 **Config.** `SRC/config.ini` holds the `[instrument]` tunables (`retained_wait_s`, `found_ttl_s`, `broker_ack_s`,
-`safety_s`, `read_grace_s`, `status_refresh_s`); each can be overridden as `APKOS_INSTRUMENT_<KEY>`.
+`safety_s`, `read_grace_s`, `status_refresh_s`; each overridable as `APKOS_INSTRUMENT_<KEY>`), `[machine]`,
+`[contracts] version` (the pinned contracts edition) and `[netgear] cli` (where `netgear-cli` is, blank = `PATH`).
 
-**Tests.** `python3 SRC/device_panels_test.py` (4 unittest cases, passing on 2026-10-30). Nothing else is tested here;
-`python3 SRC/server.py --help` is the cheap import check.
+**Tests.** `./check.sh` — `py_compile` of every module and `pytest` over `SRC/`: the HTTP contract tests
+(`http_routes_test.py`, a real `ApkOsHandler` over a fixture tree, no broker), the bus adapter and topic table
+(`bus_test.py`), the netgear-cli lookup (`netgear_cli_test.py`) and the payload tests (`bus_readings_test.py`,
+`device_panels_test.py`, `machine_command_test.py`). 60 passing on 2026-10-30. No CI on purpose — run it before a push.
 
 ## 🏛 Philosophy
 
@@ -109,9 +116,11 @@ Other topics `server.py` publishes: `APK.audio/System/CapturePoints/Poke`, `APK.
 - **Auth is the gateway's.** `server.py` has no authentication; it binds loopback by default (`--host`), the
   container publishes no port, and Traffic-Router guards every write (`Docker/docker-compose.yml`).
 - **Optional parts fail soft.** A helper that does not import (`netgear_switches`, `instrument_page`, …) turns its
-  routes into a 501 with a message instead of taking the server down (`SRC/server.py`, `do_GET`).
+  routes into a 501 with a message instead of taking the server down (`SRC/osapi/routes_*.py`).
 - **Tunables in a file, not in source.** `SRC/config.ini` with environment overrides (`instrument_page.py`).
-- **Writes land whole.** The GANTT save writes a `.partial` beside the target and renames it (`do_PUT`).
+- **Writes land whole.** The GANTT save writes a `.partial` beside the target and renames it (`osapi/routes_gantt.py`).
+- **One adapter, one topic table, one contract edition.** paho is built in `bus.py` only, topics are spelled in
+  `os_topics.py` only (both held by `bus_test.py`), and the contracts are the pinned version (`config.ini`).
 
 ## 📚 Wiki
 

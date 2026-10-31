@@ -15,7 +15,9 @@ How it is built, tested and shipped, and where it lands.
 ## What the image bakes
 
 `Docker/Dockerfile` (FROM `python:3.12-slim`, `pip install "paho-mqtt>=2,<3"`, context = monorepo
-root): `SRC/` → `/srv/os-api`, and three trees from other repos —
+root): `SRC/` → `/srv/os-api`; root `contracts/python` pip-installed as `apkaudio_contracts`,
+**pinned** (the build stops unless its `CONTRACT_VERSION` equals `SRC/config.ini` `[contracts]
+version`); and three trees from other repos, baked by design (ARCHITECTURE.md "Kept by design") —
 `PODS/POD.THIN/OS` → `/srv/portal/OS`, `WEB.Frontend-Assets/SRC/FrontEnd` → `/srv/portal/FrontEnd`,
 `PODS/POD.THICK/INSTRUMENTS` → `/srv/portal/Instruments`. So an edit to **this repo, the OS, the
 widget engine or INSTRUMENTS** reaches a bench only after `up-stack.sh WEB.OsApi`. Runs as
@@ -26,9 +28,10 @@ widget engine or INSTRUMENTS** reaches a bench only after `up-stack.sh WEB.OsApi
 
 | Command | Checked 2026-10-30 |
 |---|---|
-| `python3 SRC/device_panels_test.py` | OK (unittest) |
+| `./check.sh` | `py_compile` of `SRC/*.py` and `SRC/osapi/*.py`, then `pytest` over `SRC/` — 60 passed |
+| `python3 -m pytest SRC/http_routes_test.py` | the HTTP contract: a real `ApkOsHandler` on an ephemeral port over a fixture portal, no broker — 25 passed |
+| `docker build -f PODS/POD.THIN/WEB.OsApi/Docker/Dockerfile .` (from the monorepo root) | builds; prints `apkaudio_contracts 0.2.0 (pinned)`; the image answered `/api/os/displays`, `/api/os/modules`, `/api/os/tree`, `/api/instrument/api`, `/api/os/devices` with `--network none` |
 | `python3 SRC/server.py --help` | the cheap import check; prints usage |
-| `python3 -m py_compile SRC/*.py` | compiles |
 | monorepo smoke | [SMOKE.md](../%F0%9F%A7%A9Manual%20and%20Artifacts/SMOKE.md) |
 
 ## Source
@@ -38,6 +41,68 @@ https://github.com/LikeDotAudio/APK.audio.Docker.APK.web.OsApi — a submodule a
 
 ## Not automated
 
-No CI in this repo (no `.github/`) and no test beyond `device_panels_test.py`; nothing rebuilds
-`Portal-OsApi` on a push; bare-metal runs are started by hand; the snapshot step runs only inside
-a deploy or by hand.
+No CI in this repo (no `.github/`), on purpose: `./check.sh` is the one command, run by hand
+before a push (the monorepo's checks run the same way). Nothing rebuilds `Portal-OsApi` on a
+push; bare-metal runs are started by hand; the snapshot step runs only inside a deploy or by hand.
+
+## Delivered from the 2026-10-30 audit
+
+- **One MQTT adapter** — `SRC/bus.py` builds every paho client (VERSION2 with the 1.x fallback,
+  credentials by the contract's `broker_auth`, an explicit pair for the operator, MQTT 5 on
+  request) and every one-shot publish; `bus_readings.py`, `device_panels.py`, `instrument_page.py`,
+  `machine_command.py`, `device_groups.py`, `discovery_sweep.py`, `hour_chime.py` and the four
+  publishers that were in `server.py` route through it. `bus_test.py` fails if any other module
+  imports paho. Verified by `./check.sh` and the golden route comparison below.
+- **Topics and `sanitize_segment` from apkaudio_contracts** — `SRC/os_topics.py` builds every topic
+  from the contracts (`families.topic` / `wildcard` for `protocols`, `capturePointPoke`, `gui`;
+  `device_incoming` for the MonitorProbes filter; `segments.sanitize_segment` replaces
+  `bus_readings.py`'s copy). The six families the contract does not declare yet are built on its
+  ROOT in that one file (handoff to contracts filed). `bus_test.py` fails on any `'APK.audio/…'`
+  literal outside `os_topics.py` and holds `sanitize_segment` to the Rust vectors.
+- **server.py split into `SRC/osapi/`** — 16 domain modules (`context`, `displays`, `clock`,
+  `shell_manifests`, `instruments`, `builder`, `bench`, `big_picture`, `documents`, `fs`,
+  `pipeline`, `apps`, `capture_points`, `announce`, `devices`, `protocols`) cut by server.py's own
+  section headers, and the `do_GET`/`do_POST`/`do_DELETE` chains turned into registered routes in
+  `osapi/routing.py` + nine `routes_*` modules (bodies unchanged). `server.py` is 1,000 lines:
+  the handler, the search index (kept there because `OS/Footer/search/rank-results.test.js`
+  reads it), snapshots, TLS, `main()`; it still exports every name `build_os_manifests.py`
+  reads. Verified: every route answered byte-identically before and after (a 107-request golden
+  diff of HEAD vs the working tree over the live trees; the only difference is the new
+  deprecation header on the four alias spellings), `py_compile`, `pytest`, `docker build`.
+- **HTTP contract tests + one check command** — `SRC/http_routes_test.py` (25 tests: displays,
+  `/api/os` fold, modules order, tree / `content=0`, frame, devices, instrument API and aliases,
+  health, time, 404s, HEAD, fs/file roots, manager redirect, the POST guards, PUT, DELETE, the
+  names `build_os_manifests.py` reads, every documented route registered) plus `bus_test.py` and
+  `netgear_cli_test.py`; `./check.sh` runs them all. No CI added (no workflow in this repo; the
+  check is the single local command).
+- **Contracts consumed as a pinned package** — the image pip-installs `contracts/python` and stops
+  the build unless its version equals `SRC/config.ini` `[contracts] version` (0.2.0); checkouts
+  are held to the same pin by `bus_test.py`. Verified by `docker build`.
+- **FrontEnd (and OS, INSTRUMENTS) copied from the monorepo root** — Kept by design: server.py
+  walks these trees (scripts, frames, frame host, api.json) and writes OS/system, so it needs a
+  whole copy, which is why the build context is the monorepo root (ARCHITECTURE.md "Kept by
+  design"; root memory "OS baked into two images", "INSTRUMENTS baked into OsApi").
+- **netgear-cli is an installed binary** — `netgear_switches.cli_binary()` no longer runs
+  `cargo metadata` against PLUGIN.NETGEAR's crate or looks in its target folder: it takes
+  `APKOS_NETGEAR_CLI` / `config.ini [netgear] cli`, then `PATH`, then `$CARGO_HOME/bin` (where
+  `cargo install --path PODS/POD.THICK/PLUGINS/PLUGIN.NETGEAR/SRC/apkaudio-netgear` puts it), and
+  says how to install it when it is missing. Only the human-confirmed `set` write uses it.
+  Verified by `netgear_cli_test.py`. A bench that only ever built it with `cargo build` needs that
+  one `cargo install` (or `APKOS_NETGEAR_CLI=<repo>/target/release/netgear-cli`).
+- **Route spellings declared** — canonical `/api/instrument/…`; `/api/instruments…`,
+  `/api/instrument`, `/api/device/api` and `/api/device/<model>…` still answer but carry
+  `Deprecation: true`, `Sunset: Fri, 30 Apr 2027 00:00:00 GMT` and a `Link` to the canonical
+  route (`osapi/routing.py`, `routes_instruments.py`). `/api/x` ≡ `/api/os/x` — Kept by design:
+  the fold is how the gateway routes the shell's API here, and a hand-run server answers the same
+  URLs (ARCHITECTURE.md "Route spellings"). Verified by `http_routes_test.py`.
+- **Root `.apk.scripts` builders run by the sweep** — Kept by design: host-only
+  (`APKOS_NO_SWEEP=1` in the image, owner 2026-10-30); they rewrite the checkout's capture-point
+  panels, so they run where a checkout is.
+- **Filesystem as API (`/repo/*`, `/api/fs`, `/api/file`)** — Kept by design: the Folder Navigator
+  is a file browser, and apk.audio *is* the repository, so repository paths are the live site's
+  URLs; `safe_join` holds every root (ARCHITECTURE.md "Kept by design"). The switch app's path
+  probe was also wrong — its first candidate `…/NETWORKING/SWITCH` never existed, so every
+  checkout read an empty inventory; it now probes `…/NETWORK.Switch/SWITCH` first and takes
+  `APKOS_SWITCH_APP_ROOT`.
+- **NetBox URL / read token passed through** — Kept by design: the browser talks to NetBox
+  directly and only the environment's read token is returned (audit finding 2).

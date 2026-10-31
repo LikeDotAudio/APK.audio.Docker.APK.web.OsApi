@@ -24,7 +24,10 @@ RUN pip install --no-cache-dir "paho-mqtt>=2,<3"
 
 # TWO REPOSITORIES, TWO FOLDERS. The Python is this stack's SRC/; the trees it
 # serves are PODS/POD.THIN/OS, WEB.Frontend-Assets's SRC/FrontEnd and
-# PODS/POD.THICK/INSTRUMENTS. PORTAL_ROOT is the
+# PODS/POD.THICK/INSTRUMENTS. All three are baked BY DESIGN — server.py walks
+# them (the OS's every module and display, the engine's script list and frame
+# host, the instrument library's every api.json); see ARCHITECTURE.md
+# "Kept by design". PORTAL_ROOT is the
 # folder holding APK:OS, and os_roots.py resolves it — APKOS_PORTAL_ROOT below
 # names it outright, so the code sits at a colon-free path of its own and no
 # `..` count has to match a checkout. server.py resolves APK:FrontEnd
@@ -46,9 +49,20 @@ COPY ["PODS/POD.THIN/WEB.Frontend-Assets/SRC/FrontEnd", "/srv/portal/FrontEnd"]
 COPY ["PODS/POD.THIN/OS",                                   "/srv/portal/OS"]
 COPY ["PODS/POD.THICK/INSTRUMENTS",                         "/srv/portal/Instruments"]
 COPY ["PODS/POD.THIN/WEB.OsApi/SRC",                       "/srv/os-api"]
-# The machine command contract (PLAN-3394.01), beside server.py so
-# machine_command.py validates with the same rules the agent obeys.
-COPY ["contracts/python/apkaudio_contracts",                "/srv/os-api/apkaudio_contracts"]
+# The contracts package (machine command, topic families, segments, broker
+# auth), INSTALLED as the `apkaudio_contracts` package rather than dropped
+# beside server.py, so every topic and rule is the agents' own and pip knows
+# which edition it is. PINNED: config.ini's `[contracts] version` is the edition
+# this code was written against, and the build stops here when the root
+# checkout holds another — a contracts bump reaches this image only when
+# somebody bumps the pin on purpose (2026-10-30 audit, IMPROVEMENTS #5).
+COPY ["contracts/python",                                   "/tmp/apkaudio-contracts"]
+RUN want="$(python3 -c "import configparser; p = configparser.ConfigParser(); p.read('/srv/os-api/config.ini'); print(p.get('contracts', 'version'))")" \
+    && pip install --no-cache-dir "/tmp/apkaudio-contracts" \
+    && rm -rf /tmp/apkaudio-contracts \
+    && python3 -c "import sys, apkaudio_contracts as c; want = sys.argv[1]; \
+assert c.CONTRACT_VERSION == want, f'apkaudio_contracts {c.CONTRACT_VERSION} is not the pinned {want} (SRC/config.ini [contracts])'; \
+print('apkaudio_contracts', c.CONTRACT_VERSION, '(pinned)')" "$want"
 
 # THE TWO STORES server.py WRITES, on colon-free mount points. A volume TARGET
 # may not contain a colon — compose re-serialises the mount into

@@ -28,10 +28,8 @@ import threading
 import time
 import uuid
 
-try:
-    import paho.mqtt.client as mqtt
-except ImportError:                                  # pragma: no cover — reported
-    mqtt = None
+import bus
+import os_topics
 
 import configparser
 
@@ -46,23 +44,15 @@ def _tunable(key):
     return float(raw)
 
 
-BROKER_HOST = os.environ.get('APKOS_BROKER_HOST', '127.0.0.1')
-BROKER_PORT = int(os.environ.get('APKOS_BROKER_PORT', '1883'))
-PROTOCOLS_ROOT = 'APK.audio/System/Protocols'
+BROKER_HOST = bus.BROKER_HOST
+BROKER_PORT = bus.BROKER_PORT
+PROTOCOLS_ROOT = os_topics.PROTOCOLS_ROOT
 RETAINED_WAIT_S = _tunable('retained_wait_s')
 BROKER_ACK_S = _tunable('broker_ack_s')
 
 
 def _client(tag):
-    cid = f'apk-os-api-{tag}-{uuid.uuid4().hex[:8]}'
-    try:
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=cid)
-    except AttributeError:                           # paho 1.x
-        client = mqtt.Client(client_id=cid)
-    user = os.environ.get('APK_MQTT_USERNAME') or ''
-    if user:
-        client.username_pw_set(user, os.environ.get('APK_MQTT_PASSWORD') or '')
-    return client
+    return bus.client(f'apk-os-api-{tag}-{uuid.uuid4().hex[:8]}')
 
 
 def _collect(topic_filter, seconds):
@@ -115,12 +105,12 @@ def find(protocol, resource, model=''):
     So among the exact matches, the one naming the model asked about wins, then
     one that is not marked stale, then the first in topic order.
     """
-    if mqtt is None:
-        return None, 'paho-mqtt is not installed'
+    if not bus.available():
+        return None, bus.MISSING
     if not protocol or not resource:
         return None, 'protocol and resource are both needed'
     try:
-        seen = _collect(f'{PROTOCOLS_ROOT}/{protocol}/Device/#', RETAINED_WAIT_S)
+        seen = _collect(os_topics.protocol_devices(protocol), RETAINED_WAIT_S)
     except Exception as err:                         # noqa: BLE001 — any broker fault
         return None, f'broker unreachable: {err}'
     exact, loose, same_host = [], None, []

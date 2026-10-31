@@ -37,17 +37,14 @@ import json
 import os
 import re
 import secrets
-import sys
 import threading
 import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
-try:                                       # the image copies it beside this file
-    from apkaudio_contracts import machine_command as mc
-except ImportError:                        # run from the checkout
-    sys.path.insert(0, os.path.abspath(os.path.join(_HERE, '..', '..', '..', '..', 'contracts', 'python')))
-    from apkaudio_contracts import machine_command as mc
+import bus
+import os_topics                           # noqa: F401 — puts apkaudio_contracts on the path
+from apkaudio_contracts import machine_command as mc
 
 _CONFIG = configparser.ConfigParser()
 _CONFIG.read(os.path.join(_HERE, 'config.ini'))
@@ -58,8 +55,8 @@ def _tunable(key):
     return os.environ.get(f'APKOS_MACHINE_{key.upper()}') or _CONFIG.get('machine', key)
 
 
-BROKER_HOST = os.environ.get('APKOS_BROKER_HOST', '127.0.0.1')
-BROKER_PORT = int(os.environ.get('APKOS_BROKER_PORT', '1883'))
+BROKER_HOST = bus.BROKER_HOST
+BROKER_PORT = bus.BROKER_PORT
 
 _TICKETS = {}
 _LOCK = threading.Lock()
@@ -167,12 +164,9 @@ def _log(entry):
 
 def _publish(topic, body, user, password, host=None, port=None):
     """Publish QoS 1 over MQTT 5 as `user`; '' on PUBACK success, else why."""
-    import paho.mqtt.client as mqtt
     done = threading.Event()
     result = {}
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
-                         client_id=f'apkos-machine-{secrets.token_hex(4)}', protocol=mqtt.MQTTv5)
-    client.username_pw_set(user, password)
+    client = bus.client(f'apkos-machine-{secrets.token_hex(4)}', auth=(user, password), mqtt5=True)
 
     def on_connect(_c, _u, _f, reason, _p):
         if reason.is_failure:

@@ -30,34 +30,94 @@ so one spelling works in a checkout and in the image.
 ## Request flow
 
 ```
-browser ─▶ Traffic-Router ─▶ ApkOsHandler.do_GET/POST/PUT/DELETE  (server.py:4223)
-             /api/os/x ≡ /api/x
-             ├─ displays, trees, apps, modules ─▶ list_displays(), walk_tree(), walk_project(), os_modules()
-             ├─ devices, instruments           ─▶ device_names, device_panels, instrument_page, device_groups
-             ├─ network, netgear               ─▶ bus_readings (PLUGIN.PING / PLUGIN.NETGEAR off the bus),
-             │                                    netgear_switches (inventory; the one logged write)
-             ├─ builder/jobs                   ─▶ build commands (Popen, server.py:1875)
-             └─ fs, documents, big-picture, GANTT PUT
+browser ─▶ Traffic-Router ─▶ ApkOsHandler (SRC/server.py)
+             /APK:OS/x ≡ /x,  /api/os/x ≡ /api/x          query() folds both
+             do_GET / do_POST / do_DELETE ─▶ osapi.routing GET / POST / DELETE
+                 exact path first, then the first matching prefix
+             ├─ routes_shell        /, /api/time, /api/health, /api/displays, /api/tree, /api/frame,
+             │                      /api/os/modules, /api/os/sound-modules, /api/apps,
+             │                      /api/engine/scripts, the frame host, POST /api/name-devices
+             ├─ routes_documents    /api/documents, /api/document, /api/big-picture, /api/capture,
+             │                      /api/bench/program
+             ├─ routes_builder      /api/builder/{tasks,job,jobs,run}, /api/mission/cycles
+             ├─ routes_fs           /api/fs, /api/file
+             ├─ routes_instruments  /api/komands, /api/instrument/{status,gui,send}, /api/instrument/*
+             │                      (+ deprecated /api/instruments*, /api/device/<model>…)
+             ├─ routes_bench        /api/devices, /api/device/command, /api/discovery/sweep, /api/chime,
+             │                      /chime.wav, /api/device/groups, /api/device/group/command,
+             │                      /api/poke, /api/machine/command
+             ├─ routes_network      /api/netbox, /api/config, /api/network/candidates, /api/netgear/*
+             ├─ routes_manager      /manager, /manager/*  (POST relayed before the JSON parse)
+             ├─ /api/search         (server.py — the search index stays beside the handler)
+             └─ no route            /api/* → JSON 404; MOUNTS (/FrontEnd/, /engine/, /repo/);
+                                    /APK:… portal-first then repository; else the OS tree
+           PUT ─▶ routes_gantt.put_project (one folder, one extension)
 ```
+
+Each `routes_*` module holds the route bodies exactly as the old `if path ==` chain had them;
+the domain logic they call lives in the `osapi/` domain modules (`displays`, `devices`,
+`documents`, …), which know nothing about HTTP. `server.py` re-exports the names
+`WEB.Frontend-Assets/.apk.scripts/build_os_manifests.py` reads off it by path
+(`http_routes_test.py` holds that list). The search index stays in `server.py` because
+`OS/Footer/search/rank-results.test.js` reads its source there.
+
+## Route spellings
+
+| Canonical | Also answers | Status |
+|---|---|---|
+| `/api/os/<x>` (what a browser asks, through the gateway) | `/api/<x>` | both permanent: the fold is how the gateway routes `/api/os/*` here while `/api/frames/*` goes to the orchestrator, and a hand-run server must answer the same URLs (kept by design) |
+| `/api/instrument/…` | `/api/instruments`, `/api/instruments/…`, `/api/instrument`, `/api/device/api`, `/api/device/<model>…` | **deprecated** — answer with `Deprecation: true`, `Sunset: Fri, 30 Apr 2027 00:00:00 GMT`, `Link: </api/instrument/…>; rel="successor-version"` (`osapi.routing.deprecate`, `routes_instruments.deprecate_alias`); removed after the sunset |
+| `/api/device/groups`, `/api/device/group/command`, `/api/device/command` | — | canonical; their own routes, not instrument-API aliases |
+| `/api/netbox/config` | `/api/netbox` | both kept (one handler; NetBox clients use either) |
+| `/chime.wav` | `/api/chime.wav` | both kept (an audio asset served beside the shell and under the API) |
+
+## Kept by design
+
+- **OS, INSTRUMENTS and FrontEnd are baked into the image** (house rule; root memory "OS baked into
+  two images", "INSTRUMENTS baked into OsApi"). `server.py` does not serve these trees, it *walks*
+  them — every `.js`/`.css` of the OS, every `display.json` and frame, the engine's script list
+  and frame-host template, every instrument `api.json` — and writes `OS/system/` and `Artifacts/`,
+  so it needs a whole writable copy. That is why the build context is the monorepo root.
+  The contracts package is copied too, but **pinned**: `config.ini` `[contracts] version` must
+  match, or the build stops.
+- **The discovery sweep runs `.apk.scripts/build_*.py` from a checkout**, host-side only
+  (`APKOS_NO_SWEEP=1` in the image; owner, 2026-10-30): the builders rewrite the checkout's
+  capture-point panels, so they run where a checkout is.
+- **The filesystem is the Folder Navigator's API.** `/api/fs` and `/api/file` list and read
+  inside `REPO_ROOT` / `OS_ROOT` (`safe_join` holds the root; 2 MB preview cap); `/repo/*` and
+  the `/APK:…` spellings serve the repository read-only because apk.audio *is* the repository
+  and a page authored for the live site links by repository path. The Folder Navigator is a
+  file browser by purpose; the shell's other displays use the registry routes, not paths.
+- **NetBox URL and read token pass through.** The browser talks to NetBox directly; the route
+  returns only the environment's read token, never a write token (finding 2).
 
 ## The bus
 
-paho-mqtt 2.x against `APKOS_BROKER_HOST`/`APKOS_BROKER_PORT` (`bus_readings.py` also takes `APK_MQTT_USERNAME`/`APK_MQTT_PASSWORD`).
+One adapter, `SRC/bus.py`: `APKOS_BROKER_HOST`/`APKOS_BROKER_PORT`, credentials from
+`APK_MQTT_USERNAME`/`APK_MQTT_PASSWORD` by the contract's `broker_auth` (both or anonymous),
+paho 2.x with a 1.x fallback, `client(id, auth=, mqtt5=)` for sessions and `publish_one` /
+`publish_many` for one-shot publishes. Every topic is built in `SRC/os_topics.py` from
+`apkaudio_contracts` (`families.topic`, `device_incoming`, `segments.sanitize_segment`);
+`bus_test.py` fails if any other module imports paho or spells an `'APK.audio/…'` literal.
 
 | Direction | Topic | Owner |
 |---|---|---|
 | reads | `APK.audio/System/Protocols/ping/Device/{ip}` | `bus_readings.py` |
 | reads | `APK.audio/System/Protocols/netgear/Device/{host}/{leaf}` (retained) | `bus_readings.py` |
+| reads | `APK.audio/System/BareMetal/MonitorProbes/+/+/incoming/detail` (retained) | `bus_readings.py` |
+| reads | `APK.audio/System/Protocols/<p>/Device/#` (retained), writes `…/Write` | `instrument_page.py` |
 | reads | `APK.audio/System/Gui/Panels/<device>` (retained) | `device_panels.py` |
-| writes | `APK.audio/System/DeviceGroups/State`, reads `/Command` | `device_groups.py` |
-| writes | `APK.audio/System/HourChime/State`, `/Struck` | `hour_chime.py` (off in the image) |
+| writes | `APK.audio/System/DeviceGroups/State`, `/Command` | `device_groups.py` |
+| writes | `APK.audio/System/HourChime/State`, `/Struck`, `…/Protocols/komand/Activity` | `hour_chime.py` (off in the image) |
 | writes | `APK.audio/System/BareMetal/NETWORK/{node}/announce` | `discovery_sweep.py` (off in the image) |
-| writes | `APK.audio/System/CapturePoints/Poke`, `…/Capture/Filed`, `…/Writes`, device command topics | `server.py` |
+| writes | `…/BareMetal/MonitorProbes/<probe>/<host>/outgoing/command` (as the operator) | `machine_command.py` |
+| writes | `APK.audio/System/CapturePoints/Poke`, `…/Capture/Filed`, `…/Writes`, device command topics | `osapi/capture_points.py`, `documents.py`, `announce.py`, `devices.py` |
 
 ## Host threads (bare metal only)
 
 `discovery_sweep` (capture points derived and checked), `hour_chime`, and `netgear-cli set` with its
-`ip -j addr` preflight. Each is switched by an `APKOS_NO_*` variable (`env_switched_off()`); the image
+`ip -j addr` preflight — `netgear-cli` is an installed binary (`APKOS_NETGEAR_CLI` / `[netgear] cli`,
+`PATH`, `$CARGO_HOME/bin`), no longer looked up in PLUGIN.NETGEAR's cargo target. Each is switched by an `APKOS_NO_*` variable (`env_switched_off()`); the image
 sets all three. They stay host-side by design (owner, 2026-10-30): the switch write is human-confirmed
 and logged, and the plugin API stays read-only; the builders run where a checkout is.
 `/api/time`'s `sync` is no longer a host call: `clock_discipline()` reads PLUGIN.MACHINE's retained
@@ -66,7 +126,8 @@ and logged, and the plugin API stays read-only; the builders run where a checkou
 
 ## Files
 
-`SRC/server.py` (routes, registry, builder, snapshots), `os_roots.py`, `bus_readings.py`,
-`device_names.py`, `device_panels.py` (+ `device_panels_test.py`), `device_groups.py`,
-`instrument_page.py` + `config.ini`, `discovery_sweep.py`, `network_candidates.py`,
-`netgear_switches.py`, `hour_chime.py`.
+`SRC/server.py` (the handler, search index, snapshots, TLS, `main()`), `SRC/osapi/` (the
+sub-domains and route tables — see its `__init__.py`), `bus.py`, `os_topics.py`, `os_roots.py`,
+`bus_readings.py`, `device_names.py`, `device_panels.py`, `device_groups.py`,
+`instrument_page.py`, `machine_command.py`, `discovery_sweep.py`, `network_candidates.py`,
+`netgear_switches.py`, `hour_chime.py`, `config.ini`; tests `*_test.py`, run by `./check.sh`.

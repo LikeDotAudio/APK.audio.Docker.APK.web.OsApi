@@ -1,0 +1,290 @@
+# Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
+# MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
+"""The HTTP surface the OS shell consumes — real requests, a fixture tree, no broker.
+
+    python3 -m pytest PODS/POD.THIN/WEB.OsApi/SRC          (or ./check.sh)
+
+ApkOsHandler is served on 127.0.0.1:<ephemeral> in this process, over a portal
+built in a temporary folder (one display with one frame, the core modules, one
+instrument api.json), so every answer below is the server's own and nothing
+depends on the monorepo's trees or on a broker: APKOS_BROKER_PORT points at a
+port nothing listens on, and the publishing routes are driven with `bus`'s
+publishers replaced, the way device_panels_test.py drives a feed.
+
+These are CONTRACT tests: the shape the shell parses (field names, status
+codes, the /api/os fold, the deprecation headers on alias spellings), not the
+bench's contents.
+"""
+
+import http.client
+import importlib.util
+import json
+import os
+import sys
+import threading
+from http.server import ThreadingHTTPServer
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# Every module from this folder caches the roots it resolved at import; the
+# fixture portal only takes if they are imported fresh, after the environment.
+def _purge():
+    for name, module in list(sys.modules.items()):
+        path = getattr(module, '__file__', None) or ''
+        if path.startswith(HERE + os.sep) and not name.endswith('_test'):
+            del sys.modules[name]
+
+
+def _write(path, content):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(content if isinstance(content, str) else json.dumps(content))
+
+
+API = {'model': '34401A', 'family': 'DMM', 'manufacturer': 'HP', 'notes': 'fixture',
+       'summary': {'get': 1}, 'endpoints': {'get': {'Get_Volt_DC': {'scpi': 'MEAS:VOLT:DC?'}}}}
+
+
+@pytest.fixture(scope='module')
+def served(tmp_path_factory):
+    portal = str(tmp_path_factory.mktemp('portal'))
+    osd = os.path.join(portal, 'OS')
+    _write(os.path.join(osd, 'index.html'), '<!doctype html><title>shell</title>')
+    _write(os.path.join(osd, 'Test Display', 'display.json'),
+           {'name': 'Test Display', 'icon': '🧪', 'group': 'Testing', 'subGroup': 'Fixtures'})
+    _write(os.path.join(osd, 'Test Display', '1_Tab', 'panel.json'), {'type': 'OcaPanel', 'x': 1})
+    for rel in ('core/namespace/namespace.js', 'core/state/state.js', 'core/boot/boot.js',
+                'Apps/thing/thing.js', 'Apps/thing/thing.css'):
+        _write(os.path.join(osd, rel), '/* fixture */\n')
+    _write(os.path.join(osd, 'system', 'builder.tasks.json'), {'tasks': []})
+    _write(os.path.join(portal, 'Instruments', 'INSTRUMENT.DMM', '34401A', '34401A.api.json'), API)
+    os.makedirs(os.path.join(portal, 'FrontEnd'), exist_ok=True)
+
+    saved = {k: os.environ.get(k) for k in (
+        'APKOS_PORTAL_ROOT', 'APKOS_REPO_ROOT', 'APKOS_KOMAND_LIBRARY', 'APKOS_BROKER_PORT',
+        'APKOS_QUIET', 'APKOS_DEVICE_PANELS_DIR')}
+    os.environ.update(APKOS_PORTAL_ROOT=portal, APKOS_REPO_ROOT=portal,
+                      APKOS_KOMAND_LIBRARY=os.path.join(portal, 'Instruments'),
+                      APKOS_BROKER_PORT='9', APKOS_QUIET='1',
+                      APKOS_DEVICE_PANELS_DIR=os.path.join(portal, '.panels'))
+    _purge()
+    sys.path.insert(0, HERE)
+    spec = importlib.util.spec_from_file_location('apkos_server_under_test',
+                                                  os.path.join(HERE, 'server.py'))
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    httpd = ThreadingHTTPServer(('127.0.0.1', 0), server.ApkOsHandler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield server, httpd.server_address[1], portal
+    httpd.shutdown()
+    httpd.server_close()
+    for key, value in saved.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    _purge()
+
+
+def ask(served, method, path, body=None):
+    _server, port, _portal = served
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=20)
+    data = json.dumps(body).encode() if isinstance(body, (dict, list)) else body
+    conn.request(method, path, body=data, headers={'Content-Type': 'application/json'})
+    response = conn.getresponse()
+    raw = response.read()
+    headers = dict(response.getheaders())
+    conn.close()
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        parsed = raw
+    return response.status, headers, parsed
+
+
+# ------------------------------------------------------------- the shell's reads
+
+def test_displays_lists_the_fixture_display(served):
+    status, headers, body = ask(served, 'GET', '/api/displays')
+    assert status == 200 and headers['Content-Type'] == 'application/json'
+    display = next(d for d in body['displays'] if d['folder'] == 'Test Display')
+    for key in ('id', 'name', 'folder', 'icon', 'group', 'subGroup', 'kind', 'frames', 'topic', 'role'):
+        assert key in display, key
+    assert display['icon'] == '🧪' and display['frames'] == 1 and display['kind'] == 'frames'
+    assert display['topic'] == 'APK.audio/Gui/Display/' + display['id']
+    assert not any(d['folder'] == 'system' for d in body['displays'])
+
+
+def test_api_os_prefix_is_the_same_route(served):
+    assert ask(served, 'GET', '/api/os/displays')[2] == ask(served, 'GET', '/api/displays')[2]
+    # ...and the two routes that live under the prefix keep their names
+    assert ask(served, 'GET', '/api/os/modules')[0] == 200
+    assert ask(served, 'GET', '/api/modules')[0] == 404
+
+
+def test_os_modules_orders_core_first_and_boot_last(served):
+    status, _h, body = ask(served, 'GET', '/api/os/modules')
+    assert status == 200
+    scripts = body['js'] if 'js' in body else body['scripts']
+    names = [s if isinstance(s, str) else s.get('path') for s in scripts]
+    assert names[0].endswith('core/namespace/namespace.js')
+    assert names[-1].endswith('core/boot/boot.js')
+    assert any(n.endswith('Apps/thing/thing.js') for n in names)
+
+
+def test_tree_inlines_frames_and_content_0_lists_only(served):
+    status, _h, tree = ask(served, 'GET', '/api/tree?display=Test%20Display')
+    assert status == 200
+    text = json.dumps(tree)
+    assert 'panel.json' in text and 'OcaPanel' in text
+    status, _h, listing = ask(served, 'GET', '/api/tree?display=Test%20Display&content=0')
+    assert status == 200 and 'panel.json' in json.dumps(listing) and 'OcaPanel' not in json.dumps(listing)
+    assert ask(served, 'GET', '/api/tree?display=Nope')[0] == 404
+
+
+def test_frame_reads_one_frame_by_its_tree_path(served):
+    status, _h, body = ask(served, 'GET', '/api/frame?display=Test%20Display&path=1_Tab/panel.json')
+    assert status == 200 and body['content'] == {'type': 'OcaPanel', 'x': 1}
+    assert ask(served, 'GET', '/api/frame?display=Test%20Display&path=x.txt')[0] == 400
+    assert ask(served, 'GET', '/api/frame?display=Test%20Display&path=../../x.json')[0] in (403, 404)
+
+
+def test_devices_answers_with_no_bench(served):
+    status, _h, body = ask(served, 'GET', '/api/devices')
+    assert status == 200 and isinstance(body, dict)
+    assert body.get('count', 0) == 0
+
+
+def test_instrument_api_catalogue_and_one_model(served):
+    status, headers, body = ask(served, 'GET', '/api/instrument/api')
+    assert status == 200 and 'Deprecation' not in headers
+    assert body['count'] == 1 and body['devices'][0]['model'] == '34401A'
+    assert body['devices'][0]['family'] == 'DMM'
+    status, _h, one = ask(served, 'GET', '/api/instrument/api?model=34401a')
+    assert status == 200 and one['endpoints']['get']['Get_Volt_DC']['scpi'] == 'MEAS:VOLT:DC?'
+    assert ask(served, 'GET', '/api/instrument/api?model=NOPE')[0] == 404
+    status, _h, health = ask(served, 'GET', '/api/instrument/DMM/34401A/health')
+    assert status == 200 and health['health'] == 'healthy'
+
+
+@pytest.mark.parametrize('alias,successor', [
+    ('/api/instruments', '/api/instrument/api'),
+    ('/api/instrument', '/api/instrument/api'),
+    ('/api/instruments/34401A', '/api/instrument/34401A'),
+    ('/api/device/api', '/api/instrument/api'),
+])
+def test_alias_spellings_answer_and_say_they_are_deprecated(served, alias, successor):
+    status, headers, _body = ask(served, 'GET', alias)
+    assert status == 200
+    assert headers['Deprecation'] == 'true'
+    assert headers['Sunset'].endswith('2027 00:00:00 GMT')
+    assert headers['Link'] == f'<{successor}>; rel="successor-version"'
+
+
+def test_device_routes_that_are_not_the_api_are_not_deprecated(served):
+    status, headers, _b = ask(served, 'GET', '/api/device/groups')
+    assert status in (200, 501) and 'Deprecation' not in headers
+
+
+def test_health_and_time(served):
+    _server, _port, portal = served
+    status, _h, body = ask(served, 'GET', '/api/health')
+    assert status == 200 and body['component'] == 'APK:OS' and body['portal_root'] == portal
+    status, _h, body = ask(served, 'GET', '/api/os/time')
+    assert status == 200 and isinstance(body, dict)
+
+
+def test_unknown_api_is_json_404_and_shell_is_served(served):
+    status, headers, body = ask(served, 'GET', '/api/no/such/thing')
+    assert status == 404 and body == {'ok': False, 'error': 'no such endpoint: /api/no/such/thing'}
+    status, headers, body = ask(served, 'GET', '/')
+    assert status == 200 and b'<title>shell</title>' in body
+    status, _h, _b = ask(served, 'GET', '/APK:OS/index.html')
+    assert status == 200
+
+
+def test_head_answers_like_get_without_a_body(served):
+    status, headers, body = ask(served, 'HEAD', '/api/displays')
+    assert status == 200 and body == b'' and int(headers['Content-Length']) > 0
+
+
+def test_fs_and_file_stay_inside_their_root(served):
+    status, _h, body = ask(served, 'GET', '/api/fs?root=os&path=')
+    assert status == 200 and any(i['name'] == 'Test Display' for i in body['items'])
+    assert ask(served, 'GET', '/api/file?path=../../etc/passwd')[0] == 404
+    status, _h, body = ask(served, 'GET', '/api/file?root=os&path=index.html')
+    assert status == 200 and '<title>shell</title>' in body['text']
+
+
+def test_manager_root_redirects_to_the_slash(served):
+    status, headers, _b = ask(served, 'GET', '/manager')
+    assert status == 301 and headers['Location'] == '/manager/'
+
+
+# ------------------------------------------------------------------ the writes
+
+def test_post_rejects_bad_json_and_unknown_routes(served):
+    assert ask(served, 'POST', '/api/poke', b'not json')[0] == 400
+    assert ask(served, 'POST', '/api/no/such')[0] == 404
+    assert ask(served, 'POST', '/api/builder/run', {'task': 'nope'})[0] == 404
+
+
+def test_poke_refuses_an_address_ping_would_not_be_handed(served):
+    status, _h, body = ask(served, 'POST', '/api/poke', {'address': 'a;rm -rf'})
+    assert status == 400 and 'not an address' in body['error']
+
+
+def test_device_command_only_publishes_a_declared_control(served):
+    server, _port, _portal = served
+    import bus
+    sent = []
+    original = bus.publish_one
+    bus.publish_one = lambda *a, **k: sent.append((a, k))
+    try:
+        status, _h, body = ask(served, 'POST', '/api/device/command',
+                               {'topic': 'APK.audio/System/Nope', 'value': 1})
+    finally:
+        bus.publish_one = original
+    assert status == 404 and sent == []
+
+
+def test_name_devices_returns_the_tree_it_was_given(served):
+    status, _h, body = ask(served, 'POST', '/api/name-devices', {'children': []})
+    assert status == 200 and body == {'children': []}
+    assert ask(served, 'POST', '/api/name-devices', [1])[0] == 400
+
+
+def test_put_refuses_anything_but_a_gantt_project(served):
+    status, _h, body = ask(served, 'PUT', '/somewhere/else.json', b'{}')
+    assert status == 400 and 'not a GANTT project path' in body['error']
+
+
+def test_delete_answers_only_under_netgear(served):
+    assert ask(served, 'DELETE', '/api/displays')[0] == 404
+
+
+# ------------------------------------------------------------- the module shape
+
+def test_names_build_os_manifests_reads_stay_on_server(served):
+    server, _port, _portal = served
+    for name in ('read_manifest', 'build_tree', 'display_source', 'ENGINE_ROOT', 'render_frame_host',
+                 'engine_scripts', 'list_displays', 'os_modules', 'sound_modules', 'project_apps',
+                 'komand_skills', 'mission_cycles', 'ApkOsHandler', 'main', 'write_snapshots'):
+        assert hasattr(server, name), name
+
+
+def test_every_documented_route_is_registered(served):
+    from osapi.routing import GET, POST
+    for path in ('/api/displays', '/api/tree', '/api/frame', '/api/search', '/api/komands', '/api/devices',
+                 '/api/engine/scripts', '/api/fs', '/api/file', '/api/builder/tasks', '/api/mission/cycles',
+                 '/api/builder/job', '/api/documents', '/api/discovery/sweep', '/api/chime',
+                 '/api/device/groups', '/api/apps', '/api/os/modules', '/api/os/sound-modules',
+                 '/api/instrument/status', '/api/instrument/gui', '/api/network/candidates'):
+        assert GET.find(path) is not None, path
+    for path in ('/api/builder/run', '/api/bench/program', '/api/poke', '/api/document', '/api/capture',
+                 '/api/machine/command', '/api/instrument/send', '/api/discovery/sweep', '/api/chime',
+                 '/api/device/group/command', '/api/device/command', '/api/big-picture'):
+        assert POST.find(path) is not None, path
+    assert GET.find('/api/netgear/switches') is not None and GET.find('/manager/api/x') is not None

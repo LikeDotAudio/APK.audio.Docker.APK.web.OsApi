@@ -80,7 +80,9 @@ import threading
 import time
 from datetime import datetime, timedelta
 
+import bus
 import os_roots
+import os_topics
 
 # FOUND, NOT COUNTED, AND THE WITNESS IS A DIRECTORY THAT STILL EXISTS.
 #
@@ -108,15 +110,15 @@ OS_ROOT = os_roots.OS_ROOT
 PORTAL_ROOT = os_roots.PORTAL_ROOT
 REPOSITORY_ROOT = os_roots.REPOSITORY_ROOT
 
-BROKER_HOST = os.environ.get('APKOS_BROKER_HOST', '127.0.0.1')
-BROKER_PORT = int(os.environ.get('APKOS_BROKER_PORT', '1883'))
+BROKER_HOST = bus.BROKER_HOST
+BROKER_PORT = bus.BROKER_PORT
 
-STATE_TOPIC = 'APK.audio/System/HourChime/State'
-STRUCK_TOPIC = 'APK.audio/System/HourChime/Struck'
+STATE_TOPIC = os_topics.HOUR_CHIME_STATE
+STRUCK_TOPIC = os_topics.HOUR_CHIME_STRUCK
 # The komand agent's own activity log. The chime writes into it under its own
 # `source` so an operator watching one stream sees the hour go by beside the
 # presses, rather than having to know there is a second place to look.
-ACTIVITY_TOPIC = 'APK.audio/System/Protocols/komand/Activity'
+ACTIVITY_TOPIC = os_topics.KOMAND_ACTIVITY
 
 # Between strikes. Long enough that eleven of them are countable by ear and
 # short enough that the last one is still inside the minute it belongs to: the
@@ -781,15 +783,12 @@ def _connect(name):
     """
     if time.time() < _broker_muted_until[0]:
         return None
-    try:
-        import paho.mqtt.client as mqtt
-    except ImportError:
+    if not bus.available():
         _broker_muted_until[0] = time.time() + BROKER_MUTE_S
         _set(note='paho-mqtt is not installed, so nothing can be struck')
         return None
     try:
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
-                             client_id=f'apkos-hour-chime-{os.getpid()}')
+        client = bus.client(f'apkos-hour-chime-{os.getpid()}')
         client.connect(BROKER_HOST, BROKER_PORT, keepalive=30)
         client.loop_start()
         return client
@@ -808,7 +807,7 @@ def _narrate(client, level, message):
     try:
         client.publish(ACTIVITY_TOPIC, json.dumps({
             'servername': os.environ.get('SERVER_NAME', 'APK-Shop'),
-            'root': os.environ.get('TOPIC_ROOT', 'APK.audio/System'),
+            'root': os.environ.get('TOPIC_ROOT', os_topics.SYSTEM),
             'topic': ACTIVITY_TOPIC, 'level': level, 'message': message,
             'source': 'hour-chime', 'ts': time.time(),
         }), qos=0, retain=False)
@@ -827,9 +826,7 @@ def _publish_state(client=None):
     if time.time() < _broker_muted_until[0]:
         return
     try:
-        import paho.mqtt.publish as mqtt_publish
-        mqtt_publish.single(STATE_TOPIC, body, retain=True, hostname=BROKER_HOST,
-                            port=BROKER_PORT, keepalive=5, client_id='apkos-chime')
+        bus.publish_one(STATE_TOPIC, body, retain=True, client_id='apkos-chime')
     except Exception:                             # noqa: BLE001 — a chime that rang still rang
         _broker_muted_until[0] = time.time() + BROKER_MUTE_S
 

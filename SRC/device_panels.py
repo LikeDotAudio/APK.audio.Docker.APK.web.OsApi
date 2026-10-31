@@ -31,15 +31,13 @@ import shutil
 import tempfile
 import threading
 
-try:
-    import paho.mqtt.client as mqtt
-except ImportError:                                  # pragma: no cover — reported
-    mqtt = None
+import bus
+import os_topics
 
-BROKER_HOST = os.environ.get('APKOS_BROKER_HOST', '127.0.0.1')
-BROKER_PORT = int(os.environ.get('APKOS_BROKER_PORT', '1883'))
+BROKER_HOST = bus.BROKER_HOST
+BROKER_PORT = bus.BROKER_PORT
 
-PANELS_ROOT = 'APK.audio/System/Gui/Panels'
+PANELS_ROOT = os_topics.PANELS_ROOT
 CONSOLE_PLACEMENT = 'Device_Consoles'
 
 
@@ -64,19 +62,12 @@ class DevicePanels:
 
     def start(self):
         """Connect and subscribe, once. Never raises; the reason is kept."""
-        if self.client is not None or mqtt is None:
-            if mqtt is None:
-                self.error = 'paho-mqtt is not installed'
+        if self.client is not None or not bus.available():
+            if not bus.available():
+                self.error = bus.MISSING
             return
         try:
-            try:
-                client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
-                                     client_id=f'apk-os-api-panels-{os.getpid()}')
-            except AttributeError:                   # paho 1.x
-                client = mqtt.Client(client_id=f'apk-os-api-panels-{os.getpid()}')
-            user = os.environ.get('APK_MQTT_USERNAME') or ''
-            if user:
-                client.username_pw_set(user, os.environ.get('APK_MQTT_PASSWORD') or '')
+            client = bus.client(f'apk-os-api-panels-{os.getpid()}')
             client.on_connect = lambda c, *_a: c.subscribe(f'{PANELS_ROOT}/+', 1)
             client.on_message = lambda _c, _u, m: self.feed(m.topic, m.payload)
             client.reconnect_delay_set(min_delay=1, max_delay=30)

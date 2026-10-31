@@ -68,7 +68,9 @@ except Exception as _candidates_error:            # noqa: BLE001 — reported, n
     network_candidates = None
     print(f'⚠️  [SWEEP] candidates not available: {_candidates_error}')
 
+import bus
 import os_roots
+import os_topics
 
 # The reachability PLUGIN.PING publishes. Soft, like every optional import here:
 # without it the sweep still derives points, and every verdict says it cannot tell.
@@ -139,8 +141,8 @@ PROBE_WORKERS = int(os.environ.get('APKOS_SWEEP_WORKERS', '16'))
 # nothing that could be read as anything else.
 ADDRESS_OK = re.compile(r'^[A-Za-z0-9._:%\[\]-]{1,255}$')
 
-BROKER_HOST = os.environ.get('APKOS_BROKER_HOST', '127.0.0.1')
-BROKER_PORT = int(os.environ.get('APKOS_BROKER_PORT', '1883'))
+BROKER_HOST = bus.BROKER_HOST
+BROKER_PORT = bus.BROKER_PORT
 
 # How long to stop trying after the broker refuses or hangs. paho's one-shot
 # publisher is synchronous, and this loop reports itself several times a sweep:
@@ -376,14 +378,11 @@ def _publish(messages):
         return None
     if time.time() < _broker_muted_until[0]:
         return 'broker is not answering — the sweep is on disk, not on the bus'
-    try:
-        import paho.mqtt.publish as mqtt_publish
-    except ImportError:
+    if not bus.available():
         _broker_muted_until[0] = time.time() + BROKER_MUTE_S
         return 'paho-mqtt is not installed, so the sweep is not on the bus'
     try:
-        mqtt_publish.multiple(messages, hostname=BROKER_HOST, port=BROKER_PORT,
-                              keepalive=5, client_id='apkos-sweep')
+        bus.publish_many(messages, client_id='apkos-sweep')
         return None
     except Exception as err:                      # noqa: BLE001 — any broker fault
         _broker_muted_until[0] = time.time() + BROKER_MUTE_S
@@ -436,7 +435,7 @@ def _publish_rows(panels, everything):
 # retired with the old orchestrator (2240c51e5) and nothing checks it now, so
 # the rule lives in this comment: whoever renames this family should be reading
 # the publisher while they do it.
-CANDIDATE_TOPIC = 'APK.audio/System/BareMetal/NETWORK/{node}/announce'
+CANDIDATE_TOPIC = os_topics.CANDIDATE_TOPIC
 
 
 def _publish_candidates():

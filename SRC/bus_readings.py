@@ -53,19 +53,18 @@ import socket
 import threading
 import time
 
-try:
-    import paho.mqtt.client as mqtt
-except ImportError:                                  # pragma: no cover — reported
-    mqtt = None
+import bus
+import os_topics
+from os_topics import sanitize_segment              # noqa: F401 — re-exported, the contract's rule
 
-BROKER_HOST = os.environ.get('APKOS_BROKER_HOST', '127.0.0.1')
-BROKER_PORT = int(os.environ.get('APKOS_BROKER_PORT', '1883'))
+BROKER_HOST = bus.BROKER_HOST
+BROKER_PORT = bus.BROKER_PORT
 
-ROOT = 'APK.audio/System/Protocols'
-PING_FILTER = f'{ROOT}/ping/Device/+'
-NETGEAR_FILTER = f'{ROOT}/netgear/Device/+/+'
-MACHINE_ROOT = 'APK.audio/System/BareMetal/MonitorProbes'
-MACHINE_FILTER = f'{MACHINE_ROOT}/+/+/incoming/detail'
+ROOT = os_topics.PROTOCOLS_ROOT
+PING_FILTER = os_topics.PING_FILTER
+NETGEAR_FILTER = os_topics.NETGEAR_FILTER
+MACHINE_ROOT = os_topics.MACHINE_ROOT
+MACHINE_FILTER = os_topics.MACHINE_FILTER
 
 # Two missed 30 s restatements, plus a little for a slow sweep.
 PING_FRESH_S = int(os.environ.get('APKOS_PING_FRESH_S', '75'))
@@ -77,18 +76,6 @@ CLOCK_FRESH_S = int(os.environ.get('APKOS_CLOCK_FRESH_S', '75'))
 # How long after connecting before "never said" may mean "not there": one full
 # restatement cycle, so a fresh process does not call the whole bench dead.
 WARMUP_S = 35
-
-
-def sanitize_segment(raw):
-    """`apkaudio_contracts::topics::sanitize_segment`, the same rule in Python.
-
-    netgear-agent and PLUGIN.PING address a host by this, so `10.201.100.164`
-    is the level `10_201_100_164`.
-    """
-    cleaned = ''.join(c if (c.isascii() and c.isalnum()) or c == '-' else '_'
-                      for c in str(raw).strip())
-    cleaned = cleaned.rstrip('_')
-    return cleaned or '_'
 
 
 class BusReadings:
@@ -109,19 +96,12 @@ class BusReadings:
 
     def start(self):
         """Connect and subscribe, once. Never raises; the reason is kept."""
-        if self.client is not None or mqtt is None:
-            if mqtt is None:
-                self.error = 'paho-mqtt is not installed'
+        if self.client is not None or not bus.available():
+            if not bus.available():
+                self.error = bus.MISSING
             return
         try:
-            try:
-                client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
-                                     client_id=f'apk-os-api-readings-{os.getpid()}')
-            except AttributeError:                   # paho 1.x
-                client = mqtt.Client(client_id=f'apk-os-api-readings-{os.getpid()}')
-            user = os.environ.get('APK_MQTT_USERNAME') or ''
-            if user:
-                client.username_pw_set(user, os.environ.get('APK_MQTT_PASSWORD') or '')
+            client = bus.client(f'apk-os-api-readings-{os.getpid()}')
             client.on_connect = self._on_connect
             client.on_message = self._on_message
             client.reconnect_delay_set(min_delay=1, max_delay=30)

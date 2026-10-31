@@ -95,6 +95,7 @@ THE ROUTES, and the constant on the far side of each. `API_BASE` in
   GET    /api/netgear/pushlog                     -> the audit trail
 """
 
+import configparser
 import ipaddress
 import json
 import os
@@ -128,18 +129,13 @@ PORTAL_ROOT = os_roots.PORTAL_ROOT
 def _checkout_root(start):
     """The checkout root, found by walking up to the file that proves it.
 
-    `.cargo/config.toml` is the marker because it is the one file this module
-    already depends on: it is what puts the netgear build in <root>/target, so a
-    tree that has it is a tree whose crate path and target path are both the
-    ones CRATE_DIRECTORY below assumes. It was a FIXED NUMBER OF `..` HOPS plus
-    a probe for a top-level directory that 2240c51e5 deleted, and both halves
-    broke at once -- the 2026-09-06 split moved this file a directory deeper,
-    and the probed directory stopped existing on the same day. The probe then
-    failed on every checkout, REPOSITORY_ROOT fell back to the portal's own
-    SRC/ as it was written to, and CRATE_DIRECTORY
-    became a path that does not exist: `cargo metadata` failed there every time
-    and cli_binary() reported "not built" for a CLI that was built. Counting
-    hops is how that happens; a marker cannot be off by one. PLAN-1056.01.
+    `.cargo/config.toml` is the marker: the monorepo root holds it, and it is
+    what the checkout's `.env` (credentials() below) sits beside. It was a
+    FIXED NUMBER OF `..` HOPS plus a probe for a top-level directory that
+    2240c51e5 deleted, and both halves broke at once when the 2026-09-06 split
+    moved this file a directory deeper. A marker cannot be off by one.
+    PLAN-1056.01. (It no longer locates the netgear build: the CLI is an
+    installed binary now — see cli_binary().)
 
     Returns None if no such tree is above us, and the callers below say what
     they do about it rather than pretending a wrong root is a root.
@@ -164,10 +160,16 @@ REPOSITORY_ROOT = _checkout_root(os_roots.CODE_ROOT) or PORTAL_ROOT
 # still named `APK:Softapps/Networking/Switch`, so the inventory read as empty
 # and every switch as "no such switch". The first folder that exists wins; the
 # new layout is the default when neither does.
-_APP_CANDIDATES = (
-    os.path.join(PORTAL_ROOT, 'Softapps', 'HARDWARE_AND_NETWORK', 'NETWORKING', 'SWITCH'),
+# APKOS_SWITCH_APP_ROOT names it outright, so a tree that moves again is one
+# environment variable away rather than one more candidate here. The first
+# candidate used to read `…/NETWORKING/SWITCH`, a folder that never existed
+# (the regroup named it `NETWORK.Switch`), so every checkout fell through to the
+# default and read an empty inventory (2026-10-30 audit, finding 8).
+_APP_CANDIDATES = tuple(p for p in (
+    os.environ.get('APKOS_SWITCH_APP_ROOT', '').strip(),
+    os.path.join(PORTAL_ROOT, 'Softapps', 'HARDWARE_AND_NETWORK', 'NETWORK.Switch', 'SWITCH'),
     os.path.join(PORTAL_ROOT, 'APK:Softapps', 'Networking', 'Switch'),
-)
+) if p)
 APP_ROOT = next((p for p in _APP_CANDIDATES if os.path.isdir(p)), _APP_CANDIDATES[0])
 CONFIG_DIRECTORY = os.path.join(APP_ROOT, 'config')
 SWITCHES_FILE = os.path.join(CONFIG_DIRECTORY, 'switches.json')
@@ -424,76 +426,51 @@ CLI_TIMEOUT_S = 30
 # The binary, and the credentials
 # --------------------------------------------------------------------------
 
-CRATE_DIRECTORY = os.path.join(
-    REPOSITORY_ROOT, 'PODS/POD.THICK/PLUGINS/PLUGIN.NETGEAR/SRC/apkaudio-netgear')
+# WHERE `netgear-cli` IS: AN INSTALLED BINARY, NOT A SIBLING'S BUILD FOLDER.
+#
+# This used to ask `cargo metadata` where PLUGIN.NETGEAR's crate builds and
+# look in that target directory — file-path coupling into another repo's build
+# output (2026-10-30 audit, IMPROVEMENTS #6). The CLI is now found the way any
+# installed tool is, first that exists:
+#
+#   1. APKOS_NETGEAR_CLI, or `[netgear] cli` in config.ini — an explicit path;
+#   2. `netgear-cli` on PATH;
+#   3. `$CARGO_HOME/bin` (default `~/.cargo/bin`), where
+#      `cargo install --path PODS/POD.THICK/PLUGINS/PLUGIN.NETGEAR/SRC/apkaudio-netgear`
+#      puts it — versioned by the crate, and reported by `--version`.
+#
+# Only the human-confirmed `set` write runs it (reads come off the bus), and it
+# is host-side by the owner's decision (APKOS_NO_NETGEAR in the image).
+INSTALL_HINT = ('netgear-cli is not installed. Install it with: cargo install --path '
+                'PODS/POD.THICK/PLUGINS/PLUGIN.NETGEAR/SRC/apkaudio-netgear '
+                '(or set APKOS_NETGEAR_CLI to the binary)')
 
-# Where cargo puts things, asked once and remembered. The answer cannot change
-# while this process runs -- it is a setting in a file, not a fact about a build
-# -- and `cargo metadata` costs a subprocess that would otherwise be paid on
-# every tab the browser opens.
-_TARGET_DIRECTORY = []
+_CONFIG = configparser.ConfigParser()
+_CONFIG.read(os.path.join(os_roots.CODE_ROOT, 'config.ini'))
 
 
-def cargo_target_directory():
-    """Where cargo actually writes, which is NOT <crate>/target/.
-
-    The monorepo's root `.cargo/config.toml` sets `target-dir = "target"`,
-    resolved against the directory holding that file, so every cargo build in
-    this repository lands in `APK.audio/target/`. A crate-local path is one the
-    build can never create, and the branch that reports "not built" would fire
-    forever -- the identical defect PLAN-109.05 was carved from in
-    APK:Softapps/SCAN/main.py, which asks the same question the same way.
-
-    FALLING BACK IS THE STATED POSTURE HERE, not an oversight. This runs inside
-    a long-lived web server: a hard failure would take a browser tab's request
-    down over a toolchain that is missing on a box which was never going to have
-    a locally built CLI anyway. The crate-local layout is what plain cargo does
-    for a checkout with no config override, cli_binary() below still ends in
-    None when nothing is there, and PATH is tried after it -- so the degraded
-    answer is "not built", which is a state this module already reports.
-
-    `CARGO_TARGET_DIR` needs no read of its own: cargo gives it precedence over
-    `build.target-dir` and `cargo metadata` reports the winner. PLAN-1056.01.
-    """
-    if _TARGET_DIRECTORY:
-        return _TARGET_DIRECTORY[0]
-    directory = os.path.join(CRATE_DIRECTORY, 'target')
-    try:
-        out = subprocess.run(
-            ['cargo', 'metadata', '--format-version', '1', '--no-deps'],
-            cwd=CRATE_DIRECTORY, capture_output=True, text=True, timeout=30,
-            check=True).stdout
-        directory = json.loads(out)['target_directory'] or directory
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
-        pass
-    _TARGET_DIRECTORY.append(directory)
-    return directory
+def _executable(path):
+    return bool(path) and os.path.isfile(path) and os.access(path, os.X_OK)
 
 
 def cli_binary():
-    """Where `netgear-cli` is, or None.
+    """Where `netgear-cli` is, or None — see the note above for the order.
 
-    Release before debug, because a bench that has both wants the fast one, and
-    `PATH` last so an installed copy can stand in for a checkout that has never
-    run cargo. The EXISTENCE check is repeated on every call even though the
-    directory is cached: this server outlives the build, and a result cached at
-    import would hold "not built" for the rest of the process's life after
-    somebody built it.
+    Looked up on every call: this server outlives an install, and a result
+    cached at import would hold "not installed" for the rest of its life.
     """
-    # No CARGO_TARGET_DIR read: cargo_target_directory() already carries it, and
-    # reading it here was worse than redundant -- cargo resolves a RELATIVE value
-    # against the crate and hands back an absolute path, while joining the raw
-    # value here resolved it against this server's cwd. PLAN-1056.01.
-    target = cargo_target_directory()
-    for profile in ('release', 'debug'):
-        candidate = os.path.join(target, profile, 'netgear-cli')
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
+    explicit = (os.environ.get('APKOS_NETGEAR_CLI')
+                or _CONFIG.get('netgear', 'cli', fallback='')).strip()
+    if explicit:
+        return os.path.abspath(os.path.expanduser(explicit)) if _executable(
+            os.path.expanduser(explicit)) else None
     for directory in (os.environ.get('PATH') or '').split(os.pathsep):
         candidate = os.path.join(directory, 'netgear-cli')
-        if directory and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+        if directory and _executable(candidate):
             return candidate
-    return None
+    cargo_home = os.environ.get('CARGO_HOME') or os.path.join(os.path.expanduser('~'), '.cargo')
+    candidate = os.path.join(cargo_home, 'bin', 'netgear-cli')
+    return candidate if _executable(candidate) else None
 
 
 def _dotenv(path):
@@ -662,8 +639,7 @@ def run_cli(argv):
     """
     binary = cli_binary()
     if not binary:
-        return {'error': 'netgear-cli is not built. Run: cargo build --release '
-                         '-p apkaudio-netgear (from PODS/POD.THICK/DISCOVERY.Engine/SRC)'}
+        return {'error': INSTALL_HINT}
 
     username, password = credentials()
     if not password:

@@ -39,15 +39,17 @@ import json
 import os
 import time
 
+import bus
 import hour_chime
 import os_roots
+import os_topics
 
 # Not this file's folder: the display trees are web-static's. See os_roots.
 OS_ROOT = os_roots.OS_ROOT
 PORTAL_ROOT = os_roots.PORTAL_ROOT
 
-STATE_TOPIC = 'APK.audio/System/DeviceGroups/State'
-COMMAND_TOPIC = 'APK.audio/System/DeviceGroups/Command'
+STATE_TOPIC = os_topics.DEVICE_GROUPS_STATE
+COMMAND_TOPIC = os_topics.DEVICE_GROUPS_COMMAND
 
 # The capture-points frame tree, which is where the address -> serial join is.
 # Read out of the display's own manifest for the reason `console_source` is: a
@@ -313,9 +315,7 @@ def command(payload):
                          f'{group["label"]} can take',
                 'offered': [entry['command'] for entry in group['commands']]}, 400
 
-    try:
-        import paho.mqtt.publish as mqtt_publish
-    except ImportError:
+    if not bus.available():
         return {'error': 'paho-mqtt is not installed, so nothing can be published'}, 501
 
     sent = []
@@ -332,9 +332,7 @@ def command(payload):
         'targets': [entry['topic'] for entry in sent], 'at': int(time.time()),
         'by': 'APKOS_HTTP'})})
     try:
-        mqtt_publish.multiple(messages, hostname=hour_chime.BROKER_HOST,
-                              port=hour_chime.BROKER_PORT, keepalive=5,
-                              client_id='apkos-device-groups')
+        bus.publish_many(messages, client_id='apkos-device-groups')
     except Exception as err:                      # noqa: BLE001 — any broker fault
         return {'error': f'broker did not take the command: {err}',
                 'group': group['id'], 'command': name}, 502

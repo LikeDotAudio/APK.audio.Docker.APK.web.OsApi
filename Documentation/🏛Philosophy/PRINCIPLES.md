@@ -10,7 +10,7 @@ short form of this page.
 ## Kept
 
 1. **Folders are the UI.** A display is a folder with a `display.json`; `list_displays()`
-   (`SRC/server.py:610`) walks the OS tree and the shell builds its desktop and menus from the
+   (`SRC/osapi/displays.py`) walks the OS tree and the shell builds its desktop and menus from the
    answer. Softapps are placed by `walk_project()` / `place_app()`, and a folder's own
    `display.json` outranks the central placement map; its `"entry"` may name a file below the
    folder (`dist/index.html`), as long as the file is there. A `display.json` with no openable
@@ -24,13 +24,13 @@ short form of this page.
    so the tile is generated from the one description instead of a copied `display.json`
    (LOOSE-softapps-12-softapp-folders).
 
-2. **A manifest says what it needs; the shell judges it.** `normalize_requires()` (`:595`)
+2. **A manifest says what it needs; the shell judges it.** `normalize_requires()` (`osapi/displays.py`)
    carries `requires` and `pluginAlive` through both readers and never evaluates them; whether a
    plugin lives is the shell's call off the bus.
 
 3. **Refusal over fabrication** (root `Documentation/🏛Philosophy/Doctrine/readme.Refusal over fabrication.md`).
-   `/api/documents` answers 503, not an empty 200, when its schema is missing (`do_GET`, `:4649`);
-   the manager proxy says 503 with the reason rather than 404 (`:4395`); `bus_readings.py` says
+   `/api/documents` answers 503, not an empty 200, when its schema is missing (`osapi/routes_documents.py`);
+   the manager proxy says 503 with the reason rather than 404 (`osapi/routes_manager.py`, `manager_unreachable`); `bus_readings.py` says
    `alive: None` ("cannot tell") when PLUGIN.PING has said nothing, and `False` only after
    `PING_FRESH_S` (75 s) of silence inside a swept subnet (`bus_readings.py:64`, header).
 
@@ -52,27 +52,39 @@ short form of this page.
    share one checkout spelling, `os_roots.gui_frames_source()`.
 
 8. **Optional parts fail soft.** A helper that does not import turns its routes into a 501 with a
-   message (`server.py:4719`, `:4726`, `:4842`, `:4859`, `:5160` …) instead of killing the server.
+   message (`osapi/routes_bench.py`, `routes_network.py`, `routes_instruments.py` …) instead of killing the server.
 
 9. **Auth is the gateway's.** No authentication here; `--host` defaults to `127.0.0.1`
-   (`main()`, `:5409`), the container publishes no port, and WEB.Traffic-Router guards writes.
+   (`server.py`, `main()`), the container publishes no port, and WEB.Traffic-Router guards writes.
 
 10. **Writes land whole.** The GANTT save writes a `.partial` beside the target and renames it
-    (`do_PUT`, `:4538`, `:4604`); `safe_join()` (`:2640`) keeps every write inside its root.
+    (`osapi/routes_gantt.py`, `put_project`); `safe_join()` (`osapi/fs.py`) keeps every write inside its root.
 
 11. **Tunables in a file, not in source** (root memory "No hard-coded discovery lists").
     `SRC/config.ini` `[instrument]`, each overridable as `APKOS_INSTRUMENT_<KEY>`
-    (`instrument_page.py`).
+    (`instrument_page.py`), `[machine]`, `[contracts]`, `[netgear]`.
+
+12. **One adapter, one topic table, one contract edition.** paho is built in `SRC/bus.py` and
+    nowhere else; every topic is built in `SRC/os_topics.py` from `apkaudio_contracts` (the
+    families, the BareMetal mailbox builder, `segments.sanitize_segment`); the contracts copy is
+    the version `config.ini` pins, checked at image build and by `bus_test.py`.
+
+13. **A route is a registered function, and its spelling is declared.** `osapi/routing.py` holds
+    the GET / POST / DELETE tables the `routes_*` modules register into; exact paths beat prefixes,
+    as the old chain did. An alias spelling answers with `Deprecation` / `Sunset` / `Link` headers
+    and a removal date (ARCHITECTURE.md "Route spellings"); the HTTP contract the shell parses is
+    held by `http_routes_test.py`.
 
 ## Where the code breaks a principle
 
-- **The bus-first move is partial** (LOOSE-web-osapi-server, PLAN-3316.01). On bare metal,
-  `server.py` still reaches into the host: `timedatectl` for `/api/time` (`server.py:392`),
-  `ip -j addr show` and the `netgear-cli set` write (`netgear_switches.py:328`, `:675`), and the
-  discovery sweep, which runs `.apk.scripts` builders from a checkout (`discovery_sweep.py:881`).
-  In the container they are off rather than moved.
+- **Host work stays host-side, by design** (owner, 2026-10-30). On bare metal the `netgear-cli
+  set` write and its `ip -j addr` preflight (`netgear_switches.py`) and the discovery sweep's
+  `.apk.scripts` builders (`discovery_sweep.py`) still reach into the host; in the container
+  they are off rather than moved. `/api/time` no longer calls `timedatectl` (the clock is
+  PLUGIN.MACHINE's, off the bus).
 - **Stale spellings remain in comments** — `APK:PODS/POD:APK_THIN/…` still appears in prose and
   in the `portal_source()` re-anchoring prefixes. `APP_ROOT_SKIP` and `os_roots.komand_library()`
   probe only the current pod-root and image paths.
-- **One 5 500-line module.** `server.py` holds routing, the display registry, the builder and the
-  snapshot writer together; helpers were split out one concern at a time, not all.
+- **Six topic families are not in the contract yet** (System/DeviceGroups, HourChime,
+  Capture/Filed, Writes, Gui/Panels, BareMetal/NETWORK): `os_topics.py` builds them on the
+  contract's ROOT until the contracts repo declares them (handoff filed 2026-10-30).
