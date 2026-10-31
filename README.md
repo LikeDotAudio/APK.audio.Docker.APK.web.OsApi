@@ -37,6 +37,8 @@ docker compose -f PODS/POD.databus/DATABUS.Broker.MQTT/Docker/docker-compose.por
 docker compose -f PODS/POD.THIN/WEB.OsApi/Docker/docker-compose.yml up -d --build
 # by hand, from a checkout (loopback, https when a certificate is found)
 python3 PODS/POD.THIN/WEB.OsApi/SRC/server.py --help
+# the OS's static snapshots (system/*.json, trees/), computed by this server.py
+python3 PODS/POD.THIN/WEB.OsApi/SRC/build_os_manifests.py --check
 ```
 
 `server.py` options: `--port/-p` (default 8080), `--host` (default `127.0.0.1`, because the builder runs build
@@ -54,8 +56,8 @@ not list:
 | `GET /api/time` | the server's clock, and its NTP sync as PLUGIN.MACHINE says it on the bus for this kernel |
 | `GET /api/health` | who is answering on this port and out of which checkout — the bind guard in `main()` asks it |
 | `GET /api/config?proto=X` | one protocol crate's `config.ini`, as `{section: {key: value}}` |
-| `GET /api/netbox`, `/api/netbox/config` | NetBox URL and read token for the browser (`NETBOX_URL`, `NETBOX_API_TOKEN`); never a write token |
-| `GET`/`POST /api/big-picture` | stage 06a's sheet and its digest; a save must quote the digest back |
+| `GET /api/netbox`, `/api/netbox/config` | NetBox URL and read token for the browser (`NETBOX_URL`, `NETBOX_API_TOKEN`; either is `null` when unset — no default is restated here); never a write token |
+| `GET`/`POST /api/v1/big-picture` | stage 06a's sheet and its digest; a save must quote the digest back — `cad.like.audio/big-picture@1` (the CAD's `contract/big-picture@1`); `/api/big-picture` is the legacy spelling of the same route |
 | `GET /api/builder/jobs` | every build job |
 | `POST /api/name-devices` | label a frame tree built from bus panels with the same device names a walked tree gets |
 | `POST /api/device/command` | one control value onto a device's own topic — only a topic a generated console already declares |
@@ -91,7 +93,7 @@ Other topics this server publishes: `APK.audio/System/CapturePoints/Poke`, `APK.
 **Tests.** `./check.sh` — `py_compile` of every module and `pytest` over `SRC/`: the HTTP contract tests
 (`http_routes_test.py`, a real `ApkOsHandler` over a fixture tree, no broker), the bus adapter and topic table
 (`bus_test.py`), the netgear-cli lookup (`netgear_cli_test.py`) and the payload tests (`bus_readings_test.py`,
-`device_panels_test.py`, `machine_command_test.py`). 60 passing on 2026-10-30. No CI on purpose — run it before a push.
+`device_panels_test.py`, `machine_command_test.py`, `build_os_manifests_test.py`). 69 passing on 2026-10-30. No CI on purpose — run it before a push.
 
 ## 🏛 Philosophy
 

@@ -10,6 +10,7 @@ table and the run commands; this page is the flow.
 | Entry | What |
 |---|---|
 | `python3 SRC/server.py [--port 8080] [--host 127.0.0.1] [--no-tls] [--no-sweep] [--no-chime]` | the HTTP server (`ThreadingHTTPServer` + `ApkOsHandler`) |
+| `python3 SRC/build_os_manifests.py [--check] [--only NAME]` | write (or check) every `OS/system/*.json` snapshot and `trees/` from this `server.py`, imported as a module — adopted from WEB.Frontend-Assets |
 | `python3 SRC/server.py --snapshot` | write the static snapshots under `OS/system/` (`displays.json`, `project-apps.json`, `trees/*.json`, `os.modules.json`, …) and exit — what `WEB.Frontend-Assets/.apk.scripts/build_os_manifests.py` runs before every deploy |
 | container `Portal-OsApi` | the same server on `:8080` inside the bridge, behind WEB.Traffic-Router at `/api/os/*` and `/api/*` |
 
@@ -37,7 +38,7 @@ browser ─▶ Traffic-Router ─▶ ApkOsHandler (SRC/server.py)
              ├─ routes_shell        /, /api/time, /api/health, /api/displays, /api/tree, /api/frame,
              │                      /api/os/modules, /api/os/sound-modules, /api/apps,
              │                      /api/engine/scripts, the frame host, POST /api/name-devices
-             ├─ routes_documents    /api/documents, /api/document, /api/big-picture, /api/capture,
+             ├─ routes_documents    /api/documents, /api/document, /api/v1/big-picture (≡ /api/big-picture), /api/capture,
              │                      /api/bench/program
              ├─ routes_builder      /api/builder/{tasks,job,jobs,run}, /api/mission/cycles
              ├─ routes_fs           /api/fs, /api/file
@@ -70,6 +71,7 @@ the domain logic they call lives in the `osapi/` domain modules (`displays`, `de
 | `/api/device/groups`, `/api/device/group/command`, `/api/device/command` | — | canonical; their own routes, not instrument-API aliases |
 | `/api/netbox/config` | `/api/netbox` | both kept (one handler; NetBox clients use either) |
 | `/chime.wav` | `/api/chime.wav` | both kept (an audio asset served beside the shell and under the API) |
+| `/api/v1/big-picture` (`cad.like.audio/big-picture@1`) | `/api/big-picture` | legacy spelling kept while the CAD falls back to it (one release) |
 
 ## Kept by design
 

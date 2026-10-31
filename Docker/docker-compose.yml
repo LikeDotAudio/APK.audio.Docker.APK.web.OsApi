@@ -48,6 +48,12 @@ services:
       # …/outgoing/command. Pass-through; unset, the route refuses with 503.
       - APK_MQTT_OPERATOR_USERNAME
       - APK_MQTT_OPERATOR_PASSWORD
+      # The identity every OTHER session uses (bus.py, via the contract's
+      # broker_auth: both set or anonymous) — the readings, panels, instrument
+      # page, sweep, chime and every one-shot publish. Pass-through; unset is
+      # anonymous, which a broker that allows it still takes (SDK audit WB-04).
+      - APK_MQTT_USERNAME
+      - APK_MQTT_PASSWORD
     volumes:
       # Colon-free targets; the image links APK:OS/Artifacts and
       # Softapps/TIME/TIME.gantt to them (see the Dockerfile for why).

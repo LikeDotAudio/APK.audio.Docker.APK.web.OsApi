@@ -28,8 +28,8 @@ widget engine or INSTRUMENTS** reaches a bench only after `up-stack.sh WEB.OsApi
 
 | Command | Checked 2026-10-30 |
 |---|---|
-| `./check.sh` | `py_compile` of `SRC/*.py` and `SRC/osapi/*.py`, then `pytest` over `SRC/` — 60 passed |
-| `python3 -m pytest SRC/http_routes_test.py` | the HTTP contract: a real `ApkOsHandler` on an ephemeral port over a fixture portal, no broker — 25 passed |
+| `./check.sh` | `py_compile` of `SRC/*.py` and `SRC/osapi/*.py`, then `pytest` over `SRC/` — 69 passed |
+| `python3 -m pytest SRC/http_routes_test.py` | the HTTP contract: a real `ApkOsHandler` on an ephemeral port over a fixture portal, no broker — 31 passed |
 | `docker build -f PODS/POD.THIN/WEB.OsApi/Docker/Dockerfile .` (from the monorepo root) | builds; prints `apkaudio_contracts 0.2.0 (pinned)`; the image answered `/api/os/displays`, `/api/os/modules`, `/api/os/tree`, `/api/instrument/api`, `/api/os/devices` with `--network none` |
 | `python3 SRC/server.py --help` | the cheap import check; prints usage |
 | monorepo smoke | [SMOKE.md](../%F0%9F%A7%A9Manual%20and%20Artifacts/SMOKE.md) |
@@ -69,7 +69,7 @@ push; bare-metal runs are started by hand; the snapshot step runs only inside a 
   reads. Verified: every route answered byte-identically before and after (a 107-request golden
   diff of HEAD vs the working tree over the live trees; the only difference is the new
   deprecation header on the four alias spellings), `py_compile`, `pytest`, `docker build`.
-- **HTTP contract tests + one check command** — `SRC/http_routes_test.py` (25 tests: displays,
+- **HTTP contract tests + one check command** — `SRC/http_routes_test.py` (31 tests with the round-2 additions: displays,
   `/api/os` fold, modules order, tree / `content=0`, frame, devices, instrument API and aliases,
   health, time, 404s, HEAD, fs/file roots, manager redirect, the POST guards, PUT, DELETE, the
   names `build_os_manifests.py` reads, every documented route registered) plus `bus_test.py` and
@@ -106,3 +106,29 @@ push; bare-metal runs are started by hand; the snapshot step runs only inside a 
   `APKOS_SWITCH_APP_ROOT`.
 - **NetBox URL / read token passed through** — Kept by design: the browser talks to NetBox
   directly and only the environment's read token is returned (audit finding 2).
+- **WB-04 broker credentials on every session** (from the SDK/contracts audit) — every session
+  and one-shot publish goes through `SRC/bus.py`, which applies `APK_MQTT_USERNAME` /
+  `APK_MQTT_PASSWORD` by the contract's `broker_auth` (the hour chime's client included; `auth=`
+  on every `publish.single/multiple`), and `Docker/docker-compose.yml` now passes both through.
+  Verified by `bus_test.py` (`auth` asserted on both one-shot publishers).
+- **`/api/v1/big-picture`** (S06 handoff, for EDITORS.CAD.Like.audio) — GET and POST answer at
+  `/api/v1/big-picture` (and `/api/os/v1/…`) with the same handlers as the legacy
+  `/api/big-picture`; the CAD's new `schema: 'cad.like.audio/big-picture@1'` field on a POST is
+  accepted and ignored. `http_routes_test.py` validates the CAD's `contract/big-picture@1/samples.json`
+  sheets with `validate_big_picture` and checks read / saved / 409 conflict / 400 refused against
+  the required fields of `big-picture.schema.json`, on all three spellings.
+- **`v: 1` in `/api/time`** (S09 handoff, for TIME.nrc) — `osapi.clock.server_time()` carries
+  `'v': 1`; tested in `http_routes_test.py`. The import path `osapi.clock.server_time` (and
+  `server.server_time`) both resolve.
+- **`"menu": false` hides a Softapp** (S12 handoff, for VISUALIZER.Graphing) — `walk_project()`
+  (`osapi/apps.py`) returns nothing for a folder whose own `display.json` says `"menu": false`,
+  so a retired app's build marker no longer lists it; `/api/apps` drops VISUALIZER.Graphing.
+  Tested with a fixture. The committed `OS/system/project-apps.json` snapshot changes on the next
+  regeneration (the OS repo's to commit).
+- **NetBox address not restated** (W07 handoff, for DATABASE.server.NETBOX) — `/api/netbox` returns
+  `address: null` when `NETBOX_URL` is unset instead of a copied `http://127.0.0.1:8082`;
+  `netbox-client.js` already falls back to its own default on a null address. Tested.
+- **`build_os_manifests.py` adopted** (W09 handoff) — `SRC/build_os_manifests.py` writes / checks
+  the OS's `system/*.json` snapshots by importing this folder's `server` directly (roots from
+  `os_roots`); `--check` gives the same answer as the Frontend-Assets copy. Handoff back to W09 to
+  drop its copy and call this one. Tested by `build_os_manifests_test.py`.

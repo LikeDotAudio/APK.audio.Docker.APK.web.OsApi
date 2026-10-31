@@ -199,6 +199,10 @@ def server_time():
     discipline = clock_discipline()
 
     return {
+        # The reply's contract edition. TIME.SynchNTP-NRCtimeSignal's client
+        # (src/timeApi.ts) reads an absent `v` as 1 and refuses any other value
+        # by name; its api-time.test.js imports this function to pin it.
+        'v': 1,
         # Milliseconds, because that is what Date takes, and nanoseconds beside
         # it, because a PHC-disciplined host can honestly offer better and
         # rounding it away here would throw that away for everyone downstream.

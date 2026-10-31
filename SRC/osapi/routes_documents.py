@@ -32,7 +32,7 @@ def get_documents(self, path, qs):
                            'documents': ledger.get('documents', [])})
 
 
-@GET.route('/api/big-picture')
+@GET.route('/api/v1/big-picture', '/api/big-picture')
 def get_big_picture(self, path, qs):
     # 06a's document of record, and the digest a save has to quote back.
     # An absent file answers an empty sheet rather than 404 — see
@@ -54,7 +54,7 @@ def post_document(self, path, payload):
     return self.send_json(body, status)
 
 
-@POST.route('/api/big-picture')
+@POST.route('/api/v1/big-picture', '/api/big-picture')
 def post_big_picture(self, path, payload):
     body, status = save_big_picture(payload)
     return self.send_json(body, status)

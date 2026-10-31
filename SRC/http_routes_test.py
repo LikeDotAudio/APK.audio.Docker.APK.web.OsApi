@@ -61,6 +61,13 @@ def served(tmp_path_factory):
     _write(os.path.join(osd, 'system', 'builder.tasks.json'), {'tasks': []})
     _write(os.path.join(portal, 'Instruments', 'INSTRUMENT.DMM', '34401A', '34401A.api.json'), API)
     os.makedirs(os.path.join(portal, 'FrontEnd'), exist_ok=True)
+    # Two Softapps: one listed, one retired with `"menu": false` over a build marker.
+    _write(os.path.join(portal, 'Softapps', 'LAB', 'LAB.Live', 'index.html'), '<title>live</title>')
+    _write(os.path.join(portal, 'Softapps', 'LAB', 'LAB.Live', 'display.json'), {'name': 'Live'})
+    _write(os.path.join(portal, 'Softapps', 'LAB', 'LAB.Retired', 'Cargo.toml'), '[package]\n')
+    _write(os.path.join(portal, 'Softapps', 'LAB', 'LAB.Retired', 'index.html'), '<title>gone</title>')
+    _write(os.path.join(portal, 'Softapps', 'LAB', 'LAB.Retired', 'display.json'),
+           {'name': 'Retired', 'menu': False})
 
     saved = {k: os.environ.get(k) for k in (
         'APKOS_PORTAL_ROOT', 'APKOS_REPO_ROOT', 'APKOS_KOMAND_LIBRARY', 'APKOS_BROKER_PORT',
@@ -193,7 +200,9 @@ def test_health_and_time(served):
     status, _h, body = ask(served, 'GET', '/api/health')
     assert status == 200 and body['component'] == 'APK:OS' and body['portal_root'] == portal
     status, _h, body = ask(served, 'GET', '/api/os/time')
-    assert status == 200 and isinstance(body, dict)
+    assert status == 200 and body['v'] == 1          # TIME.SynchNTP's client refuses any other
+    for key in ('received_ms', 'received_ns', 'replied_ms', 'resolution_ns', 'sync', 'server'):
+        assert key in body, key
 
 
 def test_unknown_api_is_json_404_and_shell_is_served(served):
@@ -221,6 +230,86 @@ def test_fs_and_file_stay_inside_their_root(served):
 def test_manager_root_redirects_to_the_slash(served):
     status, headers, _b = ask(served, 'GET', '/manager')
     assert status == 301 and headers['Location'] == '/manager/'
+
+
+def test_apps_skip_a_folder_whose_display_json_says_menu_false(served):
+    status, _h, body = ask(served, 'GET', '/api/apps')
+    text = json.dumps(body)
+    assert status == 200 and 'LAB.Live' in text and 'LAB.Retired' not in text
+
+
+def test_netbox_restates_no_address_and_no_token(served):
+    with_env = {k: os.environ.pop(k, None) for k in ('NETBOX_URL', 'NETBOX_API_TOKEN')}
+    try:
+        status, _h, body = ask(served, 'GET', '/api/netbox/config')
+    finally:
+        os.environ.update({k: v for k, v in with_env.items() if v is not None})
+    assert status == 200 and body == {'address': None, 'token': None, 'status': 'no token configured'}
+
+
+# ------------------------------------------------- cad.like.audio/big-picture@1
+
+CAD_CONTRACT = os.path.join(HERE, '..', '..', 'Softapps', 'EDITORS', 'EDITORS.CAD.Like.audio',
+                            'contract', 'big-picture@1')
+
+
+def _contract():
+    path = os.path.join(CAD_CONTRACT, 'samples.json')
+    if not os.path.isfile(path):
+        pytest.skip('the CAD contract is not in this checkout')
+    with open(path, encoding='utf-8') as fh:
+        samples = json.load(fh)
+    with open(os.path.join(CAD_CONTRACT, 'big-picture.schema.json'), encoding='utf-8') as fh:
+        schema = json.load(fh)
+    return samples, schema['$defs']
+
+
+def _has_required(body, definition):
+    missing = [k for k in definition.get('required', []) if k not in body]
+    assert not missing, f'missing {missing} in {body}'
+
+
+def test_big_picture_samples_validate(served):
+    from osapi.big_picture import validate_big_picture
+    samples, _defs = _contract()
+    for name in ('read', 'readEmpty', 'write'):
+        assert validate_big_picture(samples[name]['sheet']) == [], name
+
+
+@pytest.mark.parametrize('route', ['/api/v1/big-picture', '/api/big-picture', '/api/os/v1/big-picture'])
+def test_big_picture_read_save_and_conflict_in_contract_shapes(served, route):
+    _server, _port, portal = served
+    samples, defs = _contract()
+    target = os.path.join(portal, 'OS', 'system', 'big-picture.json')
+    if os.path.exists(target):
+        os.remove(target)
+
+    status, _h, empty = ask(served, 'GET', route)
+    assert status == 200
+    _has_required(empty, defs['read'])
+    _has_required(empty['sheet'], defs['sheet'])
+    assert empty['sheet']['exists'] is False and empty['digest'] is None
+
+    write = dict(samples['write'])
+    write.pop('base', None)                       # a first save quotes no digest
+    status, _h, saved = ask(served, 'POST', route, write)   # carries `schema`: accepted
+    assert status == 200, saved
+    _has_required(saved, defs['saved'])
+    assert saved['saved'] is True and saved['placements'] == len(write['sheet']['placements'])
+
+    status, _h, read = ask(served, 'GET', route)
+    assert status == 200 and read['digest'] == saved['digest'] and read['sheet']['exists'] is True
+
+    stale = dict(samples['write'], base='not-the-digest')
+    status, _h, conflict = ask(served, 'POST', route, stale)
+    assert status == 409
+    _has_required(conflict, defs['refused'])
+    assert conflict['digest'] == saved['digest']
+
+    status, _h, refused = ask(served, 'POST', route, {'sheet': {'placements': 'x'}})
+    assert status == 400
+    _has_required(refused, defs['refused'])
+    os.remove(target)
 
 
 # ------------------------------------------------------------------ the writes

@@ -38,7 +38,12 @@ def get_netbox(self, path, qs):
     # something an operator pastes into their own browser (the prompt in
     # netbox-client.js); there is no server-side write route, and until
     # there is one, writes do not go through this server at all.
-    netbox_url = os.environ.get('NETBOX_URL', 'http://127.0.0.1:8082')
+    #
+    # NO ADDRESS IS WRITTEN HERE EITHER. NETBOX_URL is the bench's to set; unset,
+    # `address` is null and netbox-client.js uses its own default — the port is
+    # DATABASE.server.NETBOX's to publish, and a second copy of it here was one
+    # more place for it to go stale (W07 handoff, 2026-10-30).
+    netbox_url = os.environ.get('NETBOX_URL') or None
     user_token = os.environ.get('NETBOX_API_TOKEN') or None
     return self.send_json({
         'address': netbox_url,

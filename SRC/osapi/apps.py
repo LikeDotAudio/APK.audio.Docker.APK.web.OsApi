@@ -267,6 +267,12 @@ def walk_project(folder, rel, depth, placements, mirrors=None):
 
     name = os.path.basename(folder) or rel
     manifest = read_app_manifest(folder) or launcher_mirror(rel, mirrors)
+    # `"menu": false` IN A FOLDER'S OWN display.json TAKES IT, AND EVERYTHING
+    # BELOW IT, OUT OF THE APPLICATION MENU — a retired app whose build marker
+    # (Cargo.toml, package.json) would otherwise still list it
+    # (VISUALIZER.Graphing). Only `false` itself: absent means listed.
+    if manifest.get('menu') is False:
+        return None
     pages = sorted(f for f in files if f.lower().endswith(('.html', '.htm')))
 
     declared = manifest or placements.get(rel)

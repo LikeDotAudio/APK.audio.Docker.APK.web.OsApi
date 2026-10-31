@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+# Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
+# MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
+"""
+📸 Write PODS/POD.THIN/OS's static snapshots — computed by THIS repo's server.py.
+
+  python3 SRC/build_os_manifests.py               write every OS/system/*.json snapshot and trees/
+  python3 SRC/build_os_manifests.py --check       write nothing; exit 1 if a committed one differs
+  python3 SRC/build_os_manifests.py --only NAME   write one display's frame tree only
+
+Arguments are parsed before anything is loaded or written, so --help or a
+mistyped flag leaves the tree untouched (LOOSE-os-manifests-help).
+
+ADOPTED FROM WEB.Frontend-Assets/.apk.scripts/ (2026-10-30, W09 handoff): the
+snapshot IS what server.py answers, so the script lives beside it and imports it
+as a module instead of loading it by a path into another repository. The trees
+are the ones os_roots resolves (APKOS_PORTAL_ROOT / APKOS_REPO_ROOT override).
+"""
+
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import os_roots  # noqa: E402
+
+REPO_ROOT = os_roots.REPOSITORY_ROOT
+OS_ROOT = os_roots.OS_ROOT
+SYSTEM_DIRECTORY = os.path.join(OS_ROOT, 'system')
+TREES_DIRECTORY = os.path.join(SYSTEM_DIRECTORY, 'trees')
+SERVER_PY = os.path.join(HERE, 'server.py')
+
+
+def differs(target, payload):
+    try:
+        with open(target, 'r', encoding='utf-8') as fh:
+            return fh.read() != payload
+    except OSError:
+        return True
+
+
+def skeleton(node):
+    return {
+        'name': node.get('name'),
+        'type': node.get('type'),
+        'path': node.get('path'),
+        'children': [skeleton(child) for child in node.get('children', [])],
+    }
+
+
+def skeleton_differs(target, tree):
+    try:
+        with open(target, 'r', encoding='utf-8') as fh:
+            return skeleton(json.load(fh)) != skeleton(tree)
+    except (OSError, ValueError):
+        return True
+
+
+VOLATILE_KEYS = ('checked', '_rtt_ms', '_row_state', 'snapshot_at')
+
+
+def stable(node):
+    if isinstance(node, dict):
+        return {key: stable(value) for key, value in node.items()
+                if key not in VOLATILE_KEYS}
+    if isinstance(node, list):
+        return [stable(item) for item in node]
+    return node
+
+
+def content_differs(target, tree):
+    try:
+        with open(target, 'r', encoding='utf-8') as fh:
+            committed = json.load(fh)
+    except (OSError, ValueError):
+        return True
+    return (json.dumps(stable(committed), ensure_ascii=False)
+            != json.dumps(stable(tree), ensure_ascii=False))
+
+
+def load_server():
+    """server.py, imported as the module it is (no side effects at import)."""
+    import server
+    return server
+
+
+def write_frame_trees(server, displays, check=False, only=None):
+    if not check:
+        os.makedirs(TREES_DIRECTORY, exist_ok=True)
+
+    written, total, stale, drifted = 0, 0, [], []
+    served = set()
+    for display in displays:
+        if display.get('kind') != 'frames' and not display.get('frames'):
+            continue
+        folder = display.get('folder') or display.get('name')
+        if not folder:
+            continue
+        served.add(f'{folder}.json')
+        if only and folder != only:
+            continue
+        manifest = server.read_manifest(os.path.join(OS_ROOT, folder))
+        tree = server.build_tree(server.display_source(folder, manifest), folder)
+        target = os.path.join(TREES_DIRECTORY, f'{folder}.json')
+        payload = json.dumps(tree, ensure_ascii=False) + '\n'
+        rel = os.path.relpath(target, REPO_ROOT)
+        if check:
+            if skeleton_differs(target, tree):
+                stale.append(rel)
+                continue
+            if content_differs(target, tree):
+                drifted.append(rel)
+                continue
+            written += 1
+            continue
+        if os.path.exists(target):
+            try:
+                with open(target, 'r', encoding='utf-8') as fh:
+                    if fh.read() == payload:
+                        written += 1
+                        total += os.path.getsize(target)
+                        continue
+            except OSError:
+                pass
+        with open(target, 'w', encoding='utf-8') as fh:
+            fh.write(payload)
+        written += 1
+        total += os.path.getsize(target)
+
+    # A TREE NO DISPLAY SERVES IS AN ORPHAN (LOOSE-os-11-files-in). This
+    # directory is this builder's alone, and only `frames` displays read it
+    # (OS.readFrameTree). When a display stops being `frames` the loop above
+    # never visits its tree again, so the stale copy stayed committed — eleven
+    # of them, two still inlining the retired CSV_Importer frame — while
+    # --check said every snapshot matched. Every run now names them: --check
+    # fails on one, a write removes it. `--only` touches one tree, not these.
+    orphans = [] if only else sorted(
+        name for name in (os.listdir(TREES_DIRECTORY) if os.path.isdir(TREES_DIRECTORY) else [])
+        if name.endswith('.json') and name not in served)
+    if check:
+        print(f'    {"trees/":<20} {written} frame trees match')
+        stale += [os.path.relpath(os.path.join(TREES_DIRECTORY, name), REPO_ROOT)
+                  + '  (orphan: no frames display serves it)' for name in orphans]
+        return stale, drifted
+    for name in orphans:
+        os.remove(os.path.join(TREES_DIRECTORY, name))
+        print(f'    {"trees/":<20} removed orphan {name} (no frames display serves it)')
+    print(f'    {"trees/":<20} {total:>7,} bytes across {written} frame trees')
+    return [], []
+
+
+def write_frame_host(server, check=False):
+    if not os.path.isdir(server.ENGINE_ROOT):
+        print(f'    {"apkos-frame-host":<20} skipped — no engine at {server.ENGINE_ROOT}')
+        return []
+
+    target = os.path.join(server.ENGINE_ROOT, 'apkos-frame-host.html')
+    html = server.render_frame_host()
+    rel = os.path.relpath(target, REPO_ROOT)
+    if check:
+        if differs(target, html):
+            return [rel]
+        print(f'    {"apkos-frame-host":<20} matches')
+        return []
+    if os.path.exists(target) and not differs(target, html):
+        print(f'    {rel:<20} {os.path.getsize(target):>7,} bytes (unchanged)')
+        return []
+    with open(target, 'w', encoding='utf-8') as fh:
+        fh.write(html)
+    print(f'    {rel:<20} {os.path.getsize(target):>7,} bytes '
+          f'({len(server.engine_scripts())} engine scripts)')
+    return []
+
+
+def parse_args(arguments):
+    import argparse
+    parser = argparse.ArgumentParser(
+        description="Write PODS/POD.THIN/OS's static snapshots (OS/system/*.json, trees/, "
+                    "apkos-frame-host.html) from WEB.OsApi's server.py.")
+    parser.add_argument('--check', action='store_true',
+                        help='write nothing; exit 1 when a committed snapshot differs')
+    parser.add_argument('--only', metavar='DISPLAY',
+                        help="write only this display folder's frame tree")
+    return parser.parse_args(arguments)
+
+
+def main():
+    # Before any side effect: --help and an unknown flag exit here.
+    args = parse_args(sys.argv[1:])
+    if not os.path.isfile(SERVER_PY):
+        sys.exit(f'❌ Not found: {SERVER_PY}')
+
+    check = args.check
+    only = args.only
+
+    server = load_server()
+
+    if only and not check:
+        print(f'📸 Writing one frame tree: {only}')
+        displays = server.list_displays()
+        if not any((d.get('folder') or d.get('name')) == only for d in displays):
+            sys.exit(f'❌ No display folder named {only!r}.')
+        write_frame_trees(server, displays, check=False, only=only)
+        return
+
+    if not check:
+        os.makedirs(SYSTEM_DIRECTORY, exist_ok=True)
+
+    snapshots = {
+        'os.modules.json': server.os_modules(),
+        # The sound site's own manifest — Midi, Mixer and the sound host load
+        # this, never the shell's (PLAN-3315.01).
+        'sound.modules.json': server.sound_modules(),
+        'displays.json': {'displays': server.list_displays()},
+        'project-apps.json': server.project_apps(),
+        'komands.json': server.komand_skills(),
+        'mission.cycles.json': server.mission_cycles(),
+        'engine.scripts.json': {'scripts': server.engine_scripts(),
+                                'available': os.path.isdir(server.ENGINE_ROOT)},
+    }
+
+    stale = []
+    print('🔍 Checking APK:OS snapshots...' if check else '📸 Writing APK:OS snapshots...')
+    for name, payload in snapshots.items():
+        target = os.path.join(SYSTEM_DIRECTORY, name)
+        text = json.dumps(payload, indent=2, ensure_ascii=False) + '\n'
+        if check:
+            if differs(target, text):
+                stale.append(os.path.relpath(target, REPO_ROOT))
+            else:
+                print(f'    {name:<20} matches')
+            continue
+        if os.path.exists(target) and not differs(target, text):
+            print(f'    {name:<20} {os.path.getsize(target):>7,} bytes (unchanged)')
+            continue
+        with open(target, 'w', encoding='utf-8') as fh:
+            fh.write(text)
+        print(f'    {name:<20} {os.path.getsize(target):>7,} bytes')
+
+    tree_stale, drifted = write_frame_trees(
+        server, snapshots['displays.json']['displays'], check, only)
+    stale += tree_stale
+    stale += write_frame_host(server, check)
+
+    if check:
+        if drifted:
+            print(f'\n⚠️  {len(drifted)} frame tree(s) inline text that is not what the folder holds today:')
+            for rel in drifted:
+                print(f'    {rel}')
+        if stale:
+            print(f'\n❌ {len(stale)} committed snapshot(s) differ from what server.py produces:')
+            for rel in stale:
+                print(f'    {rel}')
+            sys.exit(1)
+        print('✅ Every committed snapshot matches what server.py produces.')
+        return
+
+    komands = snapshots['komands.json']
+    print(f'    {sum(len(k["komands"]) for k in komands["skills"])} komands across {len(komands["skills"])} skills, {len(komands["models"])} models.')
+
+    modules = snapshots['os.modules.json']
+    print(f'✅ {len(modules["js"])} functions, {len(modules["css"])} stylesheets, {len(snapshots["displays.json"]["displays"])} displays, {snapshots["project-apps.json"]["count"]} applications.')
+
+
+if __name__ == '__main__':
+    main()
