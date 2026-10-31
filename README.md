@@ -94,7 +94,9 @@ Other topics `server.py` publishes: `APK.audio/System/CapturePoints/Poke`, `APK.
   list form read as `api`) and `pluginAlive` are carried normalised by both readers — `list_displays()` and
   `place_app()` — and never evaluated here; whether a plugin is alive is the shell's call off the bus
   (`OS/core/plugin-alive`). A Softapp folder may be only a pointer: `"route": "#/<display>"` is carried by
-  `place_app()` and opened as that OS window (`SRC/server.py`, `normalize_requires`).
+  `place_app()` and opened as that OS window (`SRC/server.py`, `normalize_requires`). Such a pointer is not
+  written by hand any more: the OS display says `"launcher": "APK:Softapps/<group>/<folder>"` and
+  `launcher_mirrors()` generates the tile from it (LOOSE-softapps-12-softapp-folders).
 - **Refusal over fabrication.** `/api/documents` answers 503 rather than an empty 200 when the schema is missing;
   `/api/netbox/config` returns no token rather than a committed fallback; `bus_readings.py` says `alive: None`
   ("cannot tell") rather than `False` when PLUGIN.PING has said nothing — unreachable is dead, but silence from the

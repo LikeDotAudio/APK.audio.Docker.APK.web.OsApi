@@ -18,7 +18,11 @@ short form of this page.
    folder that describes itself (`Softapps/GAMES`, `Softapps/DATABASE`) still lists its children.
    A project that must be built (a Vite/TypeScript `WEB.SPOG`) names its published build as a
    portal path, `"app": "APK:SPOG/index.htm"`; `place_app()` carries it and the Launch Pad
-   frames that instead of the source `entry`.
+   frames that instead of the source `entry`. An OS display may put its own tile in a Softapps
+   folder with `"launcher": "APK:Softapps/<group>/<folder>"`: `launcher_mirrors()` hands that
+   display to `walk_project()` as the manifest of a folder with none, with `"route": "#/<slug>"`,
+   so the tile is generated from the one description instead of a copied `display.json`
+   (LOOSE-softapps-12-softapp-folders).
 
 2. **A manifest says what it needs; the shell judges it.** `normalize_requires()` (`:595`)
    carries `requires` and `pluginAlive` through both readers and never evaluates them; whether a

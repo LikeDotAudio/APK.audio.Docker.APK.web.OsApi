@@ -2774,6 +2774,9 @@ APP_MAX_DEPTH = 5
 #       reads: entry tech name icon description stage role feeds route
 #              requires, subGroup as a stage fallback, group for the role
 #              default
+#       and, from an OS display that says `"launcher": "APK:Softapps/..."`,
+#       that display's fields as the manifest of a folder with none of its own
+#       (launcher_mirrors(), LOOSE-softapps-12-softapp-folders)
 #
 # So a folder under APK:Softapps/ needs `entry` and `tech`; `app` and `kind` are
 # inert there. Write both halves and the file is correct under either reader —
@@ -3894,7 +3897,61 @@ def declared_entry_file(folder, entry):
     return entry
 
 
-def walk_project(folder, rel, depth, placements):
+# A LAUNCHER TILE THAT IS AN OS WINDOW (LOOSE-softapps-12-softapp-folders).
+#
+# Twelve Softapps folders used to carry a display.json that copied an OS
+# display's id, name, icon and topic, so the Launch Pad had a tile where people
+# look for the subject. Two copies of one description drift, so the OS display
+# is now the only one: it names the folder its tile sits in --
+#
+#     "launcher": "APK:Softapps/DATABASE/DATABASE.Favorites"
+#
+# -- and the walk reads that display as the folder's manifest, with
+# `"route": "#/<display slug>"` so opening the tile opens the OS window itself
+# (Window Manager/launch-app). A portal path, not a checkout one, because the
+# same OS folder is walked from the checkout (`PODS/POD.THIN/Softapps/...`) and
+# from the image (`Softapps/...`); it is matched as a suffix of the walked path.
+# A folder's own display.json still wins over a display that points at it.
+LAUNCHER_FIELDS = ('name', 'icon', 'description', 'group', 'subGroup',
+                   'stage', 'role', 'feeds', 'requires')
+
+
+def launcher_mirrors():
+    """{'Softapps/<group>/<folder>': manifest} for every OS display that names
+    a `launcher` folder."""
+    mirrors = {}
+    try:
+        names = sorted(os.listdir(OS_ROOT))
+    except OSError:
+        return mirrors
+    for name in names:
+        folder = os.path.join(OS_ROOT, name)
+        if (not os.path.isdir(folder) or name.startswith('.')
+                or name.lower() in NON_DISPLAY_DIRS):
+            continue
+        manifest = read_manifest(folder)
+        where = manifest.get('launcher')
+        if not isinstance(where, str) or not where.strip():
+            continue
+        where = where.strip().removeprefix('APK:').strip('/')
+        display_id = manifest.get('id') or slug(name)
+        mirror = {k: manifest[k] for k in LAUNCHER_FIELDS if manifest.get(k)}
+        # Spelt as OS.routeSlug spells it (core/route/route.js), so the tile's
+        # route is the address bar's: Bare_Metal -> #/bare-metal.
+        mirror['route'] = '#/' + re.sub(r'[^a-z0-9]+', '-', display_id.lower()).strip('-')
+        mirrors[where] = mirror
+    return mirrors
+
+
+def launcher_mirror(rel, mirrors):
+    """The OS display that put its tile at `rel`, as a manifest, or {}."""
+    for where, mirror in (mirrors or {}).items():
+        if rel == where or rel.endswith('/' + where):
+            return mirror
+    return {}
+
+
+def walk_project(folder, rel, depth, placements, mirrors=None):
     """Chain node for one branch, or None when nothing runnable is under it."""
     # Matched on `rel`, not on the top-level name: these two sit three levels
     # down, so a check that only ran in project_apps() would miss them and put
@@ -3917,7 +3974,7 @@ def walk_project(folder, rel, depth, placements):
             files.append(entry)
 
     name = os.path.basename(folder) or rel
-    manifest = read_app_manifest(folder)
+    manifest = read_app_manifest(folder) or launcher_mirror(rel, mirrors)
     pages = sorted(f for f in files if f.lower().endswith(('.html', '.htm')))
 
     declared = manifest or placements.get(rel)
@@ -3942,7 +3999,7 @@ def walk_project(folder, rel, depth, placements):
         for child in dirs:
             node = walk_project(os.path.join(folder, child),
                                 posixpath.join(rel, child) if rel else child,
-                                depth + 1, placements)
+                                depth + 1, placements, mirrors)
             if node:
                 children.append(node)
 
@@ -3982,6 +4039,7 @@ def count_apps(nodes):
 def project_apps():
     pipeline = load_pipeline()
     placements = pipeline.get('apps', {})
+    mirrors = launcher_mirrors()
 
     roots = []
     for name in sorted(os.listdir(REPO_ROOT)):
@@ -3990,7 +4048,7 @@ def project_apps():
             continue
         if name in APP_IGNORED_DIRS or name in APP_ROOT_SKIP:
             continue
-        node = walk_project(folder, name, 1, placements)
+        node = walk_project(folder, name, 1, placements, mirrors)
         if node:
             roots.append(node)
 
