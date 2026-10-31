@@ -48,6 +48,12 @@ No CI in this repo (no `.github/`), on purpose: `./check.sh` is the one command,
 before a push (the monorepo's checks run the same way). Nothing rebuilds `Portal-OsApi` on a
 push; bare-metal runs are started by hand; the snapshot step runs only inside a deploy or by hand.
 
+## Delivered 2026-10-31: portable file names (no `:` `|` or case twins)
+
+- The monorepo now checks out on Windows and macOS: no tracked name holds `<>:"|?*`, a trailing dot or space, a device name or a case-only twin. Colon folders became dot folders (the POD.x convention).
+- Paths named in `devices.py` / `routes_manager.py` follow (`K8.runner.py`, `APK.audio.mount.sh`, `Discovery.ChromeCast`).
+- Reaching a running node needs `up-stack.sh WEB.OsApi` (the image still carries the old names until rebuilt).
+
 ## Delivered from the 2026-10-30 audit
 - **`netgear-cli` installed on the bench host** — `cargo install --path PODS/POD.THICK/PLUGINS/PLUGIN.NETGEAR/SRC/apkaudio-netgear` (2026-10-31, owner's go-ahead); `netgear_switches.cli_binary()` resolves `~/.cargo/bin/netgear-cli` for the host-run OsApi (the switch write is host-side by design, see `Docker/docker-compose.yml:17`).
 - **Host firewall for the endpoints relay — done and verified (2026-10-31).** The owner added `ufw allow in on br-d9a9540c8106 from 172.22.0.0/16 to 172.17.0.1 port 8766 proto tcp`; `GET /api/os/endpoints` through the gateway now answers 200 with DockTor's label-driven endpoint list (NMOS.Server reads it).
