@@ -48,6 +48,7 @@ file that holds `APK:PODS` (hour_chime's marker — found, not counted; see the
 note there), else PORTAL_ROOT.
 """
 
+import json
 import os
 
 CODE_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -141,22 +142,71 @@ def komand_library():
 # A bench family's FOLDER is `INSTRUMENT.<Family>`; its NAME is `<Family>`.
 # The name is what a skill, an API index row and a URL carry -- the prefix
 # never leaves the directory. A bare `<Family>/` folder still reads.
+#
+# THE RULE IS DATA NOW: `INSTRUMENTS/families.json` (`{version: 1, prefix,
+# legacy_prefixes, families: {DMM: "INSTRUMENT.DMM", …}}`, schema
+# `_komand/schemas/families.schema.json`) is what every reader looks a family
+# up in, and the library's generator --check holds it to the folders. It is
+# read from the library this process resolved (the image bakes it with the
+# rest of INSTRUMENTS). The two constants below are only the fallback for a
+# tree without the file.
 FAMILY_PREFIX = 'INSTRUMENT.'
 # The spelling before the 2026-10 dot rename, still read so an old tree resolves.
 LEGACY_FAMILY_PREFIX = 'INSTRUMENT:'
+FAMILIES_FILE = 'families.json'
+_FAMILIES = {}
 
 
-def family_name(directory_name):
+def families(library=None):
+    """The library's families.json as {prefix, legacy_prefixes, families}, or the fallback.
+
+    Cached per library path on the file's mtime, so a regenerated file is read
+    again without a restart.
+    """
+    library = library or komand_library()
+    path = os.path.join(library, FAMILIES_FILE)
+    try:
+        stamp = os.stat(path).st_mtime
+    except OSError:
+        stamp = None
+    held = _FAMILIES.get(library)
+    if held and held[0] == stamp:
+        return held[1]
+    table = {'prefix': FAMILY_PREFIX, 'legacy_prefixes': [LEGACY_FAMILY_PREFIX], 'families': {}}
+    if stamp is not None:
+        try:
+            with open(path, 'r', encoding='utf-8') as fh:
+                doc = json.load(fh)
+            if isinstance(doc, dict) and doc.get('version') == 1:
+                table = {'prefix': str(doc.get('prefix') or FAMILY_PREFIX),
+                         'legacy_prefixes': [str(p) for p in doc.get('legacy_prefixes') or []],
+                         'families': {str(k): str(v) for k, v in (doc.get('families') or {}).items()}}
+        except (OSError, ValueError):
+            pass
+    _FAMILIES[library] = (stamp, table)
+    return table
+
+
+def family_name(directory_name, library=None):
     """`INSTRUMENT.DMM` -> `DMM`; a bare folder name comes back unchanged."""
-    for prefix in (FAMILY_PREFIX, LEGACY_FAMILY_PREFIX):
+    table = families(library)
+    for name, folder in table['families'].items():
+        if folder == directory_name:
+            return name
+    for prefix in [table['prefix']] + table['legacy_prefixes']:
         if directory_name.startswith(prefix):
             return directory_name[len(prefix):]
     return directory_name
 
 
 def family_directory(library, family):
-    """`<library>/INSTRUMENT.<family>` if it exists, else `<library>/<family>`."""
-    prefixed = os.path.join(library, FAMILY_PREFIX + family)
+    """The folder families.json names for `family`, else `<library>/INSTRUMENT.<family>`
+    if it exists, else `<library>/<family>`."""
+    table = families(library)
+    named = table['families'].get(family)
+    if named and os.path.isdir(os.path.join(library, named)):
+        return os.path.join(library, named)
+    prefixed = os.path.join(library, table['prefix'] + family)
     return prefixed if os.path.isdir(prefixed) else os.path.join(library, family)
 
 

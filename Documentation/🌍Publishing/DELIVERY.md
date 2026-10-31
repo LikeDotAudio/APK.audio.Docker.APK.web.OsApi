@@ -28,7 +28,7 @@ widget engine or INSTRUMENTS** reaches a bench only after `up-stack.sh WEB.OsApi
 
 | Command | Checked 2026-10-30 |
 |---|---|
-| `./check.sh` | `py_compile` of `SRC/*.py` and `SRC/osapi/*.py`, then `pytest` over `SRC/` — 77 passed |
+| `./check.sh` | `py_compile` of `SRC/*.py` and `SRC/osapi/*.py`, then `pytest` over `SRC/` — 86 passed |
 | `python3 -m pytest SRC/http_routes_test.py` | the HTTP contract: a real `ApkOsHandler` on an ephemeral port over a fixture portal, no broker — 31 passed |
 | `docker build -f PODS/POD.THIN/WEB.OsApi/Docker/Dockerfile .` (from the monorepo root) | builds; prints `apkaudio_contracts 0.2.0 (pinned)`; the image answered `/api/os/displays`, `/api/os/modules`, `/api/os/tree`, `/api/instrument/api`, `/api/os/devices` with `--network none` |
 | `python3 SRC/server.py --help` | the cheap import check; prints usage |
@@ -152,3 +152,28 @@ push; bare-metal runs are started by hand; the snapshot step runs only inside a 
 - **`GET /api/bim/parts`** (S06 handoff, optional, for EDITORS.Acoustic.Like.audio SDK WS-04) —
   serves `OS/BIM/parts.json` read-only (503 when missing), so a softapp names a route instead of
   the OS file path. Tested in `http_routes_test.py`.
+- **NETWORK.Switch: the vendor list in `GET /api/netgear/switches`** (P07 handoff, for NETWORK.Switch
+  IMPROVEMENTS #2) — the inventory answers `{"switches": [...], "vendors": ["netgear", "trendnet"]}`
+  (`netgear_switches.VENDORS`), so the switch app adopts the server's list instead of reading this
+  module's source. Tested in `netgear_bus_test.py`. NETWORK.Switch re-records its
+  `test/fixtures/api_netgear_switches.json` from Portal-OsApi once this ships (its side).
+- **NETWORK.Switch: routes keyed by serial / MAC** (P07 handoff, IMPROVEMENTS #4) — every row carries
+  `key` (serial, else MAC, else the minted `id`); `/api/netgear/switches/<key>/<verb>`, `…/set` and
+  `DELETE …/<key>` find the row by serial, by MAC in any separators or case, or by `id` as the legacy
+  alias. Tested.
+- **NETWORK.Switch: the push log out of the tracked tree** (P07 handoff, IMPROVEMENTS #7) — a
+  confirmed write is logged to `$APKAUDIO_LOG_DIR/netgear-pushlog.json` (default the checkout's
+  gitignored `Documentation/LOGS/Portal-OsApi/`, the folder `machine_command.py` logs to;
+  `APKOS_NETGEAR_PUSHLOG` overrides), each entry with its `switch_key`. The tracked
+  `NETWORK.Switch/SWITCH/config/pushlog.json` is only read, as the seed, until something is pushed
+  from here. Tested (the seed is unchanged after a push).
+- **INSTRUMENTS `families.json` reader** (P05 handoff, for INSTRUMENTS IMPROVEMENTS #4) —
+  `os_roots.family_directory()` / `family_name()` look a family up in the library's `families.json`
+  (version 1; cached on its mtime), with the prefix rule kept only as the fallback for a tree
+  without the file. `contracts_test.py` checks a fixture library, the fallback, and that the real
+  library resolves every family it declares.
+- **DATA.NETWORK announce contract** (P06 handoff, for DATA.NETWORK IMPROVEMENTS #1) —
+  `contracts_test.py` holds `os_topics.candidate_topic()` (built with
+  `families.topic('bareMetal', target='NETWORK', …)`) to `NETWORK.json`'s
+  `blocks.Identity.fields.topic.lbl`, and a `network_candidates.candidates()` row's keys to its
+  `payload.fields` (identical today).

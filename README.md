@@ -70,7 +70,7 @@ not list:
 
 | File | Owns |
 |---|---|
-| `os_roots.py` | where the code, the portal trees and the repository are (`APKOS_PORTAL_ROOT`, `APKOS_REPO_ROOT`, `APKOS_KOMAND_LIBRARY`) |
+| `os_roots.py` | where the code, the portal trees and the repository are (`APKOS_PORTAL_ROOT`, `APKOS_REPO_ROOT`, `APKOS_KOMAND_LIBRARY`), and an instrument family's folder by `INSTRUMENTS/families.json` |
 | `bus.py` | the one MQTT adapter: broker address, credentials, paho 2.x/1.x client, one-shot `publish_one` / `publish_many` — no other module imports paho |
 | `os_topics.py` | every topic this server reads or writes, built from `apkaudio_contracts` (`families`, `device_incoming`, `segments.sanitize_segment`) |
 | `osapi/` | what `server.py` was: `context`, `displays`, `clock`, `shell_manifests`, `instruments`, `builder`, `bench`, `big_picture`, `documents`, `fs`, `pipeline`, `apps`, `capture_points`, `announce`, `devices`, `protocols`, and the route tables `routing` + `routes_*` |
@@ -80,7 +80,7 @@ not list:
 | `discovery_sweep.py` | the discovery sweep thread: capture points derived and checked, over and over (`APKOS_SWEEP_*`) |
 | `bus_readings.py` | PLUGIN.PING and PLUGIN.NETGEAR answers, held from the bus with their age |
 | `network_candidates.py` | one guess per physical interface about what is on the far end; measures only — `discovery_sweep.py` publishes it on `APK.audio/System/BareMetal/NETWORK/{node}/announce` |
-| `netgear_switches.py` | the Network display's switch inventory and the `netgear-cli` runs behind it — an installed binary (`APKOS_NETGEAR_CLI` / `[netgear] cli`, `PATH`, `$CARGO_HOME/bin`), never PLUGIN.NETGEAR's cargo target |
+| `netgear_switches.py` | the Network display's switch inventory (`GET /api/netgear/switches` → `{switches, vendors}`, rows keyed by serial / MAC with `id` as the legacy alias; the push log in `$APKAUDIO_LOG_DIR`, not the switch app's tree) and the `netgear-cli` runs behind it — an installed binary (`APKOS_NETGEAR_CLI` / `[netgear] cli`, `PATH`, `$CARGO_HOME/bin`), never PLUGIN.NETGEAR's cargo target |
 | `device_groups.py` | one instrument's several consoles, and gangs driven together (`APK.audio/System/DeviceGroups/State`, `/Command`) |
 | `hour_chime.py` | strikes the hour on every instrument that can beep (`APK.audio/System/HourChime/State`, `/Struck`) |
 
@@ -94,7 +94,7 @@ Other topics this server publishes: `APK.audio/System/CapturePoints/Poke`, `APK.
 **Tests.** `./check.sh` — `py_compile` of every module and `pytest` over `SRC/`: the HTTP contract tests
 (`http_routes_test.py`, a real `ApkOsHandler` over a fixture tree, no broker), the bus adapter and topic table
 (`bus_test.py`), the netgear-cli lookup (`netgear_cli_test.py`) and the payload tests (`bus_readings_test.py`,
-`device_panels_test.py`, `machine_command_test.py`, `build_os_manifests_test.py`, `netgear_bus_test.py`). 77 passing on 2026-10-30. No CI on purpose — run it before a push.
+`device_panels_test.py`, `machine_command_test.py`, `build_os_manifests_test.py`, `netgear_bus_test.py`, `contracts_test.py`). 86 passing on 2026-10-30. No CI on purpose — run it before a push.
 
 ## 🏛 Philosophy
 

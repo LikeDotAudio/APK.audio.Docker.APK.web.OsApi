@@ -173,7 +173,18 @@ _APP_CANDIDATES = tuple(p for p in (
 APP_ROOT = next((p for p in _APP_CANDIDATES if os.path.isdir(p)), _APP_CANDIDATES[0])
 CONFIG_DIRECTORY = os.path.join(APP_ROOT, 'config')
 SWITCHES_FILE = os.path.join(CONFIG_DIRECTORY, 'switches.json')
-PUSHLOG_FILE = os.path.join(CONFIG_DIRECTORY, 'pushlog.json')
+# THE PUSH LOG IS STATE, NOT SOURCE. It used to be appended to the tracked
+# `NETWORK.Switch/SWITCH/config/pushlog.json`, so every confirmed write dirtied
+# another repo's checkout. It is written to this server's log folder now —
+# APKAUDIO_LOG_DIR, else the checkout's gitignored Documentation/LOGS/Portal-OsApi,
+# the folder machine_command.py logs to — and the tracked file is only the
+# seed: read while nothing has been pushed here, never written (NETWORK.Switch
+# IMPROVEMENTS #7). APKOS_NETGEAR_PUSHLOG names the file outright.
+PUSHLOG_SEED = os.path.join(CONFIG_DIRECTORY, 'pushlog.json')
+PUSHLOG_FILE = (os.environ.get('APKOS_NETGEAR_PUSHLOG')
+                or os.path.join(os.environ.get('APKAUDIO_LOG_DIR')
+                                or os.path.join(REPOSITORY_ROOT, 'Documentation', 'LOGS', 'Portal-OsApi'),
+                                'netgear-pushlog.json'))
 SNAPSHOT_DIRECTORY = os.path.join(CONFIG_DIRECTORY, 'snapshots')
 
 # The read commands the browser may ask for, mapped to the subcommand
@@ -552,13 +563,39 @@ def load_switches():
     return data
 
 
-def find_switch(switch_id):
-    return next((s for s in load_switches()['switches']
-                 if s.get('id') == switch_id), None)
+def _mac_key(value):
+    return ''.join(c for c in str(value or '') if c.isalnum()).upper()
+
+
+def switch_key(switch):
+    """The row's key: its serial, else its MAC, else the minted `id`.
+
+    Identity is the serial or MAC, never the address and never a counter
+    somebody's inventory happened to mint (root memory "identity = serial/MAC").
+    A row that has not answered device-info yet has neither, so `id` stands in
+    until it does.
+    """
+    return str(switch.get('serial') or switch.get('mac') or switch.get('id') or '')
+
+
+def find_switch(key):
+    """The row a route names — by serial, by MAC (any separators, any case), or
+    by the legacy `id` alias."""
+    key = str(key or '')
+    rows = load_switches()['switches']
+    for match in (lambda s: key and s.get('serial') == key,
+                  lambda s: _mac_key(key) and _mac_key(s.get('mac')) == _mac_key(key),
+                  lambda s: s.get('id') == key):
+        found = next((s for s in rows if match(s)), None)
+        if found:
+            return found
+    return None
 
 
 def load_pushlog():
-    data = _load(PUSHLOG_FILE, {'entries': []})
+    data = _load(PUSHLOG_FILE, None)
+    if data is None:                       # nothing pushed from here yet: the seed
+        data = _load(PUSHLOG_SEED, {'entries': []})
     data.setdefault('entries', [])
     return data
 
@@ -573,6 +610,7 @@ def log_push(switch, endpoint, old_value, new_value, result):
     log['entries'].append({
         'timestamp': datetime.now().isoformat(),
         'switch_id': switch.get('id'),
+        'switch_key': switch_key(switch),
         'switch_host': switch.get('host'),
         'endpoint': endpoint,
         'old_value': old_value,
@@ -625,7 +663,7 @@ def adopt_identity(switch_id, device_report):
 
     data = load_switches()
     for switch in data['switches']:
-        if switch.get('id') == switch_id:
+        if switch.get('id') == switch_id:      # the row's own id, not the route key
             switch.update(updates)
             _save(SWITCHES_FILE, data)
             return
@@ -685,7 +723,12 @@ def run_cli(argv):
 # --------------------------------------------------------------------------
 
 def list_inventory():
-    return load_switches(), 200
+    """Every row with its `key` (serial / MAC / legacy id), and the vendors this
+    inventory can describe — NETWORK.Switch adopts `vendors` rather than keeping
+    its own copy of VENDORS (adoptServerVendors)."""
+    data = load_switches()
+    rows = [dict(s, key=switch_key(s)) for s in data['switches']]
+    return {'switches': rows, 'vendors': list(VENDORS)}, 200
 
 
 def add_switch(payload):
@@ -741,20 +784,20 @@ def add_switch(payload):
     switch['network'] = network
     data['switches'].append(switch)
     _save(SWITCHES_FILE, data)
-    return switch, 201
+    return dict(switch, key=switch_key(switch)), 201
 
 
 def remove_switch(switch_id):
     """Forget one switch. Its snapshot file is left alone — it is the last thing
     that switch said, and a removal from the inventory is not a statement that
     the history was wrong."""
-    data = load_switches()
-    remaining = [s for s in data['switches'] if s.get('id') != switch_id]
-    if len(remaining) == len(data['switches']):
+    found = find_switch(switch_id)
+    if not found:
         return {'error': f'no such switch: {switch_id}'}, 404
-    data['switches'] = remaining
+    data = load_switches()
+    data['switches'] = [s for s in data['switches'] if s.get('id') != found.get('id')]
     _save(SWITCHES_FILE, data)
-    return {'status': 'deleted', 'id': switch_id}, 200
+    return {'status': 'deleted', 'id': found.get('id'), 'key': switch_key(found)}, 200
 
 
 def _agent_missing(host, leaf):
@@ -839,7 +882,7 @@ def read_switch(switch_id, command):
 
     result = read_from_bus(host, command)
     if command == 'device-info' and 'error' not in result:
-        adopt_identity(switch_id, result)
+        adopt_identity(switch.get('id'), result)
     save_snapshot(switch, command, result)
     # 200 even when the switch refused: the front end renders `result.error`
     # per-tab, and an HTTP error here would blank the window instead of showing

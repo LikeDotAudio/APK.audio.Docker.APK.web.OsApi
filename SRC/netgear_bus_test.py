@@ -24,6 +24,8 @@ sys.path.insert(0, HERE)
 import bus_readings      # noqa: E402
 import netgear_switches  # noqa: E402
 
+DEFAULT_PUSHLOG = netgear_switches.PUSHLOG_FILE        # before any test patches it
+
 TREE = 'APK.audio/System/Protocols/netgear/Device/7FS959530007C'
 HOST = '10.201.100.164'
 CONTRACT = os.path.join(HERE, '..', '..', '..', 'POD.THICK', 'PLUGINS', 'PLUGIN.NETGEAR', 'SRC',
@@ -72,6 +74,60 @@ class SerialKeyedTree(unittest.TestCase):
         for _kind, keys in netgear_switches.COMMAND_COMPOSITIONS.values():
             used |= set(keys.values())
         self.assertLessEqual(used, published)
+
+
+class InventoryKeys(unittest.TestCase):
+    """NETWORK.Switch: vendors served, rows keyed by serial / MAC, the push log out of its tree."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        d = self.tmp.name
+        rows = {'switches': [
+            {'id': 'switch-1', 'host': HOST, 'vendor': 'netgear', 'serial': '7FS959530007C',
+             'mac': '28:94:01:7C:04:94'},
+            {'id': 'switch-2', 'host': '10.201.100.178', 'vendor': 'netgear', 'mac': '28:94:01:7D:EA:01'},
+            {'id': 'switch-3', 'host': '10.201.100.184', 'vendor': 'netgear'}]}
+        files = {'SWITCHES_FILE': os.path.join(d, 'switches.json'),
+                 'PUSHLOG_SEED': os.path.join(d, 'seed-pushlog.json'),
+                 'PUSHLOG_FILE': os.path.join(d, 'state', 'netgear-pushlog.json')}
+        with open(files['SWITCHES_FILE'], 'w') as fh:
+            json.dump(rows, fh)
+        with open(files['PUSHLOG_SEED'], 'w') as fh:
+            json.dump({'entries': [{'endpoint': 'seed'}]}, fh)
+        for name, value in files.items():
+            patcher = mock.patch.object(netgear_switches, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.files = files
+
+    def test_the_inventory_carries_the_vendor_list_and_each_row_s_key(self):
+        body, status = netgear_switches.list_inventory()
+        self.assertEqual(status, 200)
+        self.assertEqual(body['vendors'], list(netgear_switches.VENDORS))
+        self.assertEqual([r['key'] for r in body['switches']],
+                         ['7FS959530007C', '28:94:01:7D:EA:01', 'switch-3'])
+
+    def test_a_route_key_may_be_serial_mac_or_the_legacy_id(self):
+        for key in ('7FS959530007C', '28-94-01-7c-04-94', '2894017C0494', 'switch-1'):
+            self.assertEqual(netgear_switches.find_switch(key)['id'], 'switch-1', key)
+        self.assertIsNone(netgear_switches.find_switch('nope'))
+        body, status = netgear_switches.remove_switch('28:94:01:7D:EA:01')
+        self.assertEqual((status, body['id']), (200, 'switch-2'))
+
+    def test_the_push_log_is_written_to_state_and_the_tracked_seed_is_only_read(self):
+        self.assertEqual(netgear_switches.pushlog()[0]['entries'], [{'endpoint': 'seed'}])
+        switch = netgear_switches.find_switch('switch-1')
+        netgear_switches.log_push(switch, '/api/v1/x', {}, {'a': 1}, {'ok': True})
+        with open(self.files['PUSHLOG_SEED']) as fh:
+            self.assertEqual(json.load(fh), {'entries': [{'endpoint': 'seed'}]})
+        with open(self.files['PUSHLOG_FILE']) as fh:
+            entries = json.load(fh)['entries']
+        self.assertEqual(entries[-1]['switch_key'], '7FS959530007C')
+        self.assertEqual(entries[-1]['result'], 'success')
+
+    def test_the_default_log_folder_is_not_inside_the_switch_app(self):
+        self.assertFalse(os.path.abspath(DEFAULT_PUSHLOG).startswith(os.path.abspath(netgear_switches.APP_ROOT)))
 
 
 class CliContract(unittest.TestCase):
