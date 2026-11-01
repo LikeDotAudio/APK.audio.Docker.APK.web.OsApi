@@ -199,3 +199,6 @@ push; bare-metal runs are started by hand; the snapshot step runs only inside a 
   compose points the relay at `http://host.docker.internal:8766` (`extra_hosts: host-gateway`), a
   separate read-only listener for that one route that MANAGER.Docktor has been asked to add
   (handoff to W06). Until then the container's answer is the 503.
+
+## Releases
+- **Released `2.0.0`, tag `v2.0.0`** (2026-11-01, ROAD-3452, the owner's V2) — no SDK pin; every manifest says 2.0.0; GitHub release `v2.0.0`.
