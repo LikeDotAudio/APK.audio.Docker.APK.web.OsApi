@@ -203,6 +203,10 @@ def test_health_and_time(served):
     assert status == 200 and body['v'] == 1          # TIME.SynchNTP's client refuses any other
     for key in ('received_ms', 'received_ns', 'replied_ms', 'resolution_ns', 'sync', 'server'):
         assert key in body, key
+    status, _h, body = ask(served, 'GET', '/api/pi-node')
+    assert status == 200 and 'domains' in body
+    status, _h, body = ask(served, 'GET', '/api/os/pi-node')
+    assert status == 200 and 'domains' in body
 
 
 def test_unknown_api_is_json_404_and_shell_is_served(served):

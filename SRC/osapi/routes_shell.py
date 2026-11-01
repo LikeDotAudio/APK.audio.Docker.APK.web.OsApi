@@ -17,6 +17,7 @@ from osapi.apps import project_apps
 from osapi.clock import server_time
 from osapi.displays import build_tree, frame_relative, frame_root, is_frame_entry, list_displays
 from osapi.fs import safe_join
+from osapi.pi_node import pi_node
 from osapi.routing import GET, POST
 from osapi.shell_manifests import engine_scripts, os_modules, render_frame_host, sound_modules
 
@@ -130,6 +131,11 @@ def get_sound_modules(self, path, qs):
 def get_engine_scripts(self, path, qs):
     return self.send_json({'scripts': engine_scripts(),
                            'available': os.path.isdir(ENGINE_ROOT)})
+
+
+@GET.route('/api/pi-node', '/api/os/pi-node')
+def get_pi_node(self, path, qs):
+    return self.send_json(pi_node())
 
 
 @GET.route(*FRAME_HOST_URLS)

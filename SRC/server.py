@@ -135,6 +135,7 @@ from osapi.displays import build_tree, display_source, read_manifest  # noqa: E4
 from osapi.shell_manifests import engine_scripts, render_frame_host  # noqa: E402,F401
 from osapi.instruments import komand_skills  # noqa: E402,F401
 from osapi.builder import mission_cycles  # noqa: E402,F401
+from osapi.pi_node import pi_node  # noqa: E402,F401
 
 # --------------------------------------------------------------------------
 # The search index — one answer for "where is the DMM"
@@ -737,6 +738,7 @@ SNAPSHOTS = {
     'system/os.modules.json': os_modules,
     'system/sound.modules.json': sound_modules,
     'system/project-apps.json': project_apps,
+    'system/pi.node.json': pi_node,
 }
 
 

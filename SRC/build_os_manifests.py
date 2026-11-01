@@ -220,6 +220,7 @@ def main():
         'mission.cycles.json': server.mission_cycles(),
         'engine.scripts.json': {'scripts': server.engine_scripts(),
                                 'available': os.path.isdir(server.ENGINE_ROOT)},
+        'pi.node.json': server.pi_node(),
     }
 
     stale = []
