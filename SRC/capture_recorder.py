@@ -745,6 +745,8 @@ class Nabber:
                 s['strikes'][q] = s['strikes'].get(q, 0) + 1
                 if len(chunk) == 1 and s['strikes'][q] >= 3 and any(s['known'].values()):
                     self._learn(device, s, q, False, 'refused: no answer, three times, while it answers others', now)
+                elif len(chunk) == 1 and s['round']:
+                    pass                      # it answered others this round: a strike for this one, carry on
                 else:
                     s['in_row'] += 1
                     s['chunks'] = []

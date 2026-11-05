@@ -442,6 +442,14 @@ class NabAll(unittest.TestCase):
         self.assertIs(self.nab.devices[DMM_KEY]['known']['*IDN?'], False)
         self.assertNotIn('Reply', self.rec.rigs[DMM_KEY], 'it was ours: not a Reply leaf')
 
+    def test_a_miss_while_it_answers_others_this_round_does_not_stop_the_round(self):
+        self.rec.feed(f'{DMM}/Reading/Read_IDN', b'"x"')
+        self.nab.tick(self.clock.t)
+        self.answer('HP')                                       # *IDN? answers
+        self.answer(error='timeout')                            # :FUNC? says nothing
+        self.assertEqual(self.writes()[-1], ':VOLT:RANG?', 'on to the next one')
+        self.assertNotIn(':FUNC?', self.nab.devices[DMM_KEY]['known'], 'one miss rules nothing out')
+
     def test_one_command_that_never_answers_while_others_do_is_ruled_out_on_the_third_strike(self):
         self.rec.feed(f'{DMM}/Reading/Read_IDN', b'"x"')
         self.nab.consider(DMM_KEY, self.clock.t)
