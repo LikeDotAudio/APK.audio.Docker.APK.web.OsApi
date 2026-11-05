@@ -64,6 +64,12 @@ def reading_commands(endpoints):
     return [c for c in out if not any(o is not c and norm(c[1]) < norm(o[1]) for o in out)]
 
 
+def split(name, q, fields):
+    """A stack as its single queries, each from the root, each landing on its own field's leaf."""
+    parts = [p.strip() for p in q.split(';')]
+    return [(name, p if p.startswith(('*', ':')) else ':' + p, [f]) for p, f in zip(parts, fields)]
+
+
 def is_unit(device):
     """A VISA unit (`visa/<Family>/<Model>/<Dev…>`), not a model-level or family-level key."""
     parts = device.split('/')
@@ -91,7 +97,7 @@ class Reader:
             return
         self.devices[device] = {'commands': commands, 'queue': [], 'inflight': None, 'sent': None,
                                 'next': now, 'last': {}, 'changed': False, 'rounds': 0, 'reads': 0,
-                                'failures': 0, 'in_row': 0, 'when': None, 'why': None, 'mode': 'active'}
+                                'failures': 0, 'in_row': 0, 'when': None, 'why': None, 'mode': 'active', 'split': 0}
 
     def tick(self, now):
         with self.rec.lock:
@@ -122,6 +128,14 @@ class Reader:
         name, q, fields = s['inflight']
         raw, error = env.get('raw'), env.get('error')
         answers = split_answers(raw) if raw is not None and not error else None
+        if answers is not None and 0 < len(answers) < len(fields) and len(fields) > 1:
+            # Answered SHORT: this unit (a 34401A on RS-232 behind a slow READ?) hands back
+            # the stack before its last answers arrive. Ask its queries one at a time from now on.
+            s['commands'] = [c for c in s['commands'] if c[1] != q] + split(name, q, fields)
+            s['split'] += 1
+            s['inflight'], s['queue'], s['why'] = None, [], f'answered {len(answers)} of {len(fields)}: asked alone now'
+            s['next'] = now
+            return True
         if answers is None or len(answers) != len(fields):
             why = str(error or (f'{len(answers)} answers to {len(fields)} fields' if answers is not None else 'no answer'))
             self._failed(device, s, now, why[:200])

@@ -94,6 +94,20 @@ class ReadAlways(unittest.TestCase):
         self.answer('+5.0;1;+4.998;+0.450')                               # the load came on
         self.assertEqual(self.reader.status()[PSU_KEY]['mode'], 'active')
 
+    def test_a_unit_that_answers_a_stack_short_is_asked_its_queries_alone(self):
+        self.rec.feed(f'{PSU}/Status', b'"online"', retained=True)
+        self.reader.tick(self.clock.t)
+        self.answer('+5.0')                                               # 1 of 4: the rest never came
+        self.reader.tick(self.clock.t)
+        self.assertEqual(self.writes()[-1], ':VOLT?', 'one at a time, from the root')
+        for raw in ('+5.0', '1', '+4.998'):
+            self.answer(raw)
+        self.assertEqual(self.writes()[-1], ':MEAS:CURR?')
+        self.answer('+0.120')
+        rig = self.rec.rigs[PSU_KEY]
+        self.assertEqual(json.loads(rig['Reading/module_settings/meas_current']), {'value': '+0.120', 'unit': 'A', 'command': ':MEAS:CURR?'})
+        self.assertEqual(self.reader.status()[PSU_KEY]['mode'], 'active')
+
     def test_a_unit_that_does_not_answer_backs_off_and_is_asked_again(self):
         self.rec.feed(f'{PSU}/Status', b'"online"', retained=True)
         self.reader.tick(self.clock.t)
