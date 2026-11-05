@@ -1,0 +1,304 @@
+# Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
+# MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
+"""gui_certificate.py against a simulated instrument: state, MIN/MAX, an error queue, *CLS."""
+
+import json
+import os
+import tempfile
+import unittest
+
+import gui_certificate as gc
+
+
+class FakeUnit:
+    """A tiny SCPI instrument. `limits` per header; anything unknown is -113."""
+
+    def __init__(self, serial='MY123', limits=None, enums=None, reject_cls=False):
+        self.state = {'VOLT': '1.0', 'FUNC': 'VOLT', 'OUTP': '0', 'BEEP': '1'}
+        self.limits = limits or {'VOLT': (0.0, 20.0)}
+        self.enums = enums or {'FUNC': ('VOLT', 'VOLT:AC', 'RES'), 'OUTP': ('0', '1'), 'BEEP': ('0', '1')}
+        self.errors, self.serial, self.reject_cls = [], serial, reject_cls
+        self.sent = []
+
+    def ask(self, command, timeout=None):
+        self.sent.append(command)
+        out = None
+        for part in command.split(';'):
+            out = self.one(part.strip())
+        if isinstance(out, dict):
+            return {'command': command, **out, 'elapsed_ms': 3}
+        return {'command': command, 'raw': out, 'elapsed_ms': 3} if out is not None else \
+            {'command': command, 'done': True, 'elapsed_ms': 3}
+
+    def one(self, c):
+        u = c.upper()
+        if u == '*IDN?':
+            return f'ACME,M1,{self.serial},1.2.3'
+        if u == ':SYSTEM:ERROR?':
+            return self.errors.pop(0) if self.errors else '+0,"No error"'
+        if u == '*CLS':
+            if not self.reject_cls:
+                self.errors.clear()
+            return None
+        if u == '*RST':
+            self.state.update({'VOLT': '0.0', 'OUTP': '0'})
+            return None
+        head, _, value = c.partition(' ')
+        head_u = head.upper().lstrip(':').rstrip('?')
+        if head_u not in self.state:
+            self.errors.append('-113,"Undefined header"')
+            return {'error': 'timed out'} if head.endswith('?') else None
+        if head.endswith('?'):
+            if value.upper() in ('MIN', 'MAX'):
+                if head_u not in self.limits:
+                    self.errors.append('-224,"Illegal parameter value"')
+                    return {'error': 'timed out'}
+                lo, hi = self.limits[head_u]
+                return repr(lo if value.upper() == 'MIN' else hi)
+            return self.state[head_u] if head_u != 'FUNC' else f'"{self.state[head_u]}"'
+        if head_u in self.limits:
+            lo, hi = self.limits[head_u]
+            if not lo <= float(value) <= hi:
+                self.errors.append('-222,"Data out of range"')
+                return None
+        if head_u in self.enums:
+            v = {'ON': '1', 'OFF': '0'}.get(value.upper(), value)
+            v = ''.join(ch for ch in v if not ch.islower()) or v       # SCPI takes the long form too
+            if v not in self.enums[head_u]:
+                self.errors.append('-224,"Illegal parameter value"')
+                return None
+            value = v
+        self.state[head_u] = value
+        return None
+
+
+API = {'model': 'M1', 'family': 'DMM', 'endpoints': {
+    'get': {'Read_IDN': {'scpi': '*IDN?', 'returns': {'type': 'STR'}},
+            'Get_Volt': {'scpi': 'VOLT?', 'returns': {'count': 1, 'type': 'NR3'}},
+            'Get_Error_Queue': {'scpi': ':SYSTem:ERRor?'}},
+    'set': {'Set_Volt': {'scpi': 'VOLT <value>', 'arg': {'kind': 'numeric', 'limits': 'query', 'min': 0, 'max': 20}},
+            'Set_Func': {'scpi': ':FUNC <value>', 'arg': {'kind': 'enum', 'values': ['VOLTage', 'VOLTage:AC', 'RESistance']}},
+            'Set_Outp': {'scpi': 'OUTP <state>', 'arg': {'kind': 'bool', 'values': ['OFF', 'ON']}},
+            'Set_Beep': {'scpi': 'BEEP <value>', 'arg': {'kind': 'bool', 'values': ['OFF', 'ON']}}},
+    'do': {'Reset_Device': {'scpi': '*RST'}, 'Calibrate': {'scpi': ':CAL:ALL'},
+           'Sanitize': {'scpi': ':SYSTem:SECurity:IMMediate'}, 'Lan_Restart': {'scpi': ':SYSTem:COMMunicate:LAN:UPDate'},
+           'Beep': {'scpi': ':SYSTem:BEEPer'}},
+    'set': {}}}
+API['endpoints']['set'] = {
+    'Set_Volt': {'scpi': 'VOLT <value>', 'arg': {'kind': 'numeric', 'limits': 'query', 'min': 0, 'max': 20}},
+    'Set_Func': {'scpi': ':FUNC <value>', 'arg': {'kind': 'enum', 'values': ['VOLTage', 'VOLTage:AC', 'RESistance']}},
+    'Set_Outp': {'scpi': 'OUTP <state>', 'arg': {'kind': 'bool', 'values': ['OFF', 'ON']}},
+    'Set_Beep': {'scpi': 'BEEP <value>', 'arg': {'kind': 'bool', 'values': ['OFF', 'ON']}},
+    'Set_Lan_Ip': {'scpi': ':SYSTem:COMMunicate:LAN:IPADdress <value>', 'arg': {'kind': 'string'}}}
+
+
+def frames(*commands):
+    fields = {f'f{i}': {'komand_handler': {'komand_type': v, 'command': c}} for i, (v, c) in enumerate(commands)}
+    return [('0_X/0_X.json', {'X': {'blocks': {'B': {'fields': fields}}}})]
+
+
+GUI = frames(('get', 'Get_Volt'), ('set', 'Set_Volt'), ('set', 'Set_Func'), ('set', 'Set_Outp'), ('do', 'Reset_Device'))
+DEVICE = {'type': 'DMM', 'model': 'M1', 'serial': 'MY123', 'write_topic': 'APK.audio/System/Protocols/visa/Device/DMM/M1/DevX/Write'}
+
+
+def run(unit, gui=GUI, api=API, roles=('metering', 'source'), **kw):
+    return gc.Run('M1_MY123', DEVICE, gui, api, list(roles), unit, sleep=lambda s: None, **kw).run()
+
+
+def named(cert, name):
+    return next(t for t in cert['tests'] if t['name'] == name)
+
+
+class GuiCertificateTest(unittest.TestCase):
+    def test_reads_only_the_commands_the_gui_drives(self):
+        self.assertEqual(gc.gui_commands(GUI), [('do', 'Reset_Device'), ('get', 'Get_Volt'), ('set', 'Set_Func'),
+                                                ('set', 'Set_Outp'), ('set', 'Set_Volt')])
+
+    def test_a_good_unit_is_partial_only_because_output_on_is_withheld(self):
+        unit = FakeUnit()
+        cert = run(unit)
+        self.assertEqual(named(cert, 'Set_Outp')['verdict'], 'withheld')
+        self.assertEqual(cert['verdict'], 'partial', [(t['name'], t['verdict'], t.get('why')) for t in cert['tests']])
+        self.assertNotIn('OUTP 1', unit.sent)
+        self.assertNotIn('OUTP ON', unit.sent)
+
+    def test_with_outputs_allowed_every_command_passes(self):
+        cert = run(FakeUnit(), allow_outputs=True)
+        self.assertEqual(cert['verdict'], 'certified', [(t['name'], t['verdict'], t.get('why')) for t in cert['tests']])
+
+    def test_mins_and_maxes_are_the_units_own_set_and_read_back(self):
+        unit = FakeUnit()
+        cert = run(unit, allow_outputs=True)
+        t = named(cert, 'Set_Volt')
+        self.assertEqual((t['range'], t['range_from']), ([0.0, 20.0], 'unit'))
+        self.assertIn('VOLT 0.0', unit.sent)
+        self.assertIn('VOLT 20.0', unit.sent)
+
+    def test_every_value_is_put_back(self):
+        unit = FakeUnit()
+        unit.state['VOLT'] = '3.3'
+        run(unit, allow_outputs=True)
+        self.assertEqual((unit.state['VOLT'], unit.state['FUNC'], unit.state['OUTP']), ('3.3', 'VOLT', '0'))
+
+    def test_an_sdk_range_the_metal_cannot_reach_fails(self):
+        cert = run(FakeUnit(limits={'VOLT': (0.0, 10.0)}), allow_outputs=True)
+        t = named(cert, 'Set_Volt')
+        self.assertEqual(t['verdict'], 'fail')
+        self.assertIn('SDK says it goes up to 20', t['why'])
+        self.assertEqual(cert['verdict'], 'failed')
+
+    def test_error_clearing_is_tested_and_a_cls_that_does_not_clear_fails(self):
+        self.assertEqual(named(run(FakeUnit(), allow_outputs=True), 'Error clearing')['verdict'], 'pass')
+        t = named(run(FakeUnit(reject_cls=True), allow_outputs=True), 'Error clearing')
+        self.assertEqual(t['verdict'], 'fail')
+        self.assertIn('*CLS did not clear', t['why'])
+
+    def test_a_gui_command_the_sdk_does_not_have_fails(self):
+        cert = run(FakeUnit(), gui=GUI + frames(('nab', 'Get_Meas_Pow')), allow_outputs=True)
+        t = named(cert, 'Get_Meas_Pow')
+        self.assertEqual(t['verdict'], 'fail')
+        self.assertIn('SDK has no such command', t['why'])
+
+    def test_a_reply_that_is_not_what_the_sdk_says_fails(self):
+        api = json.loads(json.dumps(API))
+        api['endpoints']['get']['Get_Volt']['returns'] = {'count': 1, 'type': 'NR1'}
+        t = named(run(FakeUnit(), api=api, allow_outputs=True), 'Get_Volt')
+        self.assertEqual(t['verdict'], 'fail')
+        self.assertIn('SDK says NR1', t['why'])
+
+    def test_calibration_is_never_run(self):
+        unit = FakeUnit()
+        cert = run(unit, gui=GUI + frames(('do', 'Calibrate')), allow_outputs=True)
+        self.assertEqual(named(cert, 'Calibrate')['verdict'], 'withheld')
+        self.assertNotIn(':CAL:ALL', unit.sent)
+
+    def test_only_status_trigger_and_reset_actions_are_ever_run(self):
+        unit = FakeUnit()
+        gui = GUI + frames(('do', 'Sanitize'), ('do', 'Lan_Restart'), ('do', 'Beep'), ('set', 'Set_Lan_Ip'))
+        cert = run(unit, gui=gui, allow_outputs=True)
+        for name in ('Sanitize', 'Lan_Restart', 'Beep', 'Set_Lan_Ip'):
+            self.assertEqual(named(cert, name)['verdict'], 'withheld', name)
+        self.assertFalse([c for c in unit.sent if 'SEC' in c.upper() or 'LAN' in c.upper() or 'BEEP' == c.upper().lstrip(':')[:4] and 'SYST' in c.upper()],
+                         'none of them was sent')
+        self.assertIn('*RST', unit.sent)
+
+    def test_a_stacked_answer_counts_its_semicolons(self):
+        self.assertEqual(gc.matches_returns('SIN;+1.0E+03;+1.0E-01;+0.0E+00;1', {'count': 5, 'type': 'NR3'})[0], True)
+
+    def test_the_wrong_unit_fails_identity(self):
+        t = named(run(FakeUnit(serial='OTHER'), allow_outputs=True), 'Identity')
+        self.assertEqual(t['verdict'], 'fail')
+
+    def test_a_role_no_passing_command_backs_fails(self):
+        gui = frames(('set', 'Set_Func'))
+        cert = run(FakeUnit(), gui=gui, roles=('metering',))
+        self.assertEqual(named(cert, 'SDK roles')['verdict'], 'fail')
+
+    def test_the_hour_is_waited_out_never_a_failure(self):
+        unit = FakeUnit()
+        real = unit.ask
+        held = {'n': 0}
+
+        def ask(command, timeout=None):
+            if command == 'VOLT? MAX' and held['n'] < 3:       # the bench shuts down mid-run
+                held['n'] += 1
+                return {'command': command, 'error': 'held: the hour — every instrument is shut down'}
+            return real(command)
+        unit.ask = ask
+        cert = run(unit, allow_outputs=True)
+        self.assertEqual(held['n'], 3)
+        self.assertEqual(named(cert, 'Set_Volt')['verdict'], 'pass')
+        self.assertEqual(cert['verdict'], 'certified')
+
+    def test_a_lost_answer_is_asked_once_more(self):
+        unit = FakeUnit()
+        real, lost = unit.ask, {'n': 0}
+
+        def ask(command, timeout=None):
+            if command == 'VOLT?' and not lost['n']:
+                lost['n'] = 1
+                return {'command': command, 'error': 'no reply within 40 s'}
+            return real(command)
+        unit.ask = ask
+        self.assertEqual(named(run(unit, allow_outputs=True), 'Get_Volt')['verdict'], 'pass')
+
+    def test_common_commands_do_not_prove_a_role(self):
+        api = json.loads(json.dumps(API))
+        api['endpoints']['get']['Get_Opc'] = {'scpi': '*OPC?', 'returns': {'type': 'NR1'}}
+        cert = run(FakeUnit(), gui=frames(('get', 'Get_Opc')), api=api, roles=('metering',))
+        self.assertEqual(named(cert, 'SDK roles')['verdict'], 'fail')
+
+    def test_enum_readback_in_short_form_matches(self):
+        self.assertTrue(gc.same_value('VOLTage:AC', '"VOLT:AC"', 'enum'))
+        self.assertTrue(gc.same_value('ON', '1', 'bool'))
+        self.assertFalse(gc.same_value('RESistance', '"VOLT"', 'enum'))
+        self.assertTrue(gc.same_value('20.0', '+2.00000000E+01', 'numeric'))
+
+    def test_the_page_renders(self):
+        page = gc.render_html(run(FakeUnit(), allow_outputs=True))
+        self.assertIn('CERTIFIED', page)
+        self.assertIn('VOLT 20.0', page)
+
+
+class FakePanels:
+    def __init__(self):
+        self.device = dict(DEVICE)
+        self.gui = GUI
+
+    def console(self, key):
+        return (self.device, self.gui) if key == 'M1_MY123' else None
+
+
+class BookTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        lib = os.path.join(self.dir.name, 'lib')
+        os.makedirs(os.path.join(lib, 'INSTRUMENT.DMM', 'M1'))
+        with open(os.path.join(lib, 'INSTRUMENT.DMM', 'M1', 'M1.api.json'), 'w') as fh:
+            json.dump(API, fh)
+        with open(os.path.join(lib, 'INSTRUMENT.DMM', 'thing.json'), 'w') as fh:
+            json.dump({'roles': ['metering']}, fh)
+        self.panels = FakePanels()
+        self.unit = FakeUnit()
+        self.book = gc.Book(database=os.path.join(self.dir.name, 'c.sqlite'), panels=self.panels, library=lib,
+                            link_factory=lambda topic: self.unit).open()
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def certify(self, **kw):
+        _status, err = self.book.start('M1_MY123', **kw)
+        self.assertIsNone(err)
+        while 'M1_MY123' in self.book.runs:
+            pass
+
+    def test_locked_until_certified_then_unlocked_until_the_gui_changes(self):
+        self.assertEqual(self.book.status('M1_MY123')['why'], 'never certified')
+        self.certify(allow_outputs=True)
+        self.assertTrue(self.book.status('M1_MY123')['valid'])
+        self.panels.gui = GUI + frames(('get', 'Read_IDN'))
+        self.assertEqual(self.book.status('M1_MY123')['why'], 'the GUI changed since it was certified')
+
+    def test_another_unit_in_the_same_slot_is_locked(self):
+        self.certify(allow_outputs=True)
+        self.panels.device = dict(DEVICE, serial='SOMEONE-ELSE')
+        self.assertFalse(self.book.status('M1_MY123')['valid'])
+
+    def test_a_failed_certificate_stays_locked_and_raises_red_flags(self):
+        flagged = []
+        self.book.flags = type('F', (), {'flag': lambda _s, *a: flagged.append(a)})()
+        self.unit.limits = {'VOLT': (0.0, 5.0)}
+        self.certify(allow_outputs=True)
+        st = self.book.status('M1_MY123')
+        self.assertFalse(st['valid'])
+        self.assertEqual(st['verdict'], 'failed')
+        self.assertTrue(any('Set_Volt' in a[3]['why'] for a in flagged))
+
+    def test_a_panel_that_is_not_visa_cannot_be_certified(self):
+        self.panels.device = {'type': 'Speaker', 'write_topic': 'APK.audio/System/Protocols/chromecast/Device/X/Write'}
+        _s, err = self.book.start('M1_MY123')
+        self.assertIn('not a VISA instrument', err)
+
+
+if __name__ == '__main__':
+    unittest.main()

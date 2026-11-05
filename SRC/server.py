@@ -125,6 +125,7 @@ from osapi import routes_network  # noqa: E402,F401 — netbox, config, candidat
 from osapi import routes_captures  # noqa: E402,F401 — /api/captures*: what the recorder kept
 from osapi import routes_qualified  # noqa: E402,F401 — /api/os/captures/qualified: what a GRAB is compiled from
 from osapi import routes_red_flags  # noqa: E402,F401 — /api/os/captures/red-flags: failed/slow VISA tickets
+from osapi import routes_certificates  # noqa: E402,F401 — /api/os/certificates: no instrument GUI used until it passes
 from osapi import routes_capture_setups  # noqa: E402,F401 — /api/captures/setup*: what a recording device is set to, named and for
 from osapi import routes_stepper  # noqa: E402,F401 — /api/os/stepper: the generator sets the tone, the rest catch up
 from osapi.routes_gantt import put_project  # noqa: E402

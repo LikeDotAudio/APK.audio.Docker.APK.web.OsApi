@@ -79,6 +79,26 @@ flushes on `rig_every_s`: a `rigs` row per due, changed device, and the retained
 gateway already forward; readers: OS `Recording/`, `TimeLine/observations`, `Header/attention`.
 Tests: `capture_recorder_test.py`.
 
+GUI certificates (`gui_certificate.py`, SQLite `/data/captures/certificates.sqlite`): no
+instrument GUI is used until its unit has passed. The commands a panel drives (`komand_handler`
+in the frames `device_panels` mirrors) are looked up in the model's SDK
+(`INSTRUMENT.<family>/<Model>/<Model>.api.json`) and run on the unit over the VISA plugin's
+`/Write` → `/Reply`: identity (*IDN? names the bound serial), error clearing (an unknown
+command reported, *CLS clears, queue reads 0), every get/nab parsed as the SDK's `returns`,
+every set at the unit's own MIN and MAX (`<header>? MIN|MAX`) and read back — the SDK's range
+must fit inside the unit's — every enum value, and actions from an ALLOWLIST only (status, trigger,
+*RST; nothing touching calibration, security, comms, files or memory is ever sent, set or action),
+and thing.json's roles each backed by a passing command. Output/input states are switched off
+for the sweep; switching one on is withheld unless `allow_outputs`. Every value is put back.
+Verdict `certified` / `partial` (something withheld or not exercisable) / `failed` (each
+failure also a red-flag ticket, `gui_certificate_failed`). Valid while serial, GUI command list
+and SDK file are unchanged, for `valid_days`. `osapi/routes_certificates.py`:
+`GET /api/os/certificates` (the shell's gate), `POST /api/os/certify {slug, allow_outputs}`,
+`GET /api/os/certify?slug=` (progress), `GET /api/os/certificate?slug=&as=html` (the printable
+certificate). The shell (OS `Apps/Frames/bus-panels`) grafts a VISA panel without a valid
+certificate as gated frames; `split-panes` draws the certificate card (Test this GUI) instead
+of the engine. Tests: `gui_certificate_test.py`, `bus-panels.test.js`.
+
 Red flags (`red_flags.py`, beside it, own SQLite `/data/captures/red_flags.sqlite`): one paho
 session hears `System/Protocols/visa/Device/#`; a `/Reply` carrying PLUGIN.VISA's `red_flag`
 (a command that failed, or ran past `slow_command_ms` / `slow_bulk_command_ms`) opens a ticket

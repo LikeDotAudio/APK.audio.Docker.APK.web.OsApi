@@ -56,6 +56,7 @@ class DevicePanels:
         self.host, self.port = host, port
         self.lock = threading.Lock()
         self.folders = {}           # key -> console folder name written for it
+        self.devices = {}           # key -> the panel's `device` block (type, model, resource, write_topic, serial)
         self.client = None
         self.error = None
         os.makedirs(self.directory, exist_ok=True)
@@ -96,6 +97,7 @@ class DevicePanels:
             return
         with self.lock:
             old = self.folders.pop(key, None)
+            self.devices.pop(key, None)
             if old:
                 shutil.rmtree(os.path.join(self.directory, old), ignore_errors=True)
             if not isinstance(doc, dict):
@@ -115,6 +117,26 @@ class DevicePanels:
                 with open(path, 'w', encoding='utf-8') as fh:
                     json.dump(frame.get('content'), fh, indent=2)
             self.folders[key] = folder
+            if isinstance(doc.get('device'), dict):
+                self.devices[key] = dict(doc['device'])
+
+    def console(self, key):
+        """(device block, [(frame path, content)]) of one live panel, or None. For gui_certificate."""
+        with self.lock:
+            folder, device = self.folders.get(key), self.devices.get(key)
+        if not folder or device is None:
+            return None
+        base = os.path.join(self.directory, folder)
+        frames = []
+        for here, _dirs, files in os.walk(base):
+            for name in sorted(files):
+                path = os.path.join(here, name)
+                try:
+                    with open(path, encoding='utf-8') as fh:
+                        frames.append((os.path.relpath(path, base), json.load(fh)))
+                except (OSError, ValueError):
+                    continue
+        return device, sorted(frames, key=lambda f: f[0])
 
 
 PANELS = DevicePanels()
