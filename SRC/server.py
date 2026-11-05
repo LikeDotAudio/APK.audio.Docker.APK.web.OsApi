@@ -123,9 +123,10 @@ from osapi import routes_instruments  # noqa: E402,F401 — komands, the instrum
 from osapi import routes_bench  # noqa: E402,F401 — devices, sweep, chime, groups, poke, machine
 from osapi import routes_network  # noqa: E402,F401 — netbox, config, candidates, netgear
 from osapi import routes_captures  # noqa: E402,F401 — /api/captures*: what the recorder kept
-from osapi import routes_red_flags  # noqa: E402,F401 — /api/os/captures/red-flags: failed/slow VISA tickets
 from osapi import routes_qualified  # noqa: E402,F401 — /api/os/captures/qualified: what a GRAB is compiled from
+from osapi import routes_red_flags  # noqa: E402,F401 — /api/os/captures/red-flags: failed/slow VISA tickets
 from osapi import routes_capture_setups  # noqa: E402,F401 — /api/captures/setup*: what a recording device is set to, named and for
+from osapi import routes_stepper  # noqa: E402,F401 — /api/os/stepper: the generator sets the tone, the rest catch up
 from osapi.routes_gantt import put_project  # noqa: E402
 from osapi.routes_manager import MANAGER_MOUNT, proxy_to_manager  # noqa: E402
 from osapi.routes_discovery import DISCOVERY_MOUNT, proxy_to_discovery  # noqa: E402
@@ -993,6 +994,9 @@ def main():
               f'(rigs every {state["rig_every_s"]:g}s, kept {state["keep_days"]:g} days)')
     else:
         print('    Captures    : off — nothing the bench reads is kept')
+
+    if routes_stepper.tone_stepper is not None and capture_recorder and not args.no_captures:
+        print(f'    Stepper     : {routes_stepper.tone_stepper.start()}')
 
     if routes_red_flags.red_flags is not None and not args.no_captures:
         state = routes_red_flags.red_flags.start()
