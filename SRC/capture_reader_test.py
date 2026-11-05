@@ -126,6 +126,17 @@ class ReadAlways(unittest.TestCase):
         self.reader.tick(self.clock.t)
         self.assertEqual(len(self.writes()), 2, 'asked again after its back-off')
 
+    def test_a_unit_with_nothing_connected_waits_the_longest_at_once(self):
+        self.rec.feed(f'{PSU}/Status', b'"online"', retained=True)
+        self.reader.tick(self.clock.t)
+        self.answer(error='bounced: no connected resource for this device right now')
+        self.clock.t += 60
+        self.reader.tick(self.clock.t)
+        self.assertEqual(len(self.writes()), 1, 'not asked again a minute later')
+        self.clock.t += rd.NAB_MAX_BACKOFF_S
+        self.reader.tick(self.clock.t)
+        self.assertEqual(len(self.writes()), 2, 'but asked again after the longest wait')
+
     def test_model_and_family_keys_are_never_asked(self):
         self.rec.feed(f'{P}/visa/Device/Power/66104A/Status', b'"online"', retained=True)
         self.reader.tick(self.clock.t)

@@ -309,6 +309,10 @@ class Reader:
         s['why'] = why
         s['mode'] = 'backing off'
         s['next'] = now + min(NAB_MAX_BACKOFF_S, self.active * 2 ** s['in_row'])
+        if why.startswith('bounced'):
+            # The plugin says nothing is connected (a simulated unit, a port gone):
+            # unreachable is dead — the longest wait at once, asked again after it.
+            s['next'] = now + NAB_MAX_BACKOFF_S
 
     def _land(self, device, leaves, command, now):
         rec = self.rec
