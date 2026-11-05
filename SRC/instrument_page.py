@@ -8,6 +8,7 @@ are the ONE box in the rack, named the way its container is labelled:
 
     GET  /api/instrument/status?protocol=visa&resource=ASRL/dev/ttyUSB0::INSTR
     GET  /api/instrument/gui?protocol=…&resource=…&model=…&family=…
+    GET  /api/instrument/panel?model=33210A -> the panels presented for that model
     POST /api/instrument/send   {protocol, resource, command}
 
 GENERIC ON PURPOSE. Nothing here knows a model. The box is found by the one
@@ -47,6 +48,7 @@ def _tunable(key):
 BROKER_HOST = bus.BROKER_HOST
 BROKER_PORT = bus.BROKER_PORT
 PROTOCOLS_ROOT = os_topics.PROTOCOLS_ROOT
+PANELS_ROOT = os_topics.PANELS_ROOT
 RETAINED_WAIT_S = _tunable('retained_wait_s')
 BROKER_ACK_S = _tunable('broker_ack_s')
 
@@ -140,6 +142,30 @@ def find(protocol, resource, model=''):
         return loose
     return None, (f'no retained document under {PROTOCOLS_ROOT}/{protocol}/Device/ '
                   f'carries resource {resource}')
+
+
+def panels(model):
+    """Every panel presented for one model, as the devices present it.
+
+    The retained `Gui/Panels/<key>` documents (instruments/present.rs) whose
+    `device.model` is `model`, unchanged. A softapp opened outside the OS shell
+    has no broker of its own on the portal (:8080 carries no `/mqtt`), so the
+    Touch Panel Builder asks here for the panel to start from; which of the
+    boxes is the one it was linked from it decides itself (serial, then
+    resource — never the IP alone). None presented is an empty list, not an error.
+    """
+    model = str(model or '').strip()
+    if not model:
+        return {'error': 'model is required', 'panels': []}, 400
+    found = []
+    for topic, text in sorted(_collect(f'{PANELS_ROOT}/+', RETAINED_WAIT_S).items()):
+        try:
+            doc = json.loads(text) if text.strip() else None
+        except ValueError:
+            continue
+        if isinstance(doc, dict) and (doc.get('device') or {}).get('model') == model:
+            found.append(doc)
+    return {'model': model, 'topic': f'{PANELS_ROOT}/+', 'panels': found}, 200
 
 
 def status(protocol, resource, model=''):

@@ -27,6 +27,7 @@ spelling the shell uses so the WebPortal gateway can route it here):
                                 with no model, the catalogue of every model held
   GET  /api/instrument/status -> one discovered box, by &protocol= &resource=
   GET  /api/instrument/gui   -> a bare page to drive that one box (instrument_page)
+  GET  /api/instrument/panel -> the panels presented for one model (&model=), off the bus
   POST /api/instrument/send  -> one command on that box's Write topic, reply off Read
   GET  /api/engine/scripts   -> ordered widget-engine script manifest
   GET  /api/fs?path=X        -> real filesystem listing for the Folder Navigator

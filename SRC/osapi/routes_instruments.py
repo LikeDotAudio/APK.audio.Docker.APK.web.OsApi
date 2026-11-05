@@ -57,6 +57,14 @@ def get_instrument_page(self, path, qs):
     return
 
 
+@GET.route('/api/instrument/panel')
+def get_instrument_panel(self, path, qs):
+    if not instrument_page:
+        return self.send_json({'error': 'the instrument page module is not available'}, 501)
+    body, status = instrument_page.panels((qs.get('model') or [''])[0])
+    return self.send_json(body, status)
+
+
 @POST.route('/api/instrument/send')
 def post_instrument_send(self, path, payload):
     if not instrument_page:
