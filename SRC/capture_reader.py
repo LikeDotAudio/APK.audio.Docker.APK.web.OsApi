@@ -16,6 +16,16 @@ meter's `FUNC?;:READ?`, a load's `MODE?;:MEAS:VOLT?;:MEAS:CURR?;:MEAS:POW?`.
 A bare `MEAS:DIOD?` declares no fields and is never asked: on a DMM it would
 switch the function the person set. Settings stay the Nabber's (NAB ALL / GRAB).
 
+ONLY QUALIFIED (owner, 2026-11-04 — "this is beeping like nuts… once qualified we
+need to include it"): nothing is stacked blind. Each query of a stack is first
+asked ALONE, once per MODEL (one unit of a model learns at a time, one lesson a
+second), and its outcome kept in `nab_known` beside NAB ALL's — a WINNER (it
+answered) or a LOSER (the instrument refused, -113 …) — so
+/api/os/captures/qualified shows both. A query won on any unit of the model is
+qualified for all of them. Only then is the stack asked; a stack with a loser in
+it asks its winners one at a time, and a loser is never asked again. A silence
+rules nothing out (unreachable is not a refusal): backed off, asked later.
+
 WHEN — always, on two cadences: a round whose answers changed is ACTIVE and the
 next comes `read_active_every_s` later; a round that read the same is IDLE and
 the next comes `read_idle_every_s` later. Never stopped. A unit that does not
@@ -70,6 +80,17 @@ def split(name, q, fields):
     return [(name, p if p.startswith(('*', ':')) else ':' + p, [f]) for p, f in zip(parts, fields)]
 
 
+def norm(query):
+    """A query as nab_known keeps it: no spaces, upper-case, from the root (`:MEAS:VOLT?`, `*IDN?`)."""
+    q = ''.join(str(query).split()).upper()
+    return q if q.startswith(('*', ':')) else ':' + q
+
+
+def model_of(device):
+    """`visa/<Family>/<Model>` — the units of one model share what they qualified."""
+    return '/'.join(device.split('/')[:3])
+
+
 def is_unit(device):
     """A VISA unit (`visa/<Family>/<Model>/<Dev…>`), not a model-level or family-level key."""
     parts = device.split('/')
@@ -87,6 +108,43 @@ class Reader:
         self.timeout = READ_TIMEOUT_S if timeout is None else timeout
         self.devices = {}
         self.none = set()
+        self.learning = {}               # model -> the one unit learning for it right now
+
+    # -- what is qualified: the bench's own evidence, the table NAB ALL keeps (nab_known)
+    def verdicts(self, device):
+        """{query: True (won on any unit of this model) | False (refused, won on none)}."""
+        out = {}
+        for q, ok, why in self.rec.query('SELECT command, ok, why FROM nab_known WHERE device LIKE ?',
+                                         (model_of(device) + '/%',)):
+            q = norm(q)
+            if ok:
+                out[q] = True
+            elif str(why or '').startswith('refused') and out.get(q) is not True:
+                out[q] = False
+        return out
+
+    def _plan(self, device, s, now):
+        """The next round: one unqualified query ALONE (learning, once per model), else the
+        qualified stacks — a stack with a loser in it asks its winners one at a time."""
+        v = self.verdicts(device)
+        model = model_of(device)
+        unknown = [p for c in s['commands'] for p in split(*c) if norm(p[1]) not in v]
+        if unknown:
+            holder = self.learning.get(model)
+            if holder not in (None, device) and self.devices.get(holder, {}).get('inflight'):
+                return []                    # another unit of this model is learning it right now
+            self.learning[model] = device
+            return [(unknown[0][0], unknown[0][1], None)]
+        self.learning.pop(model, None)
+        queue = []
+        for c in s['commands']:
+            singles = split(*c)
+            good = [x for x in singles if v.get(norm(x[1]))]
+            if len(good) == len(singles):
+                queue.append(c)
+            else:
+                queue.extend(good)           # the losers are never asked again
+        return queue
 
     def consider(self, device, now):
         if device in self.devices or device in self.none or not is_unit(device):
@@ -97,7 +155,8 @@ class Reader:
             return
         self.devices[device] = {'commands': commands, 'queue': [], 'inflight': None, 'sent': None,
                                 'next': now, 'last': {}, 'changed': False, 'rounds': 0, 'reads': 0,
-                                'failures': 0, 'in_row': 0, 'when': None, 'why': None, 'mode': 'active', 'split': 0}
+                                'failures': 0, 'in_row': 0, 'when': None, 'why': None, 'mode': 'active', 'split': 0,
+                                'learned': 0}
 
     def tick(self, now):
         with self.rec.lock:
@@ -109,8 +168,11 @@ class Reader:
                 self._failed(device, s, now, 'no reply')
             if s['inflight'] is None and now >= s['next']:
                 if not s['queue']:
-                    s['queue'] = list(s['commands'])
+                    s['queue'] = self._plan(device, s, now)
                     s['changed'] = False
+                if not s['queue']:
+                    s['next'] = now + 1          # waiting on another unit's lesson
+                    continue
                 self._send(device, s, now)
 
     def _send(self, device, s, now):
@@ -127,6 +189,8 @@ class Reader:
             return False
         name, q, fields = s['inflight']
         raw, error = env.get('raw'), env.get('error')
+        if fields is None:
+            return self._lesson(device, s, q, env, now)
         answers = split_answers(raw) if raw is not None and not error else None
         if answers is not None and 0 < len(answers) < len(fields) and len(fields) > 1:
             # Answered SHORT: this unit (a 34401A on RS-232 behind a slow READ?) hands back
@@ -158,6 +222,28 @@ class Reader:
         s['next'] = now + (self.active if s['changed'] else self.idle)
         return True
 
+    def _lesson(self, device, s, q, env, now):
+        """One query asked alone: a WINNER (it answered) or a LOSER (the instrument said why),
+        kept in nab_known so /api/os/captures/qualified shows it and it is never asked blind again.
+        A silence rules nothing out: backed off, asked again later."""
+        refused = env.get('instrument_errors')
+        if env.get('raw') is not None and not env.get('error'):
+            ok, why = True, None
+        elif isinstance(refused, list) and refused:
+            ok, why = False, ('refused: ' + ' | '.join(map(str, refused)))[:200]
+        else:
+            self._failed(device, s, now, str(env.get('error') or 'no answer')[:200])
+            return True
+        with self.rec.lock:
+            if self.rec.db is not None:
+                self.rec.db.execute('INSERT OR REPLACE INTO nab_known VALUES (?,?,?,?,?)', (device, norm(q), int(ok), why, now))
+                self.rec.db.commit()
+        s['inflight'], s['in_row'], s['learned'] = None, 0, s['learned'] + 1
+        s['why'] = None if ok else f'{q} lost: {why}'
+        s['mode'] = 'learning'
+        s['next'] = now + 1                  # one lesson a second: a loser beeps once, not in a burst
+        return True
+
     def _failed(self, device, s, now, why):
         s['inflight'], s['queue'] = None, []
         s['failures'] += 1
@@ -185,6 +271,6 @@ class Reader:
         return {d: {'commands': [c[1] for c in s['commands']], 'mode': s['mode'],
                     'every_s': self.active if s['mode'] == 'active' else self.idle if s['mode'] == 'idle'
                     else min(NAB_MAX_BACKOFF_S, self.active * 2 ** s['in_row']),
-                    'rounds': s['rounds'], 'reads': s['reads'], 'failures': s['failures'],
+                    'rounds': s['rounds'], 'reads': s['reads'], 'failures': s['failures'], 'learned': s['learned'],
                     'last': s['when'], 'why': s['why']}
                 for d, s in self.devices.items()}

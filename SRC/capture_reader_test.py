@@ -50,6 +50,8 @@ class ReadAlways(unittest.TestCase):
         self.rec, self.sent, self.clock = recorder()
         self.reader = rd.Reader(self.rec, library=psu_library(), active=5, idle=30, timeout=10)
         self.rec.reader = self.reader
+        for q in (':VOLT?', ':OUTP?', ':MEAS:VOLT?', ':MEAS:CURR?'):     # the bench qualified these
+            self.rec.db.execute('INSERT INTO nab_known VALUES (?,?,?,?,?)', ('visa/Power/66104A/Dev730-5', q, 1, None, 0))
 
     def writes(self):
         return [p for t, p, r in self.sent if t.endswith('/Write')]
@@ -122,6 +124,57 @@ class ReadAlways(unittest.TestCase):
         self.rec.feed(f'{P}/visa/Device/Power/66104A/Status', b'"online"', retained=True)
         self.reader.tick(self.clock.t)
         self.assertEqual(self.writes(), [])
+
+
+class OnlyQualified(unittest.TestCase):
+    def setUp(self):
+        self.rec, self.sent, self.clock = recorder()
+        self.reader = rd.Reader(self.rec, library=psu_library(), active=5, idle=30, timeout=10)
+        self.rec.reader = self.reader
+        self.rec.feed(f'{PSU}/Status', b'"online"', retained=True)
+
+    def writes(self):
+        return [p for t, p, r in self.sent if t.endswith('/Write')]
+
+    def answer(self, raw=None, refused=None, topic=PSU):
+        env = {'command': self.writes()[-1]}
+        env.update({'raw': raw} if not refused else {'error': 'timeout', 'instrument_errors': refused})
+        self.rec.feed(f'{topic}/Reply', json.dumps(env).encode())
+
+    def test_nothing_unqualified_is_stacked_each_query_is_learned_alone_winners_and_losers_kept(self):
+        self.reader.tick(self.clock.t)
+        self.assertEqual(self.writes(), [':VOLT?'], 'a lesson: one query, alone')
+        self.answer('+5.0')
+        for raw in (None, '+4.998', '+0.120'):
+            self.clock.t += 1
+            self.reader.tick(self.clock.t)
+            if raw is None:
+                self.answer(refused=['-113,"Undefined header"'])            # :OUTP? loses
+            else:
+                self.answer(raw)
+        self.assertEqual(self.writes(), [':VOLT?', ':OUTP?', ':MEAS:VOLT?', ':MEAS:CURR?'], 'one lesson a second')
+        rows = dict((q, ok) for q, ok in self.rec.query('SELECT command, ok FROM nab_known'))
+        self.assertEqual(rows, {':VOLT?': 1, ':OUTP?': 0, ':MEAS:VOLT?': 1, ':MEAS:CURR?': 1}, 'the qualified table shows them')
+        self.clock.t += 1
+        self.reader.tick(self.clock.t)
+        self.assertEqual(self.writes()[-1], ':VOLT?', 'the stack with a loser in it: its winners, one at a time')
+        self.answer('+5.0')
+        self.assertEqual(self.writes()[-1], ':MEAS:VOLT?', ':OUTP? is never asked again')
+        self.answer('+4.998')
+        self.answer('+0.120')
+        self.assertEqual(json.loads(self.rec.rigs[PSU_KEY]['Reading/module_settings/meas_current'])['value'], '+0.120')
+        self.assertNotIn('Reading/module_settings/output', self.rec.rigs[PSU_KEY])
+
+    def test_a_query_won_on_one_unit_is_qualified_for_its_model(self):
+        self.rec.db.execute('INSERT INTO nab_known VALUES (?,?,?,?,?)', ('visa/Power/66104A/Dev730-9', ':VOLT?', 1, None, 0))
+        self.reader.tick(self.clock.t)
+        self.assertEqual(self.writes(), [':OUTP?'], 'only what no unit of this model answered yet')
+
+    def test_two_units_of_one_model_do_not_learn_at_once(self):
+        other = f'{P}/visa/Device/Power/66104A/Dev730-6'
+        self.rec.feed(f'{other}/Status', b'"online"', retained=True)
+        self.reader.tick(self.clock.t)
+        self.assertEqual(len(self.writes()), 1, 'one lesson in flight per model')
 
 
 class GrabWhileIdle(unittest.TestCase):
