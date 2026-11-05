@@ -11,6 +11,8 @@
     GET /api/captures/timeline?since=&match=&readings=1   every device's rig times, for the Recording display
     GET /api/captures/screens?device=&since=&until=   a device's screen shots
     GET /api/captures/screen?sha=&as=png         the picture itself (as=png converts a TIFF)
+    GET /api/captures/peak?since=&until=&device=&points=&all=1   the recordings as a Scanalyzer
+                                                 corpus: one .PEAK record per recorded leaf (capture_peak.py)
 
 Under /api/os/ because the portal (:8080) and the gateway already forward that
 prefix to OsApi; /api/captures* answers the same on OsApi itself.
@@ -218,3 +220,28 @@ def get_capture_screen(self, path, qs):
     if getattr(self, 'head_sink', None) is None:
         self.wfile.write(body)
     return None
+
+
+@GET.route('/api/os/captures/peak', '/api/captures/peak')
+def get_capture_peak(self, path, qs):
+    """Everything recorded, as `.PEAK` records the Scanalyzer opens as a corpus (capture_peak.py).
+
+    Default: every device that reports data (what the Recording page draws), over all
+    that is kept. `all=1` adds every other device the rigs hold; `device=` one device
+    (or a key prefix); `points=` buckets per numeric series (default 48, at most 2000).
+    """
+    rec = _recorder(self)
+    if rec is None:
+        return None
+    import capture_peak
+    try:
+        points = max(2, min(2000, int(_arg(qs, 'points', '48'))))
+    except ValueError:
+        points = 48
+    try:
+        body = capture_peak.export(rec.database, since=_time(qs, 'since', 0), until=_time(qs, 'until', None),
+                                   device=_arg(qs, 'device'), points=points,
+                                   readings_only=_arg(qs, 'all') not in ('1', 'true', 'yes'))
+    except Exception as err:  # noqa: BLE001 — no database yet, or it is being replaced
+        return self.send_json({'error': f'the recordings could not be read: {err}', 'records': []}, 503)
+    return self.send_json(body)
