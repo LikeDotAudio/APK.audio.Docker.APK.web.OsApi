@@ -9,8 +9,9 @@ two recorded nothing: nothing ever asked them, because the recorder only polled
 a device that had already sent a reading.
 
 WHAT IS ASKED — the model's own library file says, not a list here: every `nab`
-endpoint that is verified (`unverified` false), takes no argument, is a query,
-and DECLARES ITS FIELDS (`returns.fields`, one per answer). Those are the
+endpoint that takes no argument, is not retired, is queries only, and DECLARES
+ITS FIELDS (`returns.fields`, one per answer) — `unverified` ones too, because the
+bench verifies each query alone before any stack is asked (ONLY QUALIFIED, below). Those are the
 hand-written readback stacks — a supply's `MEAS:VOLT?;:MEAS:CURR?` (V, A), a
 meter's `FUNC?;:READ?`, a load's `MODE?;:MEAS:VOLT?;:MEAS:CURR?;:MEAS:POW?`.
 A bare `MEAS:DIOD?` declares no fields and is never asked: on a DMM it would
@@ -56,7 +57,8 @@ def reading_commands(endpoints):
     for name, ep in ((endpoints or {}).get('nab') or {}).items():
         q = str(ep.get('scpi_fast') or ep.get('scpi') or '').strip()
         fields = (ep.get('returns') or {}).get('fields') or []
-        if not q.endswith('?') or '<' in q or ep.get('args') or ep.get('unverified') is not False:
+        # `unverified` is not a bar: the bench verifies — each query is qualified alone first (below)
+        if not q.endswith('?') or '<' in q or ep.get('args') or ep.get('retired'):
             continue
         if not fields or not all(isinstance(f, dict) and f.get('name') for f in fields):
             continue

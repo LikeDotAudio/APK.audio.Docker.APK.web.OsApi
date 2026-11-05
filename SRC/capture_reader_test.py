@@ -38,6 +38,7 @@ def psu_library():
             'module_settings': ep('VOLT?;:OUTP?;:MEAS:VOLT?;:MEAS:CURR?', [('set_voltage', 'V'), ('output', ''), ('meas_voltage', 'V'), ('meas_current', 'A')]),
             'Math_Stats': ep(':MEAS:SOUR FUNC;:MEAS:VPP?', [('vpp', 'V')]),          # SETS the source: never polled
             'Get_Measure_Diode': ep('MEAS:DIOD?', unverified=True),                   # no fields: never polled
+            'Old_Way': dict(ep('MEAS:ALL?', [('all', '')]), retired=True),             # retired: never polled
             'Read_Channel': ep('INST:NSEL <chan>;MEAS:VOLT?', [('voltage', 'V')]),    # takes an argument
         },
         'do': {'Do_System_Remote': {'scpi': 'SYSTem:REMote', 'scpi_fast': 'SYST:REM', 'args': []}}}}
@@ -66,6 +67,10 @@ class ReadAlways(unittest.TestCase):
         cmds = rd.reading_commands(cr.model_endpoints(self.reader.library, PSU_KEY))
         self.assertEqual([c[1] for c in cmds], ['VOLT?;:OUTP?;:MEAS:VOLT?;:MEAS:CURR?'],
                          'Get_Values is inside module_settings; a set, a field-less MEAS and an argument are never asked')
+
+    def test_an_unverified_stack_is_a_candidate_the_bench_verifies_it_query_by_query(self):
+        cmds = rd.reading_commands({'nab': {'Not_Yet': ep(':OUTP:PROT?;:VOLT:PROT?', [('ocp', ''), ('ovp', 'V')], unverified=True)}})
+        self.assertEqual([c[1] for c in cmds], [':OUTP:PROT?;:VOLT:PROT?'])
 
     def test_a_supply_that_never_sent_a_reading_is_asked_volts_and_amps(self):
         self.rec.feed(f'{PSU}/Status', b'"online"', retained=True)      # seen, silent
