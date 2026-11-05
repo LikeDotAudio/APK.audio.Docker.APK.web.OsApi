@@ -79,6 +79,18 @@ flushes on `rig_every_s`: a `rigs` row per due, changed device, and the retained
 gateway already forward; readers: OS `Recording/`, `TimeLine/observations`, `Header/attention`.
 Tests: `capture_recorder_test.py`.
 
+**Setups — what a recording device is set to, named and for** (`capture_setups.py`,
+`osapi/routes_capture_setups.py`). A number alone is not a measurement, so the first time a device
+records readings, OS `Recording/setup-ask.js` asks the person its name, what they are doing with it
+(or that there is no test yet), which of its reported leaves are settings, and each reading's unit.
+`GET /api/os/captures/asks` lists the devices recording readings within the trust window (5 min)
+with their leaves (`steady`: unchanged between the last two rigs, the default for "a setting") and a
+state — `new` (no setup), `changed` (a confirmed setting now reads differently), `ok`;
+`POST /api/os/captures/setup` keeps the answer, timestamped, in `setups.sqlite` beside the recorder's
+database; `GET …/setup?device=&ts=` is the setup in force at a moment, `…/setups` the history. The
+Recording rig table shows a unit the device did not say from the setup. Tests:
+`capture_setups_test.py`, and the round trip in `http_routes_test.py`.
+
 ## Route spellings
 
 | Canonical | Also answers | Status |

@@ -83,6 +83,13 @@ short form of this page.
     sender (that would be another 46 MB replay to every `System/#` subscriber). Retention is a
     measured tunable (`[captures]`: ~210 reads/s here, so reads keep 2 days, rigs 7).
 
+15. **A reading is not a measurement until someone has said what it is** (owner, 2026-11-04). A
+    device found recording readings is asked about before its numbers are trusted: its name, what
+    it is being used for (or "no test yet"), what it is set to, and the unit of each reading
+    (`capture_setups.py`, `Recording/setup-ask.js`). The answer is kept with its time and never
+    rewritten — a new answer starts from its own moment — and the person is asked again only when
+    a setting they confirmed reads differently, not when a reading moves.
+
 ## Where the code breaks a principle
 
 - **Host work stays host-side, by design** (owner, 2026-10-30). On bare metal the `netgear-cli

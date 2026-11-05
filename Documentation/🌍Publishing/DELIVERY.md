@@ -48,6 +48,14 @@ No CI in this repo (no `.github/`), on purpose: `SRC/check.sh` is the one comman
 before a push (the monorepo's checks run the same way). Nothing rebuilds `Portal-OsApi` on a
 push; bare-metal runs are started by hand; the snapshot step runs only inside a deploy or by hand.
 
+## Delivered 2026-11-04: recording setups — name, purpose, settings, units (ROAD-3508)
+
+- A device recording readings is asked, on the Recording display, what to name it, what it is
+  being used for (or "no test yet"), what it is set to and each reading's unit; kept timestamped
+  in `setups.sqlite` beside the recorder's database (`/api/os/captures/{asks,setup,setups}`).
+- Reaches the bench after `up-stack.sh WEB.OsApi` (the routes) and `up-stack.sh WEB.Frontend-Assets`
+  (the OS page). Verified by `capture_setups_test.py` (5) and the HTTP round trip.
+
 ## Delivered 2026-11-04: the capture recorder (ROAD-3508)
 
 - Every live device read, each device's whole rig when it changed, and attention on a dead

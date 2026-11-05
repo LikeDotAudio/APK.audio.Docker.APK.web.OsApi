@@ -123,6 +123,7 @@ from osapi import routes_instruments  # noqa: E402,F401 — komands, the instrum
 from osapi import routes_bench  # noqa: E402,F401 — devices, sweep, chime, groups, poke, machine
 from osapi import routes_network  # noqa: E402,F401 — netbox, config, candidates, netgear
 from osapi import routes_captures  # noqa: E402,F401 — /api/captures*: what the recorder kept
+from osapi import routes_capture_setups  # noqa: E402,F401 — /api/captures/setup*: what a recording device is set to, named and for
 from osapi.routes_gantt import put_project  # noqa: E402
 from osapi.routes_manager import MANAGER_MOUNT, proxy_to_manager  # noqa: E402
 from osapi.routes_discovery import DISCOVERY_MOUNT, proxy_to_discovery  # noqa: E402
