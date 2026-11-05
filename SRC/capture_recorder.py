@@ -5,7 +5,22 @@
 A scope trace, a spectrum sweep, a meter reading: until this module each was
 drawn on a panel and gone. Nothing kept what a device showed at a given time,
 with which settings. The recorder listens whether or not anybody has a panel
-open — "no matter what" — and keeps three things in one SQLite file:
+open — "no matter what".
+
+It is a DATA recorder, not a logger of the application (owner, 2026-11-04): it
+keeps the devices that report data — readings under `…/Reading/…`, a screen —
+and nothing else. A NIC's counters, an NMOS sender's label, a games console
+going unresponsive are the application's business, not a measurement
+(`record_other = true` brings them back).
+
+NAB ALL (the Nabber): every VISA device that records gets, silently and on the
+rig cadence, ONE stacked query of every setting its model's library file can
+read — `:FUNC?;:VOLT:RANG?;:VOLT:NPLC?;…` — and the answers land in its rig as
+`Nab/<command>` = {value, unit} at the same moment. So a rig is the whole
+device, settings and readings, in one snapshot in time, and nobody is asked
+what the meter was set to.
+
+Three things in one SQLite file:
 
   reads      every live message under `System/Protocols/<p>/Device/…`, one row
              each: when, which device, which leaf, the payload as sent.
@@ -16,7 +31,7 @@ open — "no matter what" — and keeps three things in one SQLite file:
              for a device that reports readings (meters, scopes, supplies), once
              per `rig_other_every_s` for the rest — a NIC's counters change every
              second, and 400 of those every 10 s measured 2.6 GB a day.
-  attention  a device's state leaf turning `dead` in the contracts' own state
+  attention  a recording device's state leaf turning `dead` in the contracts' own state
              vocabulary (offline, fault, failed, …) — once per transition, not
              once per message.
 
@@ -49,6 +64,7 @@ import re
 import sqlite3
 import threading
 import time
+import zlib
 
 import bus
 import os_topics
@@ -83,6 +99,15 @@ SCREEN_OVERRIDES = {k.strip(): v.strip() for k, v in
                     (pair.split('=', 1) for pair in _setting('screen_devices', '').split(';') if '=' in pair)}
 SCREEN_MODELS = {k.strip(): v.strip() for k, v in
                  (pair.split('=', 1) for pair in _setting('screen_models', '').split(';') if '=' in pair)}
+RECORD_OTHER = _setting('record_other', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
+NAB_ALL = _setting('nab_all', 'true').strip().lower() not in ('0', 'false', 'no', 'off')
+NAB_EVERY_S = float(_setting('nab_every_s', '10'))
+NAB_TIMEOUT_S = float(_setting('nab_timeout_s', '10'))
+NAB_UNVERIFIED = _setting('nab_unverified', 'true').strip().lower() not in ('0', 'false', 'no', 'off')
+NAB_MAX_CHARS = int(_setting('nab_max_chars', '200'))
+NAB_SKIP = re.compile(_setting('nab_skip', r'MEAS|READ\?|FETC|INIT|\*TST|\*OPC|\*ESR|\*WAI|\*RST|\*LRN|EVEN|ERR|DATA|HCOP|SDUM|IMAG|CURV|TRAC|WAV|CAL'), re.I)
+NAB_OVERRIDES = {k.strip(): v.strip() for k, v in
+                 (pair.split('=', 1) for pair in _setting('nab_devices', '').split(';') if '=' in pair)}
 STATE_LEAVES = tuple(s.strip().lower() for s in _setting('state_leaves', 'status,state,presence').split(',') if s.strip())
 
 SOURCE_FILTER = f'{os_topics.PROTOCOLS_ROOT}/+/Device/#'
@@ -97,6 +122,8 @@ CREATE INDEX IF NOT EXISTS attention_ts ON attention (ts);
 CREATE TABLE IF NOT EXISTS screens (ts REAL NOT NULL, device TEXT NOT NULL, sha TEXT NOT NULL, format TEXT, bytes INTEGER);
 CREATE INDEX IF NOT EXISTS screens_device_ts ON screens (device, ts);
 CREATE TABLE IF NOT EXISTS blobs (sha TEXT PRIMARY KEY, format TEXT, data BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS nab_known (device TEXT NOT NULL, command TEXT NOT NULL, ok INTEGER NOT NULL, why TEXT, ts REAL NOT NULL,
+                                      PRIMARY KEY (device, command));
 """
 
 
@@ -111,8 +138,11 @@ def split_topic(topic):
     if len(parts) < 3 or parts[1] != 'Device':
         return None
     proto, rest = parts[0], parts[2:]
-    if len(rest) >= 3 and rest[-2] == READING:
-        return f'{proto}/' + '/'.join(rest[:-2]), f'{READING}/{rest[-1]}'
+    # A device ends where its Reading/ subtree starts, however deep the reading
+    # is nested (`…/Dev716/Reading/trigger_settings/level` is Dev716's).
+    if READING in rest[1:]:
+        at = rest.index(READING, 1)
+        return f'{proto}/' + '/'.join(rest[:at]), '/'.join(rest[at:])
     if len(rest) == 1:
         return f'{proto}/{rest[0]}', 'document'
     return f'{proto}/' + '/'.join(rest[:-1]), rest[-1]
@@ -146,6 +176,55 @@ def state_word(leaf, text):
     return value.strip().lower() if isinstance(value, str) and value.strip() else None
 
 
+def pack(state):
+    """A rig's JSON as stored: zlib-compressed bytes. A rig is the same leaf
+    names and much the same values again and again, so it shrinks several times."""
+    return zlib.compress(state.encode('utf-8'), 6)
+
+
+def unpack(stored):
+    """A stored rig back to its {leaf: text}: compressed bytes, or the plain
+    JSON text rigs were kept as before."""
+    if isinstance(stored, (bytes, bytearray, memoryview)):
+        stored = zlib.decompress(bytes(stored)).decode('utf-8')
+    return json.loads(stored)
+
+
+def model_endpoints(library, device):
+    """The endpoints of a VISA device's model library file
+    (INSTRUMENTS/<family folder>/<Model>/<Model>.api.json), or {}."""
+    parts = device.split('/')
+    if len(parts) < 4 or parts[0] != 'visa' or library is None:
+        return {}
+    family, model = parts[1], parts[2]
+    try:
+        import os_roots
+        folder = os_roots.families(library).get('families', {}).get(family) or f'INSTRUMENT.{family}'
+    except Exception:  # noqa: BLE001 — no families file: the folder by convention
+        folder = f'INSTRUMENT.{family}'
+    try:
+        with open(os.path.join(library, folder, model, f'{model}.api.json'), encoding='utf-8') as fh:
+            return json.load(fh).get('endpoints', {}) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def split_answers(raw):
+    """A stacked query's reply, `"VOLT";+1.0E+01;1` -> ['"VOLT"', '+1.0E+01', '1'] —
+    split on `;` outside double quotes (an *IDN? or a string may hold one)."""
+    out, cur, quoted = [], [], False
+    for ch in str(raw).strip():
+        if ch == '"':
+            quoted = not quoted
+        if ch == ';' and not quoted:
+            out.append(''.join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+    out.append(''.join(cur).strip())
+    return out
+
+
 def capture_segment(device):
     """A device key as one topic level: `visa/DMM/34401A/DevttyUSB0` -> `visa-DMM-34401A-DevttyUSB0`."""
     return segments.sanitize_segment(device.replace('/', '-'))
@@ -168,6 +247,7 @@ class Recorder:
         self.counts = {'reads': 0, 'rigs': 0, 'attention': 0}
         self.written = {}               # device -> (ts, state json) of the last rig written
         self.shooter = None             # Shooter, when screens are on
+        self.nabber = None              # Nabber, when nab_all is on
         self.last_prune = 0.0
 
     # -- storage
@@ -201,6 +281,8 @@ class Recorder:
         reply = None
         if leaf == 'Reply' and payload and not retained:
             reply, payload = self._picture(now, device, payload)
+            if reply is not None and self.nabber is not None and self.nabber.reply(device, reply, now):
+                return                  # a NAB ALL answer: it landed as Nab/<command> leaves, not as Reply
         text = decode(payload)
         with self.lock:
             rig = self.rigs.setdefault(device, {})
@@ -211,12 +293,37 @@ class Recorder:
             if leaf.startswith(READING + '/'):
                 self.has_readings.add(device)
             self.dirty.add(device)
-            if not retained and self.db is not None:
-                self.db.execute('INSERT INTO reads VALUES (?,?,?,?)', (now, device, leaf, text))
-                self.counts['reads'] += 1
-            self._attend(now, device, leaf, text)
+            if self.records(device):
+                if not retained and self.db is not None:
+                    self.db.execute('INSERT INTO reads VALUES (?,?,?,?)', (now, device, leaf, text))
+                    self.counts['reads'] += 1
+                self._attend(now, device, leaf, text)
         if reply is not None and self.shooter is not None:
             self.shooter.reply(device, reply, now)
+
+    def records(self, device):
+        """A data recorder: a device is kept when it reports data (or record_other is on)."""
+        return RECORD_OTHER or device in self.has_readings
+
+    def nabbed(self, device, leaves, command, now):
+        """One NAB ALL snapshot: every setting it read goes into the rig at once,
+        one read row holds the whole snapshot, and the rig is written now — not
+        at the next cadence — so its time is the moment the device was asked."""
+        with self.lock:
+            rig = self.rigs.setdefault(device, {})
+            for k in [k for k in rig if k.startswith('Nab/') and k not in leaves]:
+                del rig[k]
+            rig.update(leaves)
+            self.has_readings.add(device)
+            if self.db is not None:
+                self.db.execute('INSERT INTO reads VALUES (?,?,?,?)',
+                                (now, device, 'Nab', json.dumps({'command': command, 'leaves': leaves})))
+                self.counts['reads'] += 1
+            self.counts['nabs'] = self.counts.get('nabs', 0) + 1
+            self._write_rig(device, now)
+            self.dirty.discard(device)
+            if self.db is not None:
+                self.db.commit()
 
     def _picture(self, now, device, payload):
         """A `/Reply` envelope, with a binary block taken out and kept once by its hash.
@@ -267,6 +374,22 @@ class Recorder:
         self._broadcast('Attention', device, {'device': device, 'leaf': leaf, 'word': word,
                                               'was': was, 'ts': now})
 
+    def _write_rig(self, device, now):
+        """Write one device's rig row (the caller holds the lock), unless it is the same as the last."""
+        rig = self.rigs.get(device) or {}
+        state = json.dumps(rig, sort_keys=True)
+        last = self.written.get(device)
+        if last is not None and last[1] == state:
+            return
+        self.written[device] = (now, state)
+        readings = sum(1 for leaf in rig if leaf.startswith(READING + '/') or leaf.startswith('Nab/')) \
+            + (1 if '"sha"' in rig.get('Reply', '') else 0)
+        if self.db is not None:
+            self.db.execute('INSERT INTO rigs VALUES (?,?,?,?)', (now, device, readings, pack(state)))
+        self.counts['rigs'] += 1
+        if device in self.has_readings and len(state) <= MAX_RIG_PUBLISH_BYTES:
+            self._broadcast('Rig', device, {'device': device, 'ts': now, 'rig': rig})
+
     def flush(self):
         """Write a rig row for every device that changed; broadcast the ones with readings."""
         now = self.clock()
@@ -279,19 +402,8 @@ class Recorder:
                     due.add(device)
             self.dirty -= due
             for device in sorted(due):
-                rig = self.rigs.get(device) or {}
-                state = json.dumps(rig, sort_keys=True)
-                last = self.written.get(device)
-                if last is not None and last[1] == state:
-                    continue
-                self.written[device] = (now, state)
-                readings = sum(1 for leaf in rig if leaf.startswith(READING + '/')) \
-                    + (1 if '"sha"' in rig.get('Reply', '') else 0)
-                if self.db is not None:
-                    self.db.execute('INSERT INTO rigs VALUES (?,?,?,?)', (now, device, readings, state))
-                self.counts['rigs'] += 1
-                if device in self.has_readings and len(state) <= MAX_RIG_PUBLISH_BYTES:
-                    self._broadcast('Rig', device, {'device': device, 'ts': now, 'rig': rig})
+                if self.records(device):
+                    self._write_rig(device, now)
             if self.db is not None:
                 if now - self.last_prune > 3600:
                     self.db.execute('DELETE FROM reads WHERE ts < ?', (now - KEEP_READS_DAYS * 86400,))
@@ -319,7 +431,8 @@ class Recorder:
 
     def status(self):
         shooter = self.shooter.status() if self.shooter is not None else None
-        return {'screens': shooter,'database': self.database, 'note': self.note, 'counts': dict(self.counts),
+        nabs = self.nabber.status() if self.nabber is not None else None
+        return {'screens': shooter, 'nabs': nabs, 'database': self.database, 'note': self.note, 'counts': dict(self.counts),
                 'devices': len(self.rigs), 'with_readings': len(self.has_readings),
                 'rig_every_s': RIG_EVERY_S, 'rig_other_every_s': RIG_OTHER_EVERY_S,
                 'keep_days': KEEP_DAYS, 'keep_reads_days': KEEP_READS_DAYS, 'source': SOURCE_FILTER}
@@ -449,6 +562,177 @@ class Shooter:
                 for d, s in self.devices.items()}
 
 
+class Nabber:
+    """NAB ALL — every setting a recording device can read, in one stacked query, silently.
+
+    The owner's rule (2026-11-04): a recording device should not have to be
+    explained. Its model's library file already lists every `get` (each one also
+    a `nab`): the Nabber asks all of the safe ones at once —
+    `:FUNC?;:VOLT:RANG?;:VOLT:NPLC?;…`, SCPI's own stacking, one write and one
+    reply line — every `nab_every_s` while the device records, and hands the
+    answers to the recorder as one snapshot (`Recorder.nabbed`).
+
+    WHICH COMMANDS: no-argument queries in their short form — the library's
+    `unverified` ones too unless `nab_unverified = false`, since learning (below)
+    is what verifies them on the unit — minus `nab_skip` — anything that measures, triggers,
+    pops a queue, clears an event register or returns a block (MEAS?, READ?,
+    *TST?, SYST:ERR?, …:EVEN?, DATA, screens). Reading is all it does.
+
+    LEARNING, ONCE: a library file is the family's, and one model may not know
+    every command in it — and an unknown header in a stack can spoil the whole
+    reply (and beeps). So each command is first asked ALONE, once per device
+    ever; one that errors is never asked again (table `nab_known`, kept across
+    restarts). After that only commands known good are stacked, in chunks of at
+    most `nab_max_chars`. A stack that fails anyway sends its commands back to
+    be learned alone. One exchange in flight per device.
+    """
+
+    def __init__(self, recorder, library=None, every=None, timeout=None, max_chars=None, skip=None, overrides=None,
+                 unverified=None):
+        self.rec = recorder
+        self.library = library
+        self.every = NAB_EVERY_S if every is None else every
+        self.timeout = NAB_TIMEOUT_S if timeout is None else timeout
+        self.max_chars = NAB_MAX_CHARS if max_chars is None else max_chars
+        self.skip = NAB_SKIP if skip is None else skip
+        self.overrides = NAB_OVERRIDES if overrides is None else overrides
+        self.unverified = NAB_UNVERIFIED if unverified is None else unverified
+        self.devices = {}
+        self.none = set()
+
+    # -- which commands
+    def commands_for(self, device):
+        """[(name, query, unit)] this device is asked, from its model's library file."""
+        if self.overrides.get(device, '').lower() in ('off', 'none'):
+            return []
+        endpoints = model_endpoints(self.library, device)
+        out, seen = [], set()
+        for verb in ('get', 'nab'):
+            for name, ep in (endpoints.get(verb) or {}).items():
+                q = str(ep.get('scpi_fast') or ep.get('scpi') or '').strip()
+                if not q.endswith('?') or '<' in q or ';' in q or ep.get('args') or (ep.get('unverified') and not self.unverified):
+                    continue
+                if self.skip.search(q) or self.skip.search(str(ep.get('scpi') or '')) or Shooter.NAME.search(name):
+                    continue
+                if not q.startswith(('*', ':')):
+                    q = ':' + q               # each query from the root, so a stack does not wander down a path
+                if q.upper() in seen:
+                    continue
+                seen.add(q.upper())
+                out.append((name, q, str((ep.get('returns') or {}).get('unit') or '')))
+        return out
+
+    def consider(self, device, now):
+        if device in self.devices or device in self.none:
+            return
+        commands = self.commands_for(device)
+        if not commands:
+            self.none.add(device)
+            return
+        known = {q: bool(ok) for q, ok in self.rec.query('SELECT command, ok FROM nab_known WHERE device=?', (device,))}
+        self.devices[device] = {'commands': commands, 'known': known, 'chunks': [], 'round': {},
+                                'inflight': None, 'sent': None, 'next': now, 'nabs': 0,
+                                'failures': 0, 'last': None, 'why': None}
+
+    # -- the clock
+    def tick(self, now):
+        with self.rec.lock:
+            recording = list(self.rec.has_readings)
+        for device in recording:
+            self.consider(device, now)
+        for device, s in self.devices.items():
+            if s['inflight'] is not None and now - s['sent'] > self.timeout:
+                self._answered(device, s, now, None, 'no reply')
+            if s['inflight'] is None and now >= s['next']:
+                if not s['chunks']:
+                    self._plan(s)
+                self._send(device, s, now)
+
+    def _plan(self, s):
+        """The next round: the commands not yet learned, alone; else the known-good ones, stacked."""
+        s['round'] = {}
+        unknown = [c for c in s['commands'] if c[1] not in s['known']]
+        if unknown:
+            s['chunks'] = [[c] for c in unknown]
+            return
+        chunk, chunks, size = [], [], 0
+        for c in (c for c in s['commands'] if s['known'].get(c[1])):
+            if chunk and size + len(c[1]) + 1 > self.max_chars:
+                chunks.append(chunk)
+                chunk, size = [], 0
+            chunk.append(c)
+            size += len(c[1]) + 1
+        if chunk:
+            chunks.append(chunk)
+        s['chunks'] = chunks
+
+    def _send(self, device, s, now):
+        if not s['chunks'] or self.rec.publish is None:
+            s['next'] = now + self.every
+            return
+        chunk = s['chunks'].pop(0)
+        command = ';'.join(c[1] for c in chunk)
+        s['inflight'], s['sent'] = (command, chunk), now
+        self.rec.publish(f"{os_topics.PROTOCOLS_ROOT}/visa/Device/{device.split('/', 1)[1]}/Write", command, False)
+
+    # -- the answer
+    def reply(self, device, env, now):
+        """True when this /Reply answers this device's NAB ALL (it is then not a Reply leaf)."""
+        s = self.devices.get(device)
+        if s is None or s['inflight'] is None or str(env.get('command', '')).strip() != s['inflight'][0]:
+            return False
+        self._answered(device, s, now, env.get('raw'), env.get('error'))
+        return True
+
+    def _answered(self, device, s, now, raw, error):
+        command, chunk = s['inflight']
+        s['inflight'] = None
+        answers = split_answers(raw) if raw is not None and not error else None
+        if answers is not None and len(answers) == len(chunk):
+            for (name, q, unit), value in zip(chunk, answers):
+                if len(chunk) == 1 and q not in s['known']:
+                    self._learn(device, s, q, True, None, now)
+                s['round'][f'Nab/{name}'] = json.dumps({'value': value.strip('"'), 'unit': unit, 'command': q})
+        else:
+            why = str(error or (f'{len(answers)} answers to {len(chunk)} queries' if answers is not None else 'no answer'))[:200]
+            s['failures'] += 1
+            s['why'] = why
+            if len(chunk) == 1:
+                self._learn(device, s, chunk[0][1], False, why, now)
+            else:
+                for c in chunk:               # learn them alone next round
+                    s['known'].pop(c[1], None)
+                    with self.rec.lock:
+                        if self.rec.db is not None:
+                            self.rec.db.execute('DELETE FROM nab_known WHERE device=? AND command=?', (device, c[1]))
+        if s['chunks']:
+            self._send(device, s, now)        # the rest of this round, straight away
+            return
+        if s['round']:
+            self.rec.nabbed(device, s['round'], command, now)
+            s['nabs'] += 1
+            s['last'] = now
+            if answers is not None:
+                s['why'] = None
+        s['round'] = {}
+        s['next'] = now + self.every
+
+    def _learn(self, device, s, q, ok, why, now):
+        s['known'][q] = ok
+        with self.rec.lock:
+            if self.rec.db is not None:
+                self.rec.db.execute('INSERT OR REPLACE INTO nab_known VALUES (?,?,?,?,?)', (device, q, int(ok), why, now))
+
+    def status(self):
+        return {d: {'commands': len(s['commands']),
+                    'good': sum(1 for v in s['known'].values() if v),
+                    'not_on_this_unit': sorted(q for q, v in s['known'].items() if not v),
+                    'learning': sum(1 for c in s['commands'] if c[1] not in s['known']),
+                    'every_s': self.every, 'nabs': s['nabs'], 'failures': s['failures'],
+                    'last': s['last'], 'why': s['why']}
+                for d, s in self.devices.items()}
+
+
 RECORDER = Recorder()
 
 
@@ -481,6 +765,13 @@ def start():
         except Exception as err:                    # noqa: BLE001 — screens are extra, never fatal
             rec.note += f' (no screens: {err})'
 
+    if NAB_ALL:
+        try:
+            import os_roots
+            rec.nabber = Nabber(rec, library=os_roots.komand_library())
+        except Exception as err:                    # noqa: BLE001 — NAB ALL is extra, never fatal
+            rec.note += f' (no NAB ALL: {err})'
+
     def _loop():
         last_flush = 0.0
         while True:
@@ -489,6 +780,8 @@ def start():
             try:
                 if rec.shooter is not None:
                     rec.shooter.tick(now)
+                if rec.nabber is not None:
+                    rec.nabber.tick(now)
                 if now - last_flush >= RIG_EVERY_S:
                     rec.flush()
                     last_flush = now
