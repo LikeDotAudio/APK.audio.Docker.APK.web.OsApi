@@ -59,9 +59,11 @@ push; bare-metal runs are started by hand; the snapshot step runs only inside a 
 ## Delivered 2026-11-04: screens per device, and the recorder closes ROAD-3508
 
 - The Shooter asks each scope for its screen on the owner's 60→1 s ladder with a congestion
-  window; pictures are deduplicated by hash. Measured: both 54641Ds answer the library's
-  `:DISPlay:DATA?` with -250 "Mass storage error" (filed on INSTRUMENTS' roadmap), so they back off
-  to 15 minutes; 25 recorder tests.
+  window; pictures are deduplicated by hash. Measured: the 54641D's library `:DISPlay:DATA?`
+  answers -250; `:DISPlay:DATA? TIFF, SCReen` returns the screen, set per model in
+  `[captures] screen_models` (the family donor table cannot carry it). `screen_image.py` serves a
+  TIFF as PNG (`?as=png`). Verified: both 54641Ds climbing the ladder, their screens drawn in
+  Recording (512×349).
 
 ## Delivered 2026-11-04: the capture recorder (ROAD-3508)
 
