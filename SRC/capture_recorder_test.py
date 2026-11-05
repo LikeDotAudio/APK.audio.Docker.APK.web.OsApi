@@ -32,7 +32,7 @@ def recorder():
     sent = []
     clock = Clock()
     rec = cr.Recorder(database=os.path.join(tmp, 'c.sqlite'),
-                      publish=lambda topic, payload, retain: sent.append((topic, json.loads(payload), retain)),
+                      publish=lambda topic, payload, retain: sent.append((topic, payload if topic.endswith('/Write') else json.loads(payload), retain)),
                       clock=clock)
     rec.open()
     return rec, sent, clock
@@ -177,6 +177,100 @@ class Recording(unittest.TestCase):
         rec, _sent, _ = recorder()
         rec.feed(f'{DMM}/Reading/Screen', b'x' * (cr.MAX_VALUE_BYTES + 10))
         self.assertEqual(len(rec.query('SELECT value FROM reads')[0][0]), cr.MAX_VALUE_BYTES)
+
+
+SCOPE = 'visa/Oscilloscope/54641D/DevGPIB7'
+SCOPE_T = f'{P}/visa/Device/Oscilloscope/54641D/DevGPIB7'
+BMP = b'BM' + bytes(range(256)) * 4
+
+
+def picture_reply(command, data=BMP):
+    import base64
+    return json.dumps({'command': command, 'resource': 'GPIB0::7::INSTR',
+                       'block': {'bytes': len(data), 'format': 'bmp',
+                                 'base64': base64.b64encode(data).decode()}}).encode()
+
+
+def library():
+    root = tempfile.mkdtemp()
+    os.makedirs(os.path.join(root, 'INSTRUMENT.Oscilloscope', '54641D'))
+    with open(os.path.join(root, 'INSTRUMENT.Oscilloscope', '54641D', '54641D.api.json'), 'w') as fh:
+        json.dump({'endpoints': {'nab': {'channel_settings_1': {'scpi': ':CHAN1:SCAL?', 'args': []},
+                                         'Get_Display_Data': {'scpi': ':DISPlay:DATA?', 'args': []}},
+                                 'set': {'Set_Display_Data': {'scpi': ':DISPlay:DATA <value>', 'args': ['value']}}}}, fh)
+    return root
+
+
+class Screens(unittest.TestCase):
+    def setUp(self):
+        self.rec, self.sent, self.clock = recorder()
+        self.shooter = cr.Shooter(self.rec, library=library(), ladder=(60, 30, 20, 10, 5, 3, 2, 1), timeout=20, overrides={})
+        self.rec.shooter = self.shooter
+        self.rec.feed(f'{SCOPE_T}/Reading/Read_IDN', b'"AGILENT,54641D"')
+
+    def writes(self):
+        return [p for t, p, r in self.sent if t.endswith('/Write')]
+
+    def test_the_screen_command_comes_from_the_models_library_file(self):
+        self.assertEqual(self.shooter.command_for(SCOPE), ':DISPlay:DATA?')
+        self.assertIsNone(self.shooter.command_for('visa/DMM/34401A/Dev0'), 'a model with no file shoots nothing')
+
+    def test_an_override_wins_and_off_turns_a_device_off(self):
+        self.shooter.overrides = {SCOPE: ':DISP:DATA? BMP, SCR, GRAY', 'visa/Oscilloscope/54641D/Other': 'off'}
+        self.assertEqual(self.shooter.command_for(SCOPE), ':DISP:DATA? BMP, SCR, GRAY')
+        self.assertIsNone(self.shooter.command_for('visa/Oscilloscope/54641D/Other'))
+
+    def test_whole_pictures_climb_the_ladder_one_rung_at_a_time(self):
+        rec, shooter, clock = self.rec, self.shooter, self.clock
+        seen = []
+        for _ in range(9):
+            shooter.tick(clock.t)
+            self.assertEqual(len(self.writes()), len(seen) + 1, 'one shot in flight per device')
+            rec.feed(f'{SCOPE_T}/Reply', picture_reply(':DISPlay:DATA?'))
+            seen.append(shooter.devices[SCOPE]['next'] - clock.t)
+            clock.t = shooter.devices[SCOPE]['next']
+        self.assertEqual(seen, [30, 20, 10, 5, 3, 2, 1, 1, 1])
+
+    def test_a_failure_halves_the_rung_a_congestion_window(self):
+        rec, shooter, clock = self.rec, self.shooter, self.clock
+        shooter.tick(clock.t)
+        shooter.devices[SCOPE]['rung'] = 6                       # at 2 s
+        rec.feed(f'{SCOPE_T}/Reply', json.dumps({'command': ':DISPlay:DATA?', 'error': 'TCP/IP: connection reset'}).encode())
+        s = shooter.devices[SCOPE]
+        self.assertEqual((s['rung'], s['next'] - clock.t, s['failures']), (3, 10, 1))
+        self.assertIn('TCP/IP', s['why'])
+
+    def test_silence_is_a_failure_and_the_whole_picture_is_asked_again(self):
+        shooter, clock = self.shooter, self.clock
+        shooter.tick(clock.t)
+        clock.t += 61
+        shooter.tick(clock.t)
+        self.assertEqual(shooter.devices[SCOPE]['failures'], 1)
+        clock.t = shooter.devices[SCOPE]['next']
+        shooter.tick(clock.t)
+        self.assertEqual(len(self.writes()), 2, 'retried, whole')
+
+    def test_a_text_answer_is_not_a_picture(self):
+        self.shooter.tick(self.clock.t)
+        self.rec.feed(f'{SCOPE_T}/Reply', json.dumps({'command': ':DISPlay:DATA?', 'raw': '+0'}).encode())
+        self.assertEqual(self.shooter.devices[SCOPE]['failures'], 1)
+
+    def test_a_reply_to_another_command_is_not_this_shot(self):
+        self.shooter.tick(self.clock.t)
+        self.rec.feed(f'{SCOPE_T}/Reply', json.dumps({'command': ':CHAN1:SCAL?', 'raw': '1'}).encode())
+        self.assertIsNotNone(self.shooter.devices[SCOPE]['sent'], 'still waiting for its own reply')
+
+    def test_a_picture_is_stored_once_and_referenced(self):
+        rec = self.rec
+        rec.feed(f'{SCOPE_T}/Reply', picture_reply(':DISPlay:DATA?'))
+        self.clock.t += 1
+        rec.feed(f'{SCOPE_T}/Reply', picture_reply(':DISPlay:DATA?'))
+        self.assertEqual(rec.query('SELECT COUNT(*) FROM screens')[0][0], 2, 'every shot, with its time')
+        self.assertEqual(rec.query('SELECT COUNT(*) FROM blobs')[0][0], 1, 'the same image once')
+        stored = json.loads(rec.query("SELECT value FROM reads WHERE leaf='Reply' ORDER BY ts DESC")[0][0])
+        self.assertNotIn('base64', stored['block'])
+        self.assertEqual(stored['block']['bytes'], len(BMP))
+        self.assertEqual(bytes(rec.query('SELECT data FROM blobs')[0][0]), BMP)
 
 
 if __name__ == '__main__':

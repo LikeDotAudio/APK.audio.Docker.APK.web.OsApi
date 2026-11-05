@@ -9,6 +9,8 @@
     GET /api/captures/attention?since=         attention items, newest first
     GET /api/captures/observations?since=&bucket=   capture counts per time bucket, for the TimeLine
     GET /api/captures/timeline?since=&match=&readings=1   every device's rig times, for the Recording display
+    GET /api/captures/screens?device=&since=&until=   a device's screen shots
+    GET /api/captures/screen?sha=                the picture itself
 
 Under /api/os/ because the portal (:8080) and the gateway already forward that
 prefix to OsApi; /api/captures* answers the same on OsApi itself.
@@ -165,3 +167,41 @@ def get_capture_timeline(self, path, qs):
         if device in lanes or not (match or only_readings):
             attention.setdefault(device, []).append({'ts': ts, 'word': word})
     return self.send_json({'since': since, 'now': time.time(), 'lanes': lanes, 'attention': attention})
+
+
+@GET.route('/api/os/captures/screens', '/api/captures/screens')
+def get_capture_screens(self, path, qs):
+    """One device's screen shots: [{ts, sha, format, bytes}], oldest first; `until=` for the one at a moment."""
+    rec = _recorder(self)
+    if rec is None:
+        return None
+    device = _arg(qs, 'device')
+    since, until = _time(qs, 'since', 0), _time(qs, 'until', time.time() + 1)
+    rows = rec.query('SELECT ts, sha, format, bytes FROM screens WHERE device=? AND ts>=? AND ts<=? '
+                     'ORDER BY ts DESC LIMIT ?', (device, since, until, _limit(qs)))
+    return self.send_json({'device': device, 'screens': [
+        {'ts': t, 'sha': sha, 'format': f, 'bytes': n} for t, sha, f, n in reversed(rows)]})
+
+
+IMAGE_TYPES = {'bmp': 'image/bmp', 'png': 'image/png', 'jpeg': 'image/jpeg', 'gif': 'image/gif', 'tiff': 'image/tiff'}
+
+
+@GET.route('/api/os/captures/screen', '/api/captures/screen')
+def get_capture_screen(self, path, qs):
+    """The picture itself, by its sha256, with its own content type."""
+    rec = _recorder(self)
+    if rec is None:
+        return None
+    rows = rec.query('SELECT format, data FROM blobs WHERE sha=?', (_arg(qs, 'sha'),))
+    if not rows:
+        return self.send_json({'error': 'no such picture'}, 404)
+    fmt, data = rows[0]
+    body = bytes(data)
+    self.send_response(200)
+    self.send_header('Content-Type', IMAGE_TYPES.get(fmt, 'application/octet-stream'))
+    self.send_header('Content-Length', str(len(body)))
+    self.send_header('Cache-Control', 'max-age=31536000, immutable')
+    self.end_headers()
+    if getattr(self, 'head_sink', None) is None:
+        self.wfile.write(body)
+    return None

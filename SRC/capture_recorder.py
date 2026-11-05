@@ -40,9 +40,12 @@ Read by /api/captures* (osapi/routes_captures.py) and the Recording display.
 Tunables in config.ini [captures]; APKOS_CAPTURES_<KEY> wins.
 """
 
+import base64
 import configparser
+import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -72,6 +75,11 @@ RIG_EVERY_S = float(_setting('rig_every_s', '10'))
 RIG_OTHER_EVERY_S = float(_setting('rig_other_every_s', '300'))
 MAX_VALUE_BYTES = int(_setting('max_value_bytes', '1048576'))
 MAX_RIG_PUBLISH_BYTES = int(_setting('max_rig_publish_bytes', '262144'))
+SCREENS_ENABLED = _setting('screens', 'true').strip().lower() not in ('0', 'false', 'no', 'off')
+LADDER = tuple(float(x) for x in _setting('screen_ladder', '60,30,20,10,5,3,2,1').split(',') if x.strip())
+SCREEN_TIMEOUT_S = float(_setting('screen_timeout_s', '20'))
+SCREEN_OVERRIDES = {k.strip(): v.strip() for k, v in
+                    (pair.split('=', 1) for pair in _setting('screen_devices', '').split(';') if '=' in pair)}
 STATE_LEAVES = tuple(s.strip().lower() for s in _setting('state_leaves', 'status,state,presence').split(',') if s.strip())
 
 SOURCE_FILTER = f'{os_topics.PROTOCOLS_ROOT}/+/Device/#'
@@ -83,6 +91,9 @@ CREATE TABLE IF NOT EXISTS rigs (ts REAL NOT NULL, device TEXT NOT NULL, reading
 CREATE INDEX IF NOT EXISTS rigs_device_ts ON rigs (device, ts);
 CREATE TABLE IF NOT EXISTS attention (ts REAL NOT NULL, device TEXT NOT NULL, leaf TEXT NOT NULL, word TEXT NOT NULL, was TEXT);
 CREATE INDEX IF NOT EXISTS attention_ts ON attention (ts);
+CREATE TABLE IF NOT EXISTS screens (ts REAL NOT NULL, device TEXT NOT NULL, sha TEXT NOT NULL, format TEXT, bytes INTEGER);
+CREATE INDEX IF NOT EXISTS screens_device_ts ON screens (device, ts);
+CREATE TABLE IF NOT EXISTS blobs (sha TEXT PRIMARY KEY, format TEXT, data BLOB NOT NULL);
 """
 
 
@@ -153,6 +164,7 @@ class Recorder:
         self.note = 'not started'
         self.counts = {'reads': 0, 'rigs': 0, 'attention': 0}
         self.written = {}               # device -> (ts, state json) of the last rig written
+        self.shooter = None             # Shooter, when screens are on
         self.last_prune = 0.0
 
     # -- storage
@@ -182,8 +194,11 @@ class Recorder:
         if where is None:
             return
         device, leaf = where
-        text = decode(payload)
         now = self.clock()
+        reply = None
+        if leaf == 'Reply' and payload and not retained:
+            reply, payload = self._picture(now, device, payload)
+        text = decode(payload)
         with self.lock:
             rig = self.rigs.setdefault(device, {})
             if text is None:
@@ -197,6 +212,43 @@ class Recorder:
                 self.db.execute('INSERT INTO reads VALUES (?,?,?,?)', (now, device, leaf, text))
                 self.counts['reads'] += 1
             self._attend(now, device, leaf, text)
+        if reply is not None and self.shooter is not None:
+            self.shooter.reply(device, reply, now)
+
+    def _picture(self, now, device, payload):
+        """A `/Reply` envelope, with a binary block taken out and kept once by its hash.
+
+        The VISA agent sends a screen dump as `{block: {bytes, format, base64}}`
+        — a few hundred KB of text. The picture goes to `blobs` (once per
+        distinct image) and `screens` (every shot, with its time); the envelope
+        kept in reads and the rig carries `{sha, bytes, format}` instead. Returns
+        (envelope or None, payload to store).
+        """
+        try:
+            env = json.loads(payload)
+        except ValueError:
+            return None, payload
+        if not isinstance(env, dict):
+            return None, payload
+        block = env.get('block')
+        if isinstance(block, dict) and block.get('base64'):
+            try:
+                data = base64.b64decode(block['base64'])
+            except ValueError:
+                data = b''
+            if data:
+                sha = hashlib.sha256(data).hexdigest()
+                fmt = block.get('format') or 'binary'
+                with self.lock:
+                    if self.db is not None:
+                        self.db.execute('INSERT OR IGNORE INTO blobs VALUES (?,?,?)', (sha, fmt, data))
+                        self.db.execute('INSERT INTO screens VALUES (?,?,?,?,?)', (now, device, sha, fmt, len(data)))
+                    self.counts['screens'] = self.counts.get('screens', 0) + 1
+                env['block'] = {'sha': sha, 'bytes': len(data), 'format': fmt}
+                with self.lock:
+                    self.has_readings.add(device)       # a picture is a reading
+                payload = json.dumps(env).encode()
+        return env, payload
 
     def _attend(self, now, device, leaf, text):
         word = state_word(leaf, text)
@@ -230,7 +282,8 @@ class Recorder:
                 if last is not None and last[1] == state:
                     continue
                 self.written[device] = (now, state)
-                readings = sum(1 for leaf in rig if leaf.startswith(READING + '/'))
+                readings = sum(1 for leaf in rig if leaf.startswith(READING + '/')) \
+                    + (1 if '"sha"' in rig.get('Reply', '') else 0)
                 if self.db is not None:
                     self.db.execute('INSERT INTO rigs VALUES (?,?,?,?)', (now, device, readings, state))
                 self.counts['rigs'] += 1
@@ -239,8 +292,9 @@ class Recorder:
             if self.db is not None:
                 if now - self.last_prune > 3600:
                     self.db.execute('DELETE FROM reads WHERE ts < ?', (now - KEEP_READS_DAYS * 86400,))
-                    for table in ('rigs', 'attention'):
+                    for table in ('rigs', 'attention', 'screens'):
                         self.db.execute(f'DELETE FROM {table} WHERE ts < ?', (now - KEEP_DAYS * 86400,))
+                    self.db.execute('DELETE FROM blobs WHERE sha NOT IN (SELECT DISTINCT sha FROM screens)')
                     self.last_prune = now
                 self.db.commit()
 
@@ -261,10 +315,114 @@ class Recorder:
             return self.db.execute(sql, args).fetchall()
 
     def status(self):
-        return {'database': self.database, 'note': self.note, 'counts': dict(self.counts),
+        shooter = self.shooter.status() if self.shooter is not None else None
+        return {'screens': shooter,'database': self.database, 'note': self.note, 'counts': dict(self.counts),
                 'devices': len(self.rigs), 'with_readings': len(self.has_readings),
                 'rig_every_s': RIG_EVERY_S, 'rig_other_every_s': RIG_OTHER_EVERY_S,
                 'keep_days': KEEP_DAYS, 'keep_reads_days': KEEP_READS_DAYS, 'source': SOURCE_FILTER}
+
+
+class Shooter:
+    """Screen dumps, device by device, on a ladder that climbs while whole pictures arrive.
+
+    The owner's rule (2026-11-04): each device shoots on 60, 30, 20, 10, 5, 3, 2,
+    1 s (`screen_ladder`); a whole picture coming back moves it one rung faster;
+    a failure — an error reply (TCP/IP, a timeout at the instrument), no reply
+    within `screen_timeout_s`, or an answer that is not a picture — halves its
+    rung index, a congestion window, so a struggling link is retried for the
+    whole picture less often rather than hammered. One shot in flight per device.
+
+    WHICH DEVICES: a VISA device whose model's library file
+    (INSTRUMENTS/<family folder>/<Model>/<Model>.api.json) declares a screen read
+    — a `nab` or `get` endpoint named for display data / screen / hardcopy data
+    that asks (`?`). `screen_devices` in config.ini overrides per device:
+    `visa/Oscilloscope/54641D/Box=:DISPlay:DATA? BMP;visa/X/Y/Z=off`.
+    """
+
+    NAME = re.compile(r'display_?data|screen|hardcopy_?data|sdump|image', re.I)
+
+    def __init__(self, recorder, library=None, ladder=LADDER, timeout=SCREEN_TIMEOUT_S, overrides=None):
+        self.rec = recorder
+        self.library = library
+        self.ladder = tuple(ladder) or (60.0,)
+        self.timeout = timeout
+        self.overrides = SCREEN_OVERRIDES if overrides is None else overrides
+        self.devices = {}
+        self.unknown = set()
+
+    # -- which command
+    def command_for(self, device):
+        if device in self.overrides:
+            cmd = self.overrides[device]
+            return None if cmd.lower() in ('off', 'none', '') else cmd
+        parts = device.split('/')
+        if len(parts) < 4 or parts[0] != 'visa' or self.library is None:
+            return None
+        family, model = parts[1], parts[2]
+        try:
+            import os_roots
+            folder = os_roots.families(self.library).get('families', {}).get(family) or f'INSTRUMENT.{family}'
+            with open(os.path.join(self.library, folder, model, f'{model}.api.json'), encoding='utf-8') as fh:
+                endpoints = json.load(fh).get('endpoints', {})
+        except (OSError, ValueError, ImportError):
+            return None
+        for verb in ('nab', 'get'):
+            for name, ep in (endpoints.get(verb) or {}).items():
+                scpi = str(ep.get('scpi') or '')
+                if self.NAME.search(name) and '?' in scpi and not ep.get('args'):
+                    return scpi
+        return None
+
+    def consider(self, device, now):
+        if device in self.devices or device in self.unknown:
+            return
+        cmd = self.command_for(device)
+        if cmd is None:
+            self.unknown.add(device)
+            return
+        self.devices[device] = {'command': cmd, 'rung': 0, 'next': now, 'sent': None,
+                                'pictures': 0, 'failures': 0, 'last': None, 'why': None}
+
+    # -- the clock
+    def tick(self, now):
+        with self.rec.lock:
+            known = list(self.rec.rigs)
+        for device in known:
+            self.consider(device, now)
+        for device, s in self.devices.items():
+            if s['sent'] is not None and now - s['sent'] > max(self.timeout, self.ladder[s['rung']]):
+                self._failed(s, now, 'no reply')
+            if s['sent'] is None and now >= s['next']:
+                topic = f"{os_topics.PROTOCOLS_ROOT}/visa/Device/{device.split('/', 1)[1]}/Write"
+                if self.rec.publish is not None:
+                    self.rec.publish(topic, s['command'], False)
+                    s['sent'] = now
+
+    def reply(self, device, env, now):
+        s = self.devices.get(device)
+        if s is None or s['sent'] is None:
+            return
+        if str(env.get('command', '')).strip() != s['command'].strip():
+            return
+        if isinstance(env.get('block'), dict) and env['block'].get('sha'):
+            s['pictures'] += 1
+            s['rung'] = min(s['rung'] + 1, len(self.ladder) - 1)
+            s['last'], s['why'], s['sent'] = now, None, None
+            s['next'] = now + self.ladder[s['rung']]
+        else:
+            self._failed(s, now, env.get('error') or 'answered, but not with a picture')
+
+    def _failed(self, s, now, why):
+        s['failures'] += 1
+        s['why'] = str(why)[:200]
+        s['rung'] = s['rung'] // 2
+        s['sent'] = None
+        s['next'] = now + self.ladder[s['rung']]
+
+    def status(self):
+        return {d: {'command': s['command'], 'every_s': self.ladder[s['rung']], 'pictures': s['pictures'],
+                    'failures': s['failures'], 'last': s['last'], 'why': s['why']}
+                for d, s in self.devices.items()}
 
 
 RECORDER = Recorder()
@@ -292,13 +450,26 @@ def start():
     except Exception as err:                        # noqa: BLE001
         rec.note = f'broker did not take the subscription: {err}'
 
+    if SCREENS_ENABLED:
+        try:
+            import os_roots
+            rec.shooter = Shooter(rec, library=os_roots.komand_library())
+        except Exception as err:                    # noqa: BLE001 — screens are extra, never fatal
+            rec.note += f' (no screens: {err})'
+
     def _loop():
+        last_flush = 0.0
         while True:
-            time.sleep(RIG_EVERY_S)
+            time.sleep(1.0)
+            now = time.time()
             try:
-                rec.flush()
+                if rec.shooter is not None:
+                    rec.shooter.tick(now)
+                if now - last_flush >= RIG_EVERY_S:
+                    rec.flush()
+                    last_flush = now
             except Exception as err:                # noqa: BLE001 — keep recording
-                rec.note = f'flush failed: {err}'
+                rec.note = f'loop failed: {err}'
 
     threading.Thread(target=_loop, name='capture-recorder', daemon=True).start()
     return rec.status()
