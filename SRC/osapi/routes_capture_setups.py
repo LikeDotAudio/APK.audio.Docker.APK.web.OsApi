@@ -67,7 +67,9 @@ def describe(device, rig, setup=None, library=None):
     auto = capture_setups.auto_name(device)
     return {'device': device, 'name': (setup or {}).get('name') or auto, 'auto_name': auto,
             'purpose': (setup or {}).get('purpose') or '', 'settings': settings, 'readings': readings,
-            'units': unit}
+            'units': unit,
+            # a scope's shown channels as the data to redraw them (capture_trace.py)
+            'traces': {leaf: rig[leaf] for leaf in rig if leaf.startswith('Trace/')}}
 
 
 def recording(rec, store, now=None, library=None):

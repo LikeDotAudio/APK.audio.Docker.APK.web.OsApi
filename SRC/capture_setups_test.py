@@ -122,6 +122,7 @@ class Recording(unittest.TestCase):
                          (['Reading/Get_Period_Aperture'], ['Reading/Read_Next']), 'a read of a setting is a setting, not a reading')
         d = out[0]
         self.assertEqual(d['name'], 'DMM 34401A · ttyUSB3')
+        self.assertEqual(d['traces'], {})
         self.assertEqual([(x['leaf'], x['value']) for x in d['settings']], [('Nab/Get_Func', 'VOLT')],
                          "a panel's read of a setting NAB ALL has is said once")
         self.assertEqual([(x['leaf'], x['unit']) for x in d['readings']], [('Reading/Read_Next', 'V')],

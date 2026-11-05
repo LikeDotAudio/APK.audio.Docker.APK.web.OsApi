@@ -91,7 +91,7 @@ RIG_EVERY_S = float(_setting('rig_every_s', '10'))
 RIG_OTHER_EVERY_S = float(_setting('rig_other_every_s', '300'))
 MAX_VALUE_BYTES = int(_setting('max_value_bytes', '1048576'))
 MAX_RIG_PUBLISH_BYTES = int(_setting('max_rig_publish_bytes', '262144'))
-SCREENS_ENABLED = _setting('screens', 'true').strip().lower() not in ('0', 'false', 'no', 'off')
+SCREENS_ENABLED = _setting('screens', 'false').strip().lower() not in ('0', 'false', 'no', 'off')
 LADDER = tuple(float(x) for x in _setting('screen_ladder', '60,30,20,10,5,3,2,1').split(',') if x.strip())
 SCREEN_TIMEOUT_S = float(_setting('screen_timeout_s', '20'))
 SCREEN_MAX_BACKOFF_S = float(_setting('screen_max_backoff_s', '900'))
@@ -255,6 +255,7 @@ class Recorder:
         self.shooter = None             # Shooter, when screens are on
         self.nabber = None              # Nabber, when nab_all is on
         self.reader = None              # capture_reader.Reader, when read_all is on
+        self.tracer = None              # capture_trace.Tracer, when traces are on
         self.last_prune = 0.0
 
     # -- storage
@@ -287,6 +288,8 @@ class Recorder:
         now = self.clock()
         reply = None
         if leaf == 'Reply' and payload and not retained:
+            if self.tracer is not None and self.tracer.claims(device, payload):
+                return                  # a trace transfer: it landed as a Trace/<channel> leaf, not as a picture
             reply, payload = self._picture(now, device, payload)
             if reply is not None and self.nabber is not None and self.nabber.reply(device, reply, now):
                 return                  # a NAB ALL answer: it landed as Nab/<command> leaves, not as Reply
@@ -383,6 +386,24 @@ class Recorder:
         self._broadcast('Attention', device, {'device': device, 'leaf': leaf, 'word': word,
                                               'was': was, 'ts': now})
 
+    def traced(self, device, leaves, now):
+        """One trace round: every shown channel's Trace/<channel> leaf at once, a
+        channel no longer shown taken away, the rig written at that moment."""
+        with self.lock:
+            rig = self.rigs.setdefault(device, {})
+            for k in [k for k in rig if k.startswith('Trace/') and k not in leaves]:
+                del rig[k]
+            rig.update(leaves)
+            if self.db is not None:
+                for leaf, text in leaves.items():
+                    self.db.execute('INSERT INTO reads VALUES (?,?,?,?)', (now, device, leaf, text))
+                    self.counts['reads'] += 1
+            self.counts['traces'] = self.counts.get('traces', 0) + len(leaves)
+            self._write_rig(device, now)
+            self.dirty.discard(device)
+            if self.db is not None:
+                self.db.commit()
+
     def _write_rig(self, device, now):
         """Write one device's rig row (the caller holds the lock), unless it is the same as the last."""
         rig = self.rigs.get(device) or {}
@@ -391,7 +412,7 @@ class Recorder:
         if last is not None and last[1] == state:
             return
         self.written[device] = (now, state)
-        readings = sum(1 for leaf in rig if leaf.startswith(READING + '/') or leaf.startswith('Nab/')) \
+        readings = sum(1 for leaf in rig if leaf.startswith((READING + '/', 'Nab/', 'Trace/'))) \
             + (1 if '"sha"' in rig.get('Reply', '') else 0)
         if self.db is not None:
             self.db.execute('INSERT INTO rigs VALUES (?,?,?,?)', (now, device, readings, pack(state)))
@@ -442,7 +463,8 @@ class Recorder:
         shooter = self.shooter.status() if self.shooter is not None else None
         nabs = self.nabber.status() if self.nabber is not None else None
         reading = self.reader.status() if self.reader is not None else None
-        return {'screens': shooter, 'nabs': nabs, 'reading': reading, 'database': self.database, 'note': self.note, 'counts': dict(self.counts),
+        traces = self.tracer.status() if self.tracer is not None else None
+        return {'screens': shooter, 'nabs': nabs, 'reading': reading, 'traces': traces, 'database': self.database, 'note': self.note, 'counts': dict(self.counts),
                 'devices': len(self.rigs), 'with_readings': len(self.has_readings),
                 'rig_every_s': RIG_EVERY_S, 'rig_other_every_s': RIG_OTHER_EVERY_S,
                 'keep_days': KEEP_DAYS, 'keep_reads_days': KEEP_READS_DAYS, 'source': SOURCE_FILTER}
@@ -851,6 +873,14 @@ def start():
     except Exception as err:                        # noqa: BLE001 — READ ALWAYS is extra, never fatal
         rec.note += f' (no READ ALWAYS: {err})'
 
+    try:
+        import capture_trace
+        if capture_trace.TRACES:
+            import os_roots
+            rec.tracer = capture_trace.Tracer(rec, library=os_roots.komand_library())
+    except Exception as err:                        # noqa: BLE001 — traces are extra, never fatal
+        rec.note += f' (no traces: {err})'
+
     def _loop():
         last_flush = 0.0
         while True:
@@ -863,6 +893,8 @@ def start():
                     rec.nabber.tick(now)
                 if rec.reader is not None:
                     rec.reader.tick(now)
+                if rec.tracer is not None:
+                    rec.tracer.tick(now)
                 if now - last_flush >= RIG_EVERY_S:
                     rec.flush()
                     last_flush = now
