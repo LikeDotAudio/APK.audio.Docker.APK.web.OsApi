@@ -234,6 +234,56 @@ class GuiCertificateTest(unittest.TestCase):
         self.assertFalse(gc.same_value('RESistance', '"VOLT"', 'enum'))
         self.assertTrue(gc.same_value('20.0', '+2.00000000E+01', 'numeric'))
 
+    def test_an_error_queue_answer_parses_as_error(self):
+        self.assertTrue(gc.matches_returns('+0,"No error"', {'count': 1, 'type': 'ERROR'})[0])
+        self.assertTrue(gc.matches_returns('-221,"Settings conflict; amplitude changed due to offset"',
+                                           {'count': 1, 'type': 'ERROR'})[0])
+        self.assertFalse(gc.matches_returns('1.5', {'count': 1, 'type': 'ERROR'})[0])
+
+    def test_a_coupled_setting_moved_at_the_units_own_limit_is_a_note_and_put_back(self):
+        class Coupled(FakeUnit):
+            """OFFS at its limit takes VOLT down, as the 33220A's offset does its amplitude."""
+            def one(self, c):
+                head, _, value = c.partition(' ')
+                if head.upper() == 'OFFS' and value and abs(float(value)) >= 4.995:
+                    self.state['VOLT'] = '0.01'
+                    self.errors.append('-221,"Settings conflict; amplitude changed due to offset"')
+                return super().one(c)
+        unit = Coupled(limits={'VOLT': (0.0, 20.0), 'OFFS': (-4.995, 4.995)})
+        unit.state['OFFS'] = '0.0'
+        api = json.loads(json.dumps(API))
+        api['endpoints']['set']['Set_Offs'] = {'scpi': 'OFFS <value>', 'arg': {'kind': 'numeric', 'limits': 'query'}}
+        cert = run(unit, gui=GUI + frames(('set', 'Set_Offs')), api=api, allow_outputs=True)
+        t = named(cert, 'Set_Offs')
+        self.assertEqual(t['verdict'], 'pass', t.get('why'))
+        self.assertTrue(any('-221' in n for n in t['notes']))
+        self.assertEqual(unit.state['VOLT'], '1.0', 'the amplitude it moved is put back')
+
+    def test_a_coupled_error_when_the_readback_disagrees_still_fails(self):
+        class Wrong(FakeUnit):
+            def one(self, c):
+                if c.upper() == 'VOLT 20.0':
+                    self.errors.append('-221,"Settings conflict"')
+                    self.state['VOLT'] = '10.0'
+                    return None
+                return super().one(c)
+        self.assertEqual(named(run(Wrong(), allow_outputs=True), 'Set_Volt')['verdict'], 'fail')
+
+    def test_a_trigger_with_nothing_armed_is_understood_not_failed(self):
+        class Idle(FakeUnit):
+            def one(self, c):
+                if c.upper() == '*TRG':
+                    self.errors.append('-211,"Trigger ignored"')
+                    return None
+                return super().one(c)
+        api = json.loads(json.dumps(API))
+        api['endpoints']['do']['Trigger_Immediate'] = {'scpi': '*TRG'}
+        cert = run(Idle(), gui=GUI + frames(('do', 'Trigger_Immediate')), api=api, allow_outputs=True)
+        t = named(cert, 'Trigger_Immediate')
+        self.assertEqual(t['verdict'], 'pass', t.get('why'))
+        self.assertIn('-211', t['notes'][0])
+        self.assertEqual(cert['verdict'], 'certified')
+
     def test_the_page_renders(self):
         page = gc.render_html(run(FakeUnit(), allow_outputs=True))
         self.assertIn('CERTIFIED', page)

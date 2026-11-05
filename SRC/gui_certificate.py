@@ -89,6 +89,14 @@ OUTPUT_STATE = re.compile(_setting('output_state', r'(^|:)(OUTP(UT)?|INP(UT)?)(:
 BOGUS = _setting('bogus_command', ':APKCERTIFY:NOSUCHCOMMAND')
 HOLD_WAIT_S = float(_setting('hold_wait_s', '600'))
 HELD = re.compile(r'^(held|bounced):', re.I)
+# A -2xx a unit raises while still doing what it was told is not the command's fault.
+# COUPLED: at the MIN/MAX the unit itself named, it moved a coupled setting to get there
+# (the 33220A's offset at ±4.995 V takes the amplitude down: -221 "Settings conflict") —
+# the readback must still agree, and every earlier setting is written again after.
+# IGNORED: an allowlisted trigger with nothing armed (-211 "Trigger ignored", -213 "Init
+# ignored") — the unit understood it. Either is written on the certificate as a note.
+COUPLED = {int(c) for c in re.findall(r'[+-]?\d+', _setting('coupled_codes', '-221'))}
+IGNORED = {int(c) for c in re.findall(r'[+-]?\d+', _setting('ignored_codes', '-211, -213'))}
 
 VERBS = ('get', 'nab', 'set', 'do', 'rig')
 ON_WORDS = ('ON', '1')
@@ -158,6 +166,7 @@ def find_endpoint(endpoints, verb, command):
 # ── reading replies the SDK's way ───────────────────────────────────────────
 NR1 = re.compile(r'^[+-]?\d+$')
 NR = re.compile(r'^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$')
+ERROR = re.compile(r'^[+-]?\d+\s*,\s*".*"$', re.S)       # `+0,"No error"` — a code and its text
 
 
 def unquote(text):
@@ -188,7 +197,8 @@ def matches_returns(raw, returns):
         return False, f'SDK says {count} values, the unit answered {len(counted)}'
     if ';' in raw:
         return True, ''                          # stacked: its parts are of different kinds; the count is the check
-    check = {'NR1': NR1.match, 'NR2': NR.match, 'NR3': NR.match, 'BOOL': lambda p: p in ('0', '1')}.get(kind)
+    check = {'NR1': NR1.match, 'NR2': NR.match, 'NR3': NR.match, 'BOOL': lambda p: p in ('0', '1'),
+             'ERROR': ERROR.match}.get(kind)
     if check:
         bad = [p for p in parts if not check(p)]
         if bad:
@@ -299,6 +309,7 @@ class Run:
                                or ':SYSTem:ERRor?')
         self.tests = []
         self.restore = []                       # (header, value) to put back, in order
+        self.before = {}                        # header -> its value before any set was swept
         self.progress = {'done': 0, 'total': 0, 'now': ''}
         self.cert = {
             'slug': slug, 'device': device, 'model': device.get('model'), 'family': device.get('type'),
@@ -346,13 +357,21 @@ class Run:
             step['red_flag'] = env['red_flag'].get('kind')
         return step
 
-    def errors_clear(self, test):
-        """Ask the error queue; a non-zero code fails the test. Returns True when it is 0."""
-        step = self.ask(self.error_query)
-        test['steps'].append(step)
-        code = error_code(step.get('got'))
-        if code == 0:
-            return True
+    def errors_clear(self, test, tolerate=(), note=''):
+        """Ask the error queue; a non-zero code fails the test. Returns True when it is 0.
+        A code in `tolerate` is written on the test as a note (`note`) and the queue asked
+        again, so anything behind it still counts."""
+        for _ in range(12):
+            step = self.ask(self.error_query)
+            test['steps'].append(step)
+            code = error_code(step.get('got'))
+            if code == 0:
+                return True
+            if code in tolerate:
+                test.setdefault('notes', []).append(f"{step.get('got')} — {note}")
+                test['tolerated'] = True
+                continue
+            break
         self.fail(test, f"error queue: {step.get('got') or step.get('error')}")
         return False
 
@@ -386,6 +405,7 @@ class Run:
             self.t_identity()
             self.t_error_clearing()
             self.outputs_off()
+            self.snapshot(sets)
             for v, c in gets:
                 self.t_get(v, c)
             for v, c in sets:
@@ -451,6 +471,20 @@ class Run:
             t['why'] = 'this GUI drives no output state'
         self.step_done()
 
+    def snapshot(self, sets):
+        """Every value the sweep may move, read before ANY set: a coupled setting one test moves
+        (offset takes amplitude down) is then put back to what it was, not what it became."""
+        for v, c in sets:
+            _verb, ep = find_endpoint(self.endpoints, v, c)
+            scpi = str((ep or {}).get('scpi') or '')
+            head = header_of(scpi)
+            if not ep or '<' not in scpi or NEVER_RUN.search(scpi) or NEVER_RUN.search(c) or head in self.before:
+                continue
+            got = self.exchange(f'{head}?').get('raw')
+            if got is not None:
+                self.before[head] = unquote(got)
+        self.drain()
+
     def t_get(self, verb, command):
         v, ep = find_endpoint(self.endpoints, verb, command)
         t = self.new_test(command, verb, command, (ep or {}).get('scpi', ''), 'asked alone; parses as the SDK says')
@@ -505,7 +539,7 @@ class Run:
                 t['verdict'], t['why'] = 'not exercised', f"{kind}: cannot be read back to write it again"
             self.drain()
             return self.step_done()
-        original = unquote(original)
+        original = self.before.get(head, unquote(original))
         values = []
         if kind in ('numeric', 'integer'):
             limits = {}
@@ -546,13 +580,21 @@ class Run:
                 continue
             back = self.ask(f'{head}?')
             t['steps'].append(back)
-            if not same_value(value, back.get('got'), kind):
+            agreed = same_value(value, back.get('got'), kind)
+            if not agreed:
                 self.fail(t, f"set {value}, read back {back.get('got') or back.get('error')}")
-            self.errors_clear(t)
-        # Put it back as it was.
+            at_limit = agreed and kind in ('numeric', 'integer') and t.get('range_from') == 'unit'
+            self.errors_clear(t, COUPLED if at_limit else (),
+                              f'reached {value}; the unit moved a coupled setting to get there')
+        # Put it back as it was — and, when a coupled setting moved, every setting before it.
         s = self.ask(f'{head} {original}')
         t['steps'].append(s)
         t['restored'] = original
+        if t.get('tolerated'):
+            for other, value in self.before.items():
+                if other != head:
+                    t['steps'].append(self.ask(f'{other} {value}'))
+            t['steps'].append(self.ask(f'{head} {original}'))
         if not values and t['verdict'] == 'pass':
             t['verdict'], t['why'] = 'not exercised', t.get('why') or f'{kind}: only its own value written back'
         if withheld:
@@ -580,7 +622,7 @@ class Run:
             t['steps'].append(s)
             if s.get('error'):
                 self.fail(t, s['error'])
-            self.errors_clear(t)
+            self.errors_clear(t, IGNORED, 'understood; nothing was armed for it in this state')
         self.step_done()
 
     def put_back(self):
@@ -792,6 +834,7 @@ def render_html(cert):
         extra = ''
         if t.get('range'):
             extra += f"<div class=note>range {e(t['range'][0])} … {e(t['range'][1])} (from the {e(t.get('range_from'))})</div>"
+        extra += ''.join(f'<div class=note>{e(n)}</div>' for n in t.get('notes') or [])
         if t.get('roles'):
             extra += ''.join(f'<div class=note><b>{e(k)}</b>: {e(v)}</div>' for k, v in t['roles'].items())
         rows.append(
