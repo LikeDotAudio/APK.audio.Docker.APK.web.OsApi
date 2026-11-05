@@ -107,6 +107,11 @@ NAB_UNVERIFIED = _setting('nab_unverified', 'true').strip().lower() not in ('0',
 NAB_MAX_BACKOFF_S = float(_setting('nab_max_backoff_s', '300'))
 NAB_MAX_CHARS = int(_setting('nab_max_chars', '200'))
 NAB_SKIP = re.compile(_setting('nab_skip', r'MEAS|READ\?|FETC|INIT|\*TST|\*OPC|\*ESR|\*WAI|\*RST|\*LRN|EVEN|ERR|DATA|HCOP|SDUM|IMAG|CURV|TRAC|WAV|CAL'), re.I)
+# Queries whose answer is INDEFINITE length (a free string): IEEE 488.2 lets one
+# end a compound query only, so each closes its stack. *IDN? in the middle of a
+# 19-query stack had the 34401A answer -440 "Query UNTERMINATED after indefinite
+# response" every round, 5.5 s each (a red flag, 2026-11-04).
+NAB_INDEFINITE = re.compile(_setting('nab_indefinite', r'^\*IDN\?$|:DISP(LAY)?:TEXT|:SYST(EM)?:ERR'), re.I)
 NAB_OVERRIDES = {k.strip(): v.strip() for k, v in
                  (pair.split('=', 1) for pair in _setting('nab_devices', '').split(';') if '=' in pair)}
 STATE_LEAVES = tuple(s.strip().lower() for s in _setting('state_leaves', 'status,state,presence').split(',') if s.strip())
@@ -249,6 +254,7 @@ class Recorder:
         self.written = {}               # device -> (ts, state json) of the last rig written
         self.shooter = None             # Shooter, when screens are on
         self.nabber = None              # Nabber, when nab_all is on
+        self.reader = None              # capture_reader.Reader, when read_all is on
         self.last_prune = 0.0
 
     # -- storage
@@ -284,6 +290,8 @@ class Recorder:
             reply, payload = self._picture(now, device, payload)
             if reply is not None and self.nabber is not None and self.nabber.reply(device, reply, now):
                 return                  # a NAB ALL answer: it landed as Nab/<command> leaves, not as Reply
+            if reply is not None and self.reader is not None and self.reader.reply(device, reply, now):
+                return                  # a READ ALWAYS answer: it landed as Reading/<endpoint>/<field> leaves
         text = decode(payload)
         with self.lock:
             rig = self.rigs.setdefault(device, {})
@@ -433,7 +441,8 @@ class Recorder:
     def status(self):
         shooter = self.shooter.status() if self.shooter is not None else None
         nabs = self.nabber.status() if self.nabber is not None else None
-        return {'screens': shooter, 'nabs': nabs, 'database': self.database, 'note': self.note, 'counts': dict(self.counts),
+        reading = self.reader.status() if self.reader is not None else None
+        return {'screens': shooter, 'nabs': nabs, 'reading': reading, 'database': self.database, 'note': self.note, 'counts': dict(self.counts),
                 'devices': len(self.rigs), 'with_readings': len(self.has_readings),
                 'rig_every_s': RIG_EVERY_S, 'rig_other_every_s': RIG_OTHER_EVERY_S,
                 'keep_days': KEEP_DAYS, 'keep_reads_days': KEEP_READS_DAYS, 'source': SOURCE_FILTER}
@@ -650,8 +659,11 @@ class Nabber:
 
     # -- the clock
     def tick(self, now):
+        # Every VISA unit seen, not only those that already sent a reading: a meter
+        # nobody has opened yet must be grabbed too, idle or not (owner, 2026-11-04).
         with self.rec.lock:
-            recording = list(self.rec.has_readings)
+            recording = list(dict.fromkeys([*self.rec.has_readings,
+                                            *(d for d in self.rec.rigs if d.startswith('visa/') and d.count('/') >= 3)]))
         for device in recording:
             self.consider(device, now)
         for device, s in self.devices.items():
@@ -671,12 +683,18 @@ class Nabber:
             s['chunks'] = [[c] for c in unknown]
             return
         chunk, chunks, size = [], [], 0
-        for c in (c for c in s['commands'] if s['known'].get(c[1])):
+        good = [c for c in s['commands'] if s['known'].get(c[1])]
+        # Indefinite answers LAST: one may only end a compound query.
+        good = [c for c in good if not NAB_INDEFINITE.search(c[1])] + [c for c in good if NAB_INDEFINITE.search(c[1])]
+        for c in good:
             if chunk and size + len(c[1]) + 1 > self.max_chars:
                 chunks.append(chunk)
                 chunk, size = [], 0
             chunk.append(c)
             size += len(c[1]) + 1
+            if NAB_INDEFINITE.search(c[1]):
+                chunks.append(chunk)          # an indefinite answer ends its stack
+                chunk, size = [], 0
         if chunk:
             chunks.append(chunk)
         s['chunks'] = chunks
@@ -825,6 +843,14 @@ def start():
         except Exception as err:                    # noqa: BLE001 — NAB ALL is extra, never fatal
             rec.note += f' (no NAB ALL: {err})'
 
+    try:
+        import capture_reader
+        if capture_reader.READ_ALL:
+            import os_roots
+            rec.reader = capture_reader.Reader(rec, library=os_roots.komand_library())
+    except Exception as err:                        # noqa: BLE001 — READ ALWAYS is extra, never fatal
+        rec.note += f' (no READ ALWAYS: {err})'
+
     def _loop():
         last_flush = 0.0
         while True:
@@ -835,6 +861,8 @@ def start():
                     rec.shooter.tick(now)
                 if rec.nabber is not None:
                     rec.nabber.tick(now)
+                if rec.reader is not None:
+                    rec.reader.tick(now)
                 if now - last_flush >= RIG_EVERY_S:
                     rec.flush()
                     last_flush = now

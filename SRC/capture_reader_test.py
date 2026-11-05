@@ -1,0 +1,123 @@
+# Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
+# MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
+"""capture_reader.py — READ ALWAYS, and NAB ALL for a unit nobody opened yet.
+
+    python3 -m pytest PODS/POD.THIN/WEB.OsApi/SRC/capture_reader_test.py
+"""
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import capture_recorder as cr  # noqa: E402
+import capture_reader as rd  # noqa: E402
+from capture_recorder_test import recorder  # noqa: E402
+
+P = cr.os_topics.PROTOCOLS_ROOT
+PSU_KEY = 'visa/Power/66104A/Dev730-4'
+PSU = f'{P}/visa/Device/Power/66104A/Dev730-4'
+
+
+def ep(scpi, fields=None, unverified=False, args=None):
+    out = {'scpi': scpi, 'args': args or [], 'unverified': unverified}
+    if fields is not None:
+        out['returns'] = {'count': len(fields), 'fields': [{'name': n, 'unit': u} for n, u in fields]}
+    return out
+
+
+def psu_library():
+    lib = tempfile.mkdtemp()
+    os.makedirs(os.path.join(lib, 'INSTRUMENT.Power', '66104A'))
+    api = {'endpoints': {
+        'get': {'Get_Volt': ep('VOLT?')},
+        'nab': {
+            'Get_Values': ep('MEAS:VOLT?;:MEAS:CURR?', [('voltage', 'V'), ('current', 'A')]),
+            'module_settings': ep('VOLT?;:OUTP?;:MEAS:VOLT?;:MEAS:CURR?', [('set_voltage', 'V'), ('output', ''), ('meas_voltage', 'V'), ('meas_current', 'A')]),
+            'Math_Stats': ep(':MEAS:SOUR FUNC;:MEAS:VPP?', [('vpp', 'V')]),          # SETS the source: never polled
+            'Get_Measure_Diode': ep('MEAS:DIOD?', unverified=True),                   # no fields: never polled
+            'Read_Channel': ep('INST:NSEL <chan>;MEAS:VOLT?', [('voltage', 'V')]),    # takes an argument
+        }}}
+    with open(os.path.join(lib, 'INSTRUMENT.Power', '66104A', '66104A.api.json'), 'w', encoding='utf-8') as fh:
+        json.dump(api, fh)
+    return lib
+
+
+class ReadAlways(unittest.TestCase):
+    def setUp(self):
+        self.rec, self.sent, self.clock = recorder()
+        self.reader = rd.Reader(self.rec, library=psu_library(), active=5, idle=30, timeout=10)
+        self.rec.reader = self.reader
+
+    def writes(self):
+        return [p for t, p, r in self.sent if t.endswith('/Write')]
+
+    def answer(self, raw=None, error=None):
+        env = {'command': self.writes()[-1]}
+        env.update({'raw': raw} if error is None else {'error': error})
+        self.rec.feed(f'{PSU}/Reply', json.dumps(env).encode())
+
+    def test_only_declared_pure_readback_stacks_one_exchange_per_thing_measured(self):
+        cmds = rd.reading_commands(cr.model_endpoints(self.reader.library, PSU_KEY))
+        self.assertEqual([c[1] for c in cmds], ['VOLT?;:OUTP?;:MEAS:VOLT?;:MEAS:CURR?'],
+                         'Get_Values is inside module_settings; a set, a field-less MEAS and an argument are never asked')
+
+    def test_a_supply_that_never_sent_a_reading_is_asked_volts_and_amps(self):
+        self.rec.feed(f'{PSU}/Status', b'"online"', retained=True)      # seen, silent
+        self.reader.tick(self.clock.t)
+        self.assertEqual(self.writes(), ['VOLT?;:OUTP?;:MEAS:VOLT?;:MEAS:CURR?'])
+        self.answer('+5.0;1;+4.998;+0.120')
+        rig = cr.unpack(self.rec.query('SELECT state FROM rigs ORDER BY ts DESC')[0][0])
+        self.assertEqual(json.loads(rig['Reading/module_settings/meas_voltage'])['value'], '+4.998')
+        self.assertEqual(json.loads(rig['Reading/module_settings/meas_current'])['unit'], 'A')
+        self.assertNotIn('Reply', rig)
+        self.assertIn(PSU_KEY, self.rec.has_readings, 'it now records like any meter')
+
+    def test_active_while_it_changes_idle_while_it_holds_never_stopped(self):
+        self.rec.feed(f'{PSU}/Status', b'"online"', retained=True)
+        self.reader.tick(self.clock.t)
+        self.answer('+5.0;1;+4.998;+0.120')
+        self.assertEqual(self.reader.status()[PSU_KEY]['mode'], 'active', 'a first answer is news')
+        self.clock.t += 5
+        self.reader.tick(self.clock.t)
+        self.assertEqual(len(self.writes()), 2, 'asked again 5 s later')
+        self.answer('+5.0;1;+4.998;+0.120')
+        self.assertEqual(self.reader.status()[PSU_KEY]['mode'], 'idle')
+        self.clock.t += 5
+        self.reader.tick(self.clock.t)
+        self.assertEqual(len(self.writes()), 2, 'idle: not every 5 s')
+        self.clock.t += 25
+        self.reader.tick(self.clock.t)
+        self.assertEqual(len(self.writes()), 3, 'but still asked, every 30 s')
+        self.answer('+5.0;1;+4.998;+0.450')                               # the load came on
+        self.assertEqual(self.reader.status()[PSU_KEY]['mode'], 'active')
+
+    def test_a_unit_that_does_not_answer_backs_off_and_is_asked_again(self):
+        self.rec.feed(f'{PSU}/Status', b'"online"', retained=True)
+        self.reader.tick(self.clock.t)
+        self.clock.t += 11
+        self.reader.tick(self.clock.t)                                    # timed out
+        self.assertEqual(self.reader.status()[PSU_KEY]['mode'], 'backing off')
+        self.clock.t += 10
+        self.reader.tick(self.clock.t)
+        self.assertEqual(len(self.writes()), 2, 'asked again after its back-off')
+
+    def test_model_and_family_keys_are_never_asked(self):
+        self.rec.feed(f'{P}/visa/Device/Power/66104A/Status', b'"online"', retained=True)
+        self.reader.tick(self.clock.t)
+        self.assertEqual(self.writes(), [])
+
+
+class GrabWhileIdle(unittest.TestCase):
+    def test_nab_all_considers_a_unit_that_never_sent_a_reading(self):
+        rec, sent, clock = recorder()
+        nab = cr.Nabber(rec, library=psu_library(), every=10, timeout=10, max_chars=200, skip=cr.NAB_SKIP, overrides={}, unverified=False)
+        rec.feed(f'{PSU}/Status', b'"online"', retained=True)
+        nab.tick(clock.t)
+        self.assertEqual([p for t, p, r in sent if t.endswith('/Write')], [':VOLT?'], 'its settings are grabbed though it is idle')
+
+
+if __name__ == '__main__':
+    unittest.main()
