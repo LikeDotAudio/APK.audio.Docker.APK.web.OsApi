@@ -43,7 +43,7 @@ browser ─▶ Traffic-Router ─▶ ApkOsHandler (SRC/server.py)
              │                      /api/bench/program
              ├─ routes_builder      /api/builder/{tasks,job,jobs,run}, /api/mission/cycles
              ├─ routes_fs           /api/fs, /api/file
-             ├─ routes_instruments  /api/komands, /api/instrument/{status,gui,send}, /api/instrument/*
+             ├─ routes_instruments  /api/komands, /api/instrument/{status,gui,panel,send}, /api/instrument/*
              │                      (+ deprecated /api/instruments*, /api/device/<model>…)
              ├─ routes_bench        /api/devices, /api/device/command, /api/discovery/sweep, /api/chime,
              │                      /chime.wav, /api/device/groups, /api/device/group/command,
@@ -111,6 +111,7 @@ one a declared contract family;
 | reads | `APK.audio/System/Protocols/netgear/Device/{serial}/{leaf}` (retained; keyed here by the envelope's `host`; netgear-cli's shape from the `-vendor` leaves) | `bus_readings.py`, `netgear_switches.py` |
 | reads | `APK.audio/System/BareMetal/MonitorProbes/+/+/incoming/detail` (retained) | `bus_readings.py` |
 | reads | `APK.audio/System/Protocols/<p>/Device/#` (retained), writes `…/Write` | `instrument_page.py` |
+| reads | `APK.audio/System/Gui/Panels/+` (retained) for `GET /api/instrument/panel?model=` — the panels a model's boxes present, unchanged, for a softapp on the portal (which has no `/mqtt`): the Touch Panel Builder and its touch pad | `instrument_page.panels()` |
 | reads | `APK.audio/System/Gui/Panels/<device>` (retained) | `device_panels.py` |
 | writes | `APK.audio/System/DeviceGroups/State`, `/Command` | `device_groups.py` |
 | writes | `APK.audio/System/HourChime/State`, `/Struck`, `…/Protocols/komand/Activity` | `hour_chime.py` (off in the image) |
