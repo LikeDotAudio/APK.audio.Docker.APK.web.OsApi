@@ -240,6 +240,19 @@ class Screens(unittest.TestCase):
         self.assertEqual((s['rung'], s['next'] - clock.t, s['failures']), (3, 10, 1))
         self.assertIn('TCP/IP', s['why'])
 
+    def test_an_instrument_that_never_answers_backs_off_past_the_ladder(self):
+        rec, shooter, clock = self.rec, self.shooter, self.clock
+        waits = []
+        for _ in range(7):
+            clock.t = shooter.devices.get(SCOPE, {}).get('next', clock.t)
+            shooter.tick(clock.t)
+            rec.feed(f'{SCOPE_T}/Reply', json.dumps({'command': ':DISPlay:DATA?', 'error': '-250,"Mass storage error"'}).encode())
+            waits.append(shooter.devices[SCOPE]['next'] - clock.t)
+        self.assertEqual(waits, [60, 60, 120, 240, 480, 900, 900])
+        shooter.tick(shooter.devices[SCOPE]['next'])
+        rec.feed(f'{SCOPE_T}/Reply', picture_reply(':DISPlay:DATA?'))
+        self.assertEqual(shooter.devices[SCOPE]['next'] - shooter.devices[SCOPE]['last'], 30, 'one picture and it climbs again')
+
     def test_silence_is_a_failure_and_the_whole_picture_is_asked_again(self):
         shooter, clock = self.shooter, self.clock
         shooter.tick(clock.t)

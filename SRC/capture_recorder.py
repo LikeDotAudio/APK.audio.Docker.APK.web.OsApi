@@ -78,6 +78,7 @@ MAX_RIG_PUBLISH_BYTES = int(_setting('max_rig_publish_bytes', '262144'))
 SCREENS_ENABLED = _setting('screens', 'true').strip().lower() not in ('0', 'false', 'no', 'off')
 LADDER = tuple(float(x) for x in _setting('screen_ladder', '60,30,20,10,5,3,2,1').split(',') if x.strip())
 SCREEN_TIMEOUT_S = float(_setting('screen_timeout_s', '20'))
+SCREEN_MAX_BACKOFF_S = float(_setting('screen_max_backoff_s', '900'))
 SCREEN_OVERRIDES = {k.strip(): v.strip() for k, v in
                     (pair.split('=', 1) for pair in _setting('screen_devices', '').split(';') if '=' in pair)}
 STATE_LEAVES = tuple(s.strip().lower() for s in _setting('state_leaves', 'status,state,presence').split(',') if s.strip())
@@ -381,7 +382,7 @@ class Shooter:
             self.unknown.add(device)
             return
         self.devices[device] = {'command': cmd, 'rung': 0, 'next': now, 'sent': None,
-                                'pictures': 0, 'failures': 0, 'last': None, 'why': None}
+                                'pictures': 0, 'failures': 0, 'in_row': 0, 'last': None, 'why': None}
 
     # -- the clock
     def tick(self, now):
@@ -407,20 +408,31 @@ class Shooter:
         if isinstance(env.get('block'), dict) and env['block'].get('sha'):
             s['pictures'] += 1
             s['rung'] = min(s['rung'] + 1, len(self.ladder) - 1)
-            s['last'], s['why'], s['sent'] = now, None, None
+            s['last'], s['why'], s['sent'], s['in_row'] = now, None, None, 0
             s['next'] = now + self.ladder[s['rung']]
         else:
             self._failed(s, now, env.get('error') or 'answered, but not with a picture')
 
     def _failed(self, s, now, why):
         s['failures'] += 1
+        s['in_row'] += 1
         s['why'] = str(why)[:200]
         s['rung'] = s['rung'] // 2
         s['sent'] = None
-        s['next'] = now + self.ladder[s['rung']]
+        s['next'] = now + self.wait(s)
+
+    def wait(self, s):
+        """The rung's interval — and past the slowest rung, doubling from the third
+        failure in a row up to `screen_max_backoff_s`, so an instrument that cannot
+        answer this command (measured: the 54641D's `:DISPlay:DATA?` answers
+        -250 "Mass storage error") is asked every 15 minutes, not every minute."""
+        base = self.ladder[s['rung']]
+        if s['rung'] == 0 and s.get('in_row', 0) >= 3:
+            return min(SCREEN_MAX_BACKOFF_S, base * 2 ** (s['in_row'] - 2))
+        return base
 
     def status(self):
-        return {d: {'command': s['command'], 'every_s': self.ladder[s['rung']], 'pictures': s['pictures'],
+        return {d: {'command': s['command'], 'every_s': self.wait(s), 'pictures': s['pictures'],
                     'failures': s['failures'], 'last': s['last'], 'why': s['why']}
                 for d, s in self.devices.items()}
 
