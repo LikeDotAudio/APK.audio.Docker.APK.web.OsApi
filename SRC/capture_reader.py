@@ -99,6 +99,22 @@ def is_loser(why):
     return bool(LOSER.search(str(why or '')))
 
 
+# A unit that answers it is in LOCAL — a 34401A on RS-232 measures nothing until told
+# SYST:REM. Owner (2026-11-04): put them in REMOTE. The command is the model's own
+# `do` endpoint that goes remote (its library file), never one written here.
+LOCAL = re.compile(r'\+550\b|not allowed in local', re.I)
+REMOTE_EVERY_S = 60.0                    # at most once a minute per unit: someone pressing Local wins for a while
+
+
+def remote_command(endpoints):
+    """The model's own go-remote command (`SYST:REM` on a 34401A), or None."""
+    for ep in ((endpoints or {}).get('do') or {}).values():
+        q = norm(ep.get('scpi_fast') or ep.get('scpi') or '')
+        if q in (':SYST:REM', ':SYSTEM:REMOTE') and not ep.get('args'):
+            return q
+    return None
+
+
 def model_of(device):
     """`visa/<Family>/<Model>` — the units of one model share what they qualified."""
     return '/'.join(device.split('/')[:3])
@@ -162,14 +178,15 @@ class Reader:
     def consider(self, device, now):
         if device in self.devices or device in self.none or not is_unit(device):
             return
-        commands = reading_commands(model_endpoints(self.library, device))
+        endpoints = model_endpoints(self.library, device)
+        commands = reading_commands(endpoints)
         if not commands:
             self.none.add(device)
             return
         self.devices[device] = {'commands': commands, 'queue': [], 'inflight': None, 'sent': None,
                                 'next': now, 'last': {}, 'changed': False, 'rounds': 0, 'reads': 0,
                                 'failures': 0, 'in_row': 0, 'when': None, 'why': None, 'mode': 'active', 'split': 0,
-                                'learned': 0}
+                                'learned': 0, 'remote': remote_command(endpoints), 'remote_at': None}
 
     def tick(self, now):
         with self.rec.lock:
@@ -177,6 +194,8 @@ class Reader:
         for device in seen:
             self.consider(device, now)
         for device, s in self.devices.items():
+            if s['inflight'] is not None and s['inflight'][2] == 'remote' and now - s['sent'] > 5:
+                s['inflight'], s['next'] = None, now           # a command, not a query: no answer is due
             if s['inflight'] is not None and now - s['sent'] > self.timeout:
                 self._failed(device, s, now, 'no reply')
             if s['inflight'] is None and now >= s['next']:
@@ -205,6 +224,11 @@ class Reader:
             return False
         name, q, fields = s['inflight']
         raw, error = env.get('raw'), env.get('error')
+        if fields == 'remote':
+            s['inflight'], s['next'] = None, now               # remote now: ask again straight away
+            return True
+        if self._in_local(device, s, env, now):
+            return True
         if fields is None:
             return self._lesson(device, s, q, env, now)
         answers = split_answers(raw) if raw is not None and not error else None
@@ -236,6 +260,19 @@ class Reader:
         s['rounds'] += 1
         s['mode'] = 'active' if s['changed'] else 'idle'
         s['next'] = now + (self.active if s['changed'] else self.idle)
+        return True
+
+    def _in_local(self, device, s, env, now):
+        """The unit said it is in LOCAL: send its own go-remote command (once a minute at most)."""
+        said = ' | '.join(map(str, env.get('instrument_errors') or [])) + ' ' + str(env.get('error') or '')
+        if not LOCAL.search(said) or not s['remote'] or self.rec.publish is None:
+            return False
+        if s['remote_at'] is not None and now - s['remote_at'] < REMOTE_EVERY_S:
+            return False                 # it was put in remote a moment ago and went back: back off
+        s['queue'] = [s['inflight']] + s['queue']               # the one it refused, asked again after
+        s['inflight'], s['sent'], s['remote_at'] = ('remote', s['remote'], 'remote'), now, now
+        s['why'] = 'was in LOCAL: sent ' + s['remote']
+        self.rec.publish(f"{os_topics.PROTOCOLS_ROOT}/visa/Device/{device.split('/', 1)[1]}/Write", s['remote'], False)
         return True
 
     def _lesson(self, device, s, q, env, now):

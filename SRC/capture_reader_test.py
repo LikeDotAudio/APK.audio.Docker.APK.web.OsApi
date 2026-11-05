@@ -39,7 +39,8 @@ def psu_library():
             'Math_Stats': ep(':MEAS:SOUR FUNC;:MEAS:VPP?', [('vpp', 'V')]),          # SETS the source: never polled
             'Get_Measure_Diode': ep('MEAS:DIOD?', unverified=True),                   # no fields: never polled
             'Read_Channel': ep('INST:NSEL <chan>;MEAS:VOLT?', [('voltage', 'V')]),    # takes an argument
-        }}}
+        },
+        'do': {'Do_System_Remote': {'scpi': 'SYSTem:REMote', 'scpi_fast': 'SYST:REM', 'args': []}}}}
     with open(os.path.join(lib, 'INSTRUMENT.Power', '66104A', '66104A.api.json'), 'w', encoding='utf-8') as fh:
         json.dump(api, fh)
     return lib
@@ -167,7 +168,7 @@ class OnlyQualified(unittest.TestCase):
 
     def test_a_state_error_is_not_a_loser_only_a_command_error_is(self):
         self.reader.tick(self.clock.t)
-        self.answer(refused=['+550,"Command not allowed in local"'])     # the unit's state, not the query
+        self.answer(refused=['-221,"Settings conflict"'])                # the unit's state, not the query
         self.assertEqual(self.rec.query('SELECT COUNT(*) FROM nab_known')[0][0], 0, 'nothing ruled out')
         self.assertEqual(self.reader.status()[PSU_KEY]['mode'], 'backing off')
         self.clock.t += 60
@@ -178,6 +179,16 @@ class OnlyQualified(unittest.TestCase):
         self.assertNotIn(':OUTP?', self.reader.verdicts(PSU_KEY))
         self.assertTrue(rd.is_loser('refused: -113,"Undefined header"'))
         self.assertFalse(rd.is_loser('refused: +550,"Command not allowed in local"'))
+
+    def test_a_unit_in_local_is_put_in_remote_with_its_own_command_then_asked_again(self):
+        self.reader.tick(self.clock.t)
+        self.answer(refused=['+550,"Command not allowed in local"'])
+        self.assertEqual(self.writes(), [':VOLT?', ':SYST:REM'], "the model's own go-remote, straight away")
+        self.rec.feed(f'{PSU}/Reply', json.dumps({'command': ':SYST:REM', 'raw': None}).encode())
+        self.reader.tick(self.clock.t)
+        self.assertEqual(self.writes()[-1], ':VOLT?', 'and the refused query again')
+        self.answer(refused=['+550,"Command not allowed in local"'])   # someone pressed Local at once
+        self.assertEqual(self.writes().count(':SYST:REM'), 1, 'not again within a minute: they win for a while')
 
     def test_a_query_won_on_one_unit_is_qualified_for_its_model(self):
         self.rec.db.execute('INSERT INTO nab_known VALUES (?,?,?,?,?)', ('visa/Power/66104A/Dev730-9', ':VOLT?', 1, None, 0))
