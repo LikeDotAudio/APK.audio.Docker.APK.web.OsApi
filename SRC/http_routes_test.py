@@ -390,18 +390,19 @@ def test_every_documented_route_is_registered(served):
 
 # ------------------------------------------------------------- capture setups (ROAD-3508)
 
-def test_a_capture_setup_round_trips_and_a_bad_one_says_what_to_ask(served, tmp_path):
+def test_a_capture_setup_round_trips_and_only_the_device_is_required(served, tmp_path):
     import capture_setups
     capture_setups._STORE = capture_setups.Store(str(tmp_path / capture_setups.FILE_NAME))   # never the bench's file
     device = 'visa/DMM/34401A/DevttyUSB3'
-    status, _h, body = ask(served, 'POST', '/api/os/captures/setup', {'device': device, 'name': 'Bench DMM'})
-    assert status == 400 and 'what are you doing with it' in body['error']
-    setup = {'device': device, 'name': 'Bench DMM', 'no_test': True,
-             'settings': {'Reading/Get_Func': 'VOLT'}, 'units': {'Reading/Value': 'V DC'}}
+    status, _h, body = ask(served, 'POST', '/api/os/captures/setup', {'name': 'Bench DMM'})
+    assert status == 400 and 'device is required' in body['error']
+    setup = {'device': device, 'name': 'Bench DMM', 'units': {'Reading/Value': 'V DC'}}
     status, _h, saved = ask(served, 'POST', '/api/os/captures/setup', setup)
     assert status == 200 and saved['units'] == {'Reading/Value': 'V DC'} and saved['ts'] > 0
     status, _h, at = ask(served, 'GET', f'/api/os/captures/setup?device={device}')
-    assert status == 200 and at['name'] == 'Bench DMM' and at['no_test'] is True
-    assert ask(served, 'GET', '/api/captures/setups')[2]['setups'][device]['settings'] == {'Reading/Get_Func': 'VOLT'}
+    assert status == 200 and at['name'] == 'Bench DMM'
+    assert ask(served, 'GET', '/api/captures/setups')[2]['setups'][device]['units'] == {'Reading/Value': 'V DC'}
     assert ask(served, 'GET', f'/api/os/captures/setup?device={device}&ts=1')[0] == 404
+    from osapi.routing import GET
+    assert GET.find('/api/os/captures/recording') is not None
     capture_setups._STORE = None

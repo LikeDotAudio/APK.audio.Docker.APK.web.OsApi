@@ -358,9 +358,11 @@ class NabAll(unittest.TestCase):
     def writes(self):
         return [p for t, p, r in self.sent if t.endswith('/Write')]
 
-    def answer(self, raw=None, error=None):
+    def answer(self, raw=None, error=None, refused=None):
         env = {'command': self.writes()[-1], 'resource': 'ASRL/dev/ttyUSB3::INSTR'}
         env.update({'raw': raw} if error is None else {'error': error})
+        if refused:
+            env['instrument_errors'] = refused
         self.rec.feed(f'{DMM}/Reply', json.dumps(env).encode())
 
     def test_only_safe_reads_from_the_models_library_file_short_and_from_the_root(self):
@@ -381,7 +383,7 @@ class NabAll(unittest.TestCase):
         self.nab.tick(self.clock.t)
         for raw in ('HEWLETT-PACKARD,34401A,0,11-5-3', '"VOLT"', '+1.000000E+01'):
             self.answer(raw)
-        self.answer(error='-113,"Undefined header"')
+        self.answer(error='timeout', refused=['-113,"Undefined header"'])
 
     def test_each_command_is_learned_alone_once_then_all_are_one_stacked_query(self):
         self.learn()
@@ -415,13 +417,48 @@ class NabAll(unittest.TestCase):
         self.nab.tick(self.clock.t)
         self.assertEqual(self.writes()[-1], '*IDN?', 'back to one at a time')
 
-    def test_silence_is_a_failure(self):
+    def test_a_meter_that_does_not_answer_rules_nothing_out_and_is_asked_later(self):
+        self.rec.feed(f'{DMM}/Reading/Read_IDN', b'"x"')
+        self.nab.tick(self.clock.t)
+        self.clock.t += 11
+        self.nab.tick(self.clock.t)                            # silence: no reply in time
+        s = self.nab.devices[DMM_KEY]
+        self.assertNotIn('*IDN?', s['known'], 'an unreachable meter knows every command')
+        self.assertEqual(len(self.writes()), 1, 'the round stops')
+        self.assertEqual(s['next'] - self.clock.t, 20, 'and is tried again later')
+        self.clock.t = s['next']
+        self.nab.tick(self.clock.t)
+        self.answer(error='timeout')                            # a timeout the instrument did not explain
+        self.assertNotIn('*IDN?', s['known'])
+        self.assertEqual(s['next'] - self.clock.t, 40, 'backing off')
+
+    def test_a_refusal_that_arrives_after_we_stopped_waiting_still_teaches(self):
         self.rec.feed(f'{DMM}/Reading/Read_IDN', b'"x"')
         self.nab.tick(self.clock.t)
         self.clock.t += 11
         self.nab.tick(self.clock.t)
-        self.assertEqual(self.nab.devices[DMM_KEY]['known'].get('*IDN?'), False)
-        self.assertEqual(self.writes()[-1], ':FUNC?')
+        self.rec.feed(f'{DMM}/Reply', json.dumps({'command': '*IDN?', 'error': 'timed out',
+                                                  'instrument_errors': ['-113,"Undefined header"']}).encode())
+        self.assertIs(self.nab.devices[DMM_KEY]['known']['*IDN?'], False)
+        self.assertNotIn('Reply', self.rec.rigs[DMM_KEY], 'it was ours: not a Reply leaf')
+
+    def test_one_command_that_never_answers_while_others_do_is_ruled_out_on_the_third_strike(self):
+        self.rec.feed(f'{DMM}/Reading/Read_IDN', b'"x"')
+        self.nab.consider(DMM_KEY, self.clock.t)
+        s = self.nab.devices[DMM_KEY]
+        s['known'][':FUNC?'] = True                              # it answers others
+        for _ in range(3):
+            self.clock.t = max(self.clock.t, s['next'])
+            self.nab.tick(self.clock.t)
+            self.assertEqual(self.writes()[-1], '*IDN?')
+            self.answer(error='timeout')
+        self.assertIs(s['known']['*IDN?'], False)
+
+    def test_a_refusal_learned_before_this_rule_counts_only_if_the_instrument_said_so(self):
+        self.rec.db.execute("INSERT INTO nab_known VALUES (?, '*IDN?', 0, 'no reply', 0)", (DMM_KEY,))
+        self.rec.db.execute("INSERT INTO nab_known VALUES (?, ':AVER:AVER?', 0, 'refused: -113', 0)", (DMM_KEY,))
+        self.nab.consider(DMM_KEY, self.clock.t)
+        self.assertEqual(self.nab.devices[DMM_KEY]['known'], {':AVER:AVER?': False})
 
     def test_a_reply_to_someone_elses_command_is_left_alone(self):
         self.rec.feed(f'{DMM}/Reading/Read_IDN', b'"x"')

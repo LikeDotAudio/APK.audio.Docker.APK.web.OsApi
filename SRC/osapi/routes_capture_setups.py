@@ -1,29 +1,26 @@
 # Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
 # MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
-"""/api/os/captures/setup* — what a recording device is set to, its name and its purpose (capture_setups.py).
+"""/api/os/captures/recording + setup* — what each recording device is, set to, and reads in (capture_setups.py).
 
-    GET  /api/os/captures/asks                 every device recording readings now, with what it
-                                               reports, its setup, and whether to ask: new | changed | ok
+    GET  /api/os/captures/recording            every device recording data now: its name, what it is
+                                               set to (its NAB ALL snapshot), its readings with units,
+                                               and how NAB ALL is going for it. Nothing to answer.
     GET  /api/os/captures/setups?device=       one device's setups, newest first (no device: the latest of each)
     GET  /api/os/captures/setup?device=&ts=    the setup in force at ts
-    POST /api/os/captures/setup                {device, name, purpose | no_test, test?, settings, units}
+    POST /api/os/captures/setup                {device, name?, purpose?, units?} — what only a person knows
 
-A device is asked about when the recorder holds a rig for it with readings,
-made within the trust window (5 minutes: nothing older is "recording now"),
-and it has no setup yet ("new"), or a setting the person confirmed now reads
-differently ("changed"). Each leaf comes with `steady`: true when it read the
-same in the device's last two rigs, which is the page's default for "this is a
-setting" (a value that moves on its own is a reading, not a configuration).
+"Recording now" is a rig with data made within the trust window (5 minutes:
+nothing older is recording now). `/api/os/captures/asks` is the same answer
+under its first name.
 """
 
-import json
 import time
 
 import capture_setups
 from osapi.context import capture_recorder
 from osapi.routing import GET, POST
 
-ASK_WINDOW_S = 300   # owner rule: nothing unverified for 5 minutes is trusted — or "recording now"
+WINDOW_S = 300   # owner rule: nothing unverified for 5 minutes is trusted — or "recording now"
 
 
 def _arg(qs, name, default=''):
@@ -38,53 +35,64 @@ def _store():
     return capture_setups.store(_recorder())
 
 
-def _readable(text):
-    """(value, unit) from a stored leaf: a reading document's value and unit, else the text."""
+def _library():
     try:
-        v = json.loads(text)
-    except (TypeError, ValueError):
-        return str(text if text is not None else ''), ''
-    if isinstance(v, dict) and 'value' in v:
-        value = v['value']
-        return (value if isinstance(value, str) else json.dumps(value)), str(v.get('unit') or '')
-    return (v if isinstance(v, str) else json.dumps(v)), ''
+        import os_roots
+        return os_roots.komand_library()
+    except Exception:  # noqa: BLE001 — no library: units only from what the device said
+        return None
 
 
-def asks(rec, store, now=None):
+def describe(device, rig, setup=None, library=None):
+    """One device as the page shows it: name, settings (Nab/), readings (Reading/), units."""
+    endpoints = capture_recorder.model_endpoints(library, device) if capture_recorder is not None else {}
+    given = (setup or {}).get('units') or {}
+    unit = capture_setups.units(rig, endpoints, given)
+    # what counts as a setting: anything NAB ALL would ask this model (by its rule), else by name
+    settable = {name for name, _q, _u in capture_recorder.nab_commands(endpoints)} if endpoints else set()
+    settings, readings = [], []
+    for leaf in sorted(rig):
+        if leaf in capture_setups.TRANSPORT_LEAVES:
+            continue
+        command = leaf.split('/', 1)[-1]
+        value = capture_setups.leaf_doc(rig[leaf])[0]
+        row = {'leaf': leaf, 'name': command.replace('_', ' '), 'value': value, 'unit': unit.get(leaf, '')}
+        if leaf.startswith('Nab/'):
+            settings.append(row)
+        elif leaf.startswith('Reading/'):
+            if 'Nab/' + command in rig:
+                continue                  # NAB ALL has it: said once
+            is_setting = command in settable if settable else command.startswith(('Get_', 'Read_IDN'))
+            (settings if is_setting else readings).append(row)
+    auto = capture_setups.auto_name(device)
+    return {'device': device, 'name': (setup or {}).get('name') or auto, 'auto_name': auto,
+            'purpose': (setup or {}).get('purpose') or '', 'settings': settings, 'readings': readings,
+            'units': unit}
+
+
+def recording(rec, store, now=None, library=None):
     now = time.time() if now is None else now
     latest = store.latest()
+    nabs = rec.nabber.status() if getattr(rec, 'nabber', None) is not None else {}
     out = []
-    rows = rec.query('SELECT device, MAX(ts) FROM rigs WHERE readings > 0 GROUP BY device ORDER BY device')
-    for device, last in rows:
-        if now - last > ASK_WINDOW_S:
+    for device, last in rec.query('SELECT device, MAX(ts) FROM rigs WHERE readings > 0 GROUP BY device ORDER BY device'):
+        if now - last > WINDOW_S:
             continue
-        two = rec.query('SELECT ts, state FROM rigs WHERE device=? ORDER BY ts DESC LIMIT 2', (device,))
-        rig = json.loads(two[0][1])
-        before = json.loads(two[1][1]) if len(two) > 1 else None
-        leaves = []
-        for leaf in sorted(rig):
-            value, unit = _readable(rig[leaf])
-            was = _readable(before[leaf])[0] if before and leaf in before else None
-            leaves.append({'leaf': leaf, 'value': value, 'unit': unit,
-                           'steady': before is not None and was == value})
-        setup = latest.get(device)
-        if setup is None:
-            state, changed = 'new', []
-        else:
-            now_values = {x['leaf']: x['value'] for x in leaves}
-            changed = [k for k, v in setup.get('settings', {}).items() if k in now_values and now_values[k] != v]
-            state = 'changed' if changed else 'ok'
-        out.append({'device': device, 'ts': two[0][0], 'state': state, 'changed': changed,
-                    'leaves': leaves, 'setup': setup})
+        state = rec.query('SELECT state FROM rigs WHERE device=? ORDER BY ts DESC LIMIT 1', (device,))[0][0]
+        d = describe(device, capture_recorder.unpack(state), latest.get(device), library)
+        d['ts'] = last
+        d['nab'] = nabs.get(device)
+        out.append(d)
     return out
 
 
-@GET.route('/api/os/captures/asks', '/api/captures/asks')
-def get_capture_asks(self, path, qs):
+@GET.route('/api/os/captures/recording', '/api/captures/recording', '/api/os/captures/asks', '/api/captures/asks')
+def get_capture_recording(self, path, qs):
     rec = _recorder()
     if rec is None:
         return self.send_json({'error': 'the capture recorder is not available'}, 501)
-    return self.send_json({'now': time.time(), 'window_s': ASK_WINDOW_S, 'devices': asks(rec, _store())})
+    return self.send_json({'now': time.time(), 'window_s': WINDOW_S,
+                           'devices': recording(rec, _store(), library=_library())})
 
 
 @GET.route('/api/os/captures/setups', '/api/captures/setups')

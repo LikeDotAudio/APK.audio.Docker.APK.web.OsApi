@@ -102,8 +102,9 @@ SCREEN_MODELS = {k.strip(): v.strip() for k, v in
 RECORD_OTHER = _setting('record_other', 'false').strip().lower() in ('1', 'true', 'yes', 'on')
 NAB_ALL = _setting('nab_all', 'true').strip().lower() not in ('0', 'false', 'no', 'off')
 NAB_EVERY_S = float(_setting('nab_every_s', '10'))
-NAB_TIMEOUT_S = float(_setting('nab_timeout_s', '10'))
+NAB_TIMEOUT_S = float(_setting('nab_timeout_s', '30'))
 NAB_UNVERIFIED = _setting('nab_unverified', 'true').strip().lower() not in ('0', 'false', 'no', 'off')
+NAB_MAX_BACKOFF_S = float(_setting('nab_max_backoff_s', '300'))
 NAB_MAX_CHARS = int(_setting('nab_max_chars', '200'))
 NAB_SKIP = re.compile(_setting('nab_skip', r'MEAS|READ\?|FETC|INIT|\*TST|\*OPC|\*ESR|\*WAI|\*RST|\*LRN|EVEN|ERR|DATA|HCOP|SDUM|IMAG|CURV|TRAC|WAV|CAL'), re.I)
 NAB_OVERRIDES = {k.strip(): v.strip() for k, v in
@@ -562,6 +563,29 @@ class Shooter:
                 for d, s in self.devices.items()}
 
 
+def nab_commands(endpoints, skip=None, unverified=None):
+    """[(name, query, unit)] — the settings a model can be asked, by NAB ALL's rule (see Nabber)."""
+    skip = NAB_SKIP if skip is None else skip
+    unverified = NAB_UNVERIFIED if unverified is None else unverified
+    out, seen = [], set()
+    for verb in ('get', 'nab'):
+        for name, ep in (endpoints.get(verb) or {}).items():
+            q = str(ep.get('scpi_fast') or ep.get('scpi') or '').strip()
+            full = str(ep.get('scpi') or '')
+            if not q.endswith('?') or '<' in q or ';' in q or ';' in full or ep.get('args') \
+                    or (ep.get('unverified') and not unverified):
+                continue
+            if skip.search(q) or skip.search(full) or Shooter.NAME.search(name):
+                continue
+            if not q.startswith(('*', ':')):
+                q = ':' + q                   # each query from the root, so a stack does not wander down a path
+            if q.upper() in seen:
+                continue
+            seen.add(q.upper())
+            out.append((name, q, str((ep.get('returns') or {}).get('unit') or '')))
+    return out
+
+
 class Nabber:
     """NAB ALL — every setting a recording device can read, in one stacked query, silently.
 
@@ -581,8 +605,11 @@ class Nabber:
     LEARNING, ONCE: a library file is the family's, and one model may not know
     every command in it — and an unknown header in a stack can spoil the whole
     reply (and beeps). So each command is first asked ALONE, once per device
-    ever; one that errors is never asked again (table `nab_known`, kept across
-    restarts). After that only commands known good are stacked, in chunks of at
+    ever; one the INSTRUMENT refuses (its error queue says why, -113 "Undefined
+    header") is never asked again (table `nab_known`, kept across restarts). A
+    failure the instrument did not explain — no answer, a link down — rules
+    nothing out: the round stops and is tried again later, backing off to
+    `nab_max_backoff_s`, because an unreachable meter knows every command. After that only commands known good are stacked, in chunks of at
     most `nab_max_chars`. A stack that fails anyway sends its commands back to
     be learned alone. One exchange in flight per device.
     """
@@ -605,22 +632,7 @@ class Nabber:
         """[(name, query, unit)] this device is asked, from its model's library file."""
         if self.overrides.get(device, '').lower() in ('off', 'none'):
             return []
-        endpoints = model_endpoints(self.library, device)
-        out, seen = [], set()
-        for verb in ('get', 'nab'):
-            for name, ep in (endpoints.get(verb) or {}).items():
-                q = str(ep.get('scpi_fast') or ep.get('scpi') or '').strip()
-                if not q.endswith('?') or '<' in q or ';' in q or ep.get('args') or (ep.get('unverified') and not self.unverified):
-                    continue
-                if self.skip.search(q) or self.skip.search(str(ep.get('scpi') or '')) or Shooter.NAME.search(name):
-                    continue
-                if not q.startswith(('*', ':')):
-                    q = ':' + q               # each query from the root, so a stack does not wander down a path
-                if q.upper() in seen:
-                    continue
-                seen.add(q.upper())
-                out.append((name, q, str((ep.get('returns') or {}).get('unit') or '')))
-        return out
+        return nab_commands(model_endpoints(self.library, device), self.skip, self.unverified)
 
     def consider(self, device, now):
         if device in self.devices or device in self.none:
@@ -629,10 +641,12 @@ class Nabber:
         if not commands:
             self.none.add(device)
             return
-        known = {q: bool(ok) for q, ok in self.rec.query('SELECT command, ok FROM nab_known WHERE device=?', (device,))}
+        known = {q: bool(ok) for q, ok, why in self.rec.query('SELECT command, ok, why FROM nab_known WHERE device=?', (device,))
+                 if ok or str(why or '').startswith('refused')}   # only a refusal rules a command out
         self.devices[device] = {'commands': commands, 'known': known, 'chunks': [], 'round': {},
                                 'inflight': None, 'sent': None, 'next': now, 'nabs': 0,
-                                'failures': 0, 'last': None, 'why': None}
+                                'failures': 0, 'in_row': 0, 'last': None, 'why': None,
+                                'late': {}, 'strikes': {}}
 
     # -- the clock
     def tick(self, now):
@@ -642,7 +656,8 @@ class Nabber:
             self.consider(device, now)
         for device, s in self.devices.items():
             if s['inflight'] is not None and now - s['sent'] > self.timeout:
-                self._answered(device, s, now, None, 'no reply')
+                s['late'] = {s['inflight'][0]: s['inflight'][1]}
+                self._answered(device, s, now, None, 'no reply', None)
             if s['inflight'] is None and now >= s['next']:
                 if not s['chunks']:
                     self._plan(s)
@@ -679,32 +694,67 @@ class Nabber:
     def reply(self, device, env, now):
         """True when this /Reply answers this device's NAB ALL (it is then not a Reply leaf)."""
         s = self.devices.get(device)
-        if s is None or s['inflight'] is None or str(env.get('command', '')).strip() != s['inflight'][0]:
+        if s is None:
             return False
-        self._answered(device, s, now, env.get('raw'), env.get('error'))
+        command = str(env.get('command', '')).strip()
+        if s['inflight'] is None or command != s['inflight'][0]:
+            chunk = s['late'].pop(command, None)
+            if chunk is None:
+                return False
+            # the answer to one we stopped waiting for: still learn from it (a serial
+            # meter's refusal arrives after the agent's own timeout and its error drain)
+            if len(chunk) == 1 and chunk[0][1] not in s['known']:
+                refused = env.get('instrument_errors')
+                if env.get('raw') is not None and not env.get('error'):
+                    self._learn(device, s, chunk[0][1], True, None, now)
+                elif isinstance(refused, list) and refused:
+                    self._learn(device, s, chunk[0][1], False, ('refused: ' + ' | '.join(map(str, refused)))[:200], now)
+            return True
+        self._answered(device, s, now, env.get('raw'), env.get('error'), env.get('instrument_errors'))
         return True
 
-    def _answered(self, device, s, now, raw, error):
+    def _answered(self, device, s, now, raw, error, refused):
         command, chunk = s['inflight']
         s['inflight'] = None
         answers = split_answers(raw) if raw is not None and not error else None
         if answers is not None and len(answers) == len(chunk):
+            s['in_row'] = 0
             for (name, q, unit), value in zip(chunk, answers):
                 if len(chunk) == 1 and q not in s['known']:
                     self._learn(device, s, q, True, None, now)
                 s['round'][f'Nab/{name}'] = json.dumps({'value': value.strip('"'), 'unit': unit, 'command': q})
         else:
-            why = str(error or (f'{len(answers)} answers to {len(chunk)} queries' if answers is not None else 'no answer'))[:200]
             s['failures'] += 1
+            refused = [str(e) for e in refused] if isinstance(refused, list) and refused else None
+            why = str(error or (f'{len(answers)} answers to {len(chunk)} queries' if answers is not None else 'no answer'))[:200]
             s['why'] = why
-            if len(chunk) == 1:
-                self._learn(device, s, chunk[0][1], False, why, now)
+            if refused or answers is not None:
+                s['in_row'] = 0
+                if len(chunk) == 1:
+                    self._learn(device, s, chunk[0][1], False, ('refused: ' + ' | '.join(refused or [why]))[:200], now)
+                else:
+                    for c in chunk:           # learn them alone next round
+                        s['known'].pop(c[1], None)
+                        with self.rec.lock:
+                            if self.rec.db is not None:
+                                self.rec.db.execute('DELETE FROM nab_known WHERE device=? AND command=?', (device, c[1]))
             else:
-                for c in chunk:               # learn them alone next round
-                    s['known'].pop(c[1], None)
-                    with self.rec.lock:
-                        if self.rec.db is not None:
-                            self.rec.db.execute('DELETE FROM nab_known WHERE device=? AND command=?', (device, c[1]))
+                # not answering, and not saying why: the link, not the command — unless
+                # this one command has now failed so three times while the device answers others
+                q = chunk[0][1]
+                s['strikes'][q] = s['strikes'].get(q, 0) + 1
+                if len(chunk) == 1 and s['strikes'][q] >= 3 and any(s['known'].values()):
+                    self._learn(device, s, q, False, 'refused: no answer, three times, while it answers others', now)
+                else:
+                    s['in_row'] += 1
+                    s['chunks'] = []
+                    if s['round']:            # what it did answer still lands
+                        self.rec.nabbed(device, s['round'], command, now)
+                        s['nabs'] += 1
+                        s['last'] = now
+                    s['round'] = {}
+                    s['next'] = now + min(NAB_MAX_BACKOFF_S, self.every * 2 ** s['in_row'])
+                    return
         if s['chunks']:
             self._send(device, s, now)        # the rest of this round, straight away
             return
@@ -728,7 +778,8 @@ class Nabber:
                     'good': sum(1 for v in s['known'].values() if v),
                     'not_on_this_unit': sorted(q for q, v in s['known'].items() if not v),
                     'learning': sum(1 for c in s['commands'] if c[1] not in s['known']),
-                    'every_s': self.every, 'nabs': s['nabs'], 'failures': s['failures'],
+                    'every_s': self.every if not s['in_row'] else min(NAB_MAX_BACKOFF_S, self.every * 2 ** s['in_row']),
+                    'nabs': s['nabs'], 'failures': s['failures'],
                     'last': s['last'], 'why': s['why']}
                 for d, s in self.devices.items()}
 

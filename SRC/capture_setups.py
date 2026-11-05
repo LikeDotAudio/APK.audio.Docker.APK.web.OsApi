@@ -1,29 +1,30 @@
 # Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
 # MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
-"""🏷 Capture setups — what a recording device was set to, and why, said by a person (ROAD-3508).
+"""🏷 Capture setups — what a recording device is, set to and for (ROAD-3508).
 
-The recorder (capture_recorder.py) keeps every read a device makes. A number
-alone is not a measurement: 0.0123 is volts, amps or ohms depending on how the
-meter was set, and nobody can tell later what the take was for. So the first
-time a device that reports readings is recorded, the Recording display asks:
+The recorder (capture_recorder.py) keeps every read a device makes, and NAB ALL
+puts every setting it can read into the same snapshot (`Nab/<command>`). So
+nothing here has to be ASKED: what a meter was set to is in its rig, and the
+unit of each reading is worked out —
 
-  name      what would you like to name it            ("Stage-left DMM")
-  purpose   what are you doing with it                ("checking the PSU ripple"),
-            or that there is no test yet               (test: null)
-  settings  what it is set to — the configuration the device reported at that
-            moment, confirmed or corrected by the person
-  units     the unit of each of its readings          {"Reading/Value": "V DC"}
+  1. the unit the device said with the reading,
+  2. else the unit its model's library file gives that command (`returns.unit`),
+  3. else the unit of the function it was set to (`Nab/Get_Func` = VOLT -> V).
 
-and keeps the answer here, timestamped. A setup is in force from its `ts`
-until the next one for that device, so the rig the recorder kept at any moment
-reads with the units and purpose that held then. A later answer never rewrites
-an earlier one; the history is the record.
+What a person MAY add, and is kept here timestamped, is what only a person
+knows:
+
+  name      what they call it             ("Stage-left DMM"; default: family,
+                                           model and port — never two the same)
+  purpose   what they are doing with it   ("checking the PSU ripple")
+  units     a unit they correct           {"Reading/Value": "V AC"}
+
+A setup is in force from its `ts` until the next one for that device. A later
+answer never rewrites an earlier one; the history is the record.
 
 The store is one SQLite file BESIDE the recorder's own database (its
-directory, `setups.sqlite`), so a bench that moves the recorder moves these
-with it and there is no second path to configure.
-
-Read and written by /api/os/captures/setup* (osapi/routes_capture_setups.py).
+directory, `setups.sqlite`). Read and written by /api/os/captures/setup* and
+/api/os/captures/recording (osapi/routes_capture_setups.py).
 """
 
 import json
@@ -54,30 +55,92 @@ def _mapping(value):
 
 
 def clean(doc):
-    """A setup as stored, or (None, why) when it cannot be one."""
+    """A setup as stored, or (None, why) when it cannot be one. Only the device is required."""
     if not isinstance(doc, dict):
         return None, 'the body must be a JSON object'
     device = _text(doc.get('device'), 300)
     if not device:
         return None, 'device is required (the recorder\'s key, e.g. visa/DMM/34401A/DevttyUSB0)'
-    name = _text(doc.get('name'))
-    if not name:
-        return None, 'name is required: what would you like to name it?'
     test = doc.get('test')
     test = _text(test) or None if test is not None else None
-    purpose = _text(doc.get('purpose'))
-    if not purpose and test is None and not doc.get('no_test'):
-        return None, 'purpose is required: what are you doing with it? (or say there is no test yet)'
     return {
         'device': device,
-        'name': name,
-        'purpose': purpose,
+        'name': _text(doc.get('name')),
+        'purpose': _text(doc.get('purpose')),
         'test': test,
-        'no_test': bool(doc.get('no_test')) and test is None,
         'settings': _mapping(doc.get('settings')),
         'units': _mapping(doc.get('units')),
         'by': _text(doc.get('by'), 120),
     }, ''
+
+
+# SCPI's own function words (wire constants) and the unit a reading has under each.
+FUNCTION_UNITS = (
+    ('VOLT:AC', 'V AC'), ('VOLT', 'V'), ('CURR:AC', 'A AC'), ('CURR', 'A'),
+    ('FRES', 'Ω'), ('RES', 'Ω'), ('FREQ', 'Hz'), ('PER', 's'),
+    ('TEMP', '°C'), ('CAP', 'F'), ('CONT', 'Ω'), ('DIOD', 'V'),
+)
+TRANSPORT_LEAVES = ('Read', 'Write', 'Reply')     # the raw wire, not what the device is
+
+
+def auto_name(device):
+    """`visa/DMM/34401A/DevttyUSB3` -> `DMM 34401A · ttyUSB3`: the port or serial
+    makes it unique, so two of the same meter are never both "DMM 34401A"."""
+    parts = device.split('/')
+    if len(parts) >= 4:
+        tail = parts[-1][3:] if parts[-1].startswith('Dev') else parts[-1]
+        return f'{parts[1]} {parts[2]} · {tail}'
+    return '/'.join(parts[1:]) or device
+
+
+def leaf_doc(text):
+    """(value, unit) of a stored leaf: a {value, unit} document, a {raw} reply, or the text."""
+    try:
+        v = json.loads(text)
+    except (TypeError, ValueError):
+        return str(text if text is not None else ''), ''
+    if isinstance(v, dict) and 'value' in v:
+        value = v['value']
+        return (value if isinstance(value, str) else json.dumps(value)), str(v.get('unit') or '')
+    if isinstance(v, dict) and 'raw' in v:
+        return str(v['raw']), ''
+    return (v if isinstance(v, str) else json.dumps(v)), ''
+
+
+def function_unit(word):
+    word = str(word or '').strip().strip('"').upper().replace('"', '')
+    for prefix, unit in FUNCTION_UNITS:
+        if word.startswith(prefix):
+            return unit
+    return ''
+
+
+def units(rig, endpoints=None, given=None):
+    """{leaf: unit} for every reading and setting in a rig — by the rule in the module text."""
+    endpoints = endpoints or {}
+    library = {}
+    for verb in ('get', 'nab'):
+        for name, ep in (endpoints.get(verb) or {}).items():
+            unit = (ep.get('returns') or {}).get('unit')
+            if unit:
+                library.setdefault(name, str(unit))
+    func = ''
+    for leaf in ('Nab/Get_Func', 'Reading/Get_Func'):
+        if leaf in rig:
+            func = function_unit(leaf_doc(rig[leaf])[0])
+            break
+    out = {}
+    for leaf, text in rig.items():
+        if not (leaf.startswith('Reading/') or leaf.startswith('Nab/')):
+            continue
+        command = leaf.split('/', 1)[1]
+        own = leaf_doc(text)[1]
+        unit = (given or {}).get(leaf) or own or library.get(command)
+        if not unit and leaf.startswith('Reading/') and not command.startswith(('Get_', 'Read_IDN')):
+            unit = func                   # a measured value reads in the function's unit
+        if unit:
+            out[leaf] = unit
+    return out
 
 
 class Store:
