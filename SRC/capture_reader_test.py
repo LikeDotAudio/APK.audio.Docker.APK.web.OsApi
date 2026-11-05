@@ -165,6 +165,20 @@ class OnlyQualified(unittest.TestCase):
         self.assertEqual(json.loads(self.rec.rigs[PSU_KEY]['Reading/module_settings/meas_current'])['value'], '+0.120')
         self.assertNotIn('Reading/module_settings/output', self.rec.rigs[PSU_KEY])
 
+    def test_a_state_error_is_not_a_loser_only_a_command_error_is(self):
+        self.reader.tick(self.clock.t)
+        self.answer(refused=['+550,"Command not allowed in local"'])     # the unit's state, not the query
+        self.assertEqual(self.rec.query('SELECT COUNT(*) FROM nab_known')[0][0], 0, 'nothing ruled out')
+        self.assertEqual(self.reader.status()[PSU_KEY]['mode'], 'backing off')
+        self.clock.t += 60
+        self.reader.tick(self.clock.t)
+        self.assertEqual(self.writes()[-1], ':VOLT?', 'asked again later')
+        # a row an older rule wrote for a state error does not count as a loss either
+        self.rec.db.execute('INSERT INTO nab_known VALUES (?,?,?,?,?)', (PSU_KEY, ':OUTP?', 0, 'refused: +550,"Command not allowed in local"', 0))
+        self.assertNotIn(':OUTP?', self.reader.verdicts(PSU_KEY))
+        self.assertTrue(rd.is_loser('refused: -113,"Undefined header"'))
+        self.assertFalse(rd.is_loser('refused: +550,"Command not allowed in local"'))
+
     def test_a_query_won_on_one_unit_is_qualified_for_its_model(self):
         self.rec.db.execute('INSERT INTO nab_known VALUES (?,?,?,?,?)', ('visa/Power/66104A/Dev730-9', ':VOLT?', 1, None, 0))
         self.reader.tick(self.clock.t)

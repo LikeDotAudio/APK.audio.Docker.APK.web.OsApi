@@ -38,6 +38,7 @@ One exchange in flight per device; answers matched by the command echoed on /Rep
 """
 
 import json
+import re
 
 import os_topics
 
@@ -86,6 +87,18 @@ def norm(query):
     return q if q.startswith(('*', ':')) else ':' + q
 
 
+# A LOSER is a query the unit does not know: an SCPI COMMAND error (-100…-199, e.g.
+# -113 "Undefined header"), or NAB ALL's own "no answer, three times while it answers
+# others". Anything else the instrument says is about its STATE, not the query —
+# +550 "Command not allowed in local" (a 34401A on RS-232 before SYST:REM), -2xx
+# execution, -4xx query errors — and rules nothing out: backed off, asked again.
+LOSER = re.compile(r'(?<![\d+])-1\d\d\b|no answer, three times')
+
+
+def is_loser(why):
+    return bool(LOSER.search(str(why or '')))
+
+
 def model_of(device):
     """`visa/<Family>/<Model>` — the units of one model share what they qualified."""
     return '/'.join(device.split('/')[:3])
@@ -119,7 +132,7 @@ class Reader:
             q = norm(q)
             if ok:
                 out[q] = True
-            elif str(why or '').startswith('refused') and out.get(q) is not True:
+            elif is_loser(why) and out.get(q) is not True:
                 out[q] = False
         return out
 
@@ -229,8 +242,11 @@ class Reader:
         refused = env.get('instrument_errors')
         if env.get('raw') is not None and not env.get('error'):
             ok, why = True, None
-        elif isinstance(refused, list) and refused:
+        elif isinstance(refused, list) and refused and is_loser(' | '.join(map(str, refused))):
             ok, why = False, ('refused: ' + ' | '.join(map(str, refused)))[:200]
+        elif isinstance(refused, list) and refused:
+            self._failed(device, s, now, ('not now: ' + ' | '.join(map(str, refused)))[:200])
+            return True
         else:
             self._failed(device, s, now, str(env.get('error') or 'no answer')[:200])
             return True
