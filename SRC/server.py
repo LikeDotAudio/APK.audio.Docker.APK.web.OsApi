@@ -123,6 +123,7 @@ from osapi import routes_instruments  # noqa: E402,F401 — komands, the instrum
 from osapi import routes_bench  # noqa: E402,F401 — devices, sweep, chime, groups, poke, machine
 from osapi import routes_network  # noqa: E402,F401 — netbox, config, candidates, netgear
 from osapi import routes_captures  # noqa: E402,F401 — /api/captures*: what the recorder kept
+from osapi import routes_red_flags  # noqa: E402,F401 — /api/os/captures/red-flags: failed/slow VISA tickets
 from osapi import routes_qualified  # noqa: E402,F401 — /api/os/captures/qualified: what a GRAB is compiled from
 from osapi import routes_capture_setups  # noqa: E402,F401 — /api/captures/setup*: what a recording device is set to, named and for
 from osapi.routes_gantt import put_project  # noqa: E402
@@ -992,6 +993,10 @@ def main():
               f'(rigs every {state["rig_every_s"]:g}s, kept {state["keep_days"]:g} days)')
     else:
         print('    Captures    : off — nothing the bench reads is kept')
+
+    if routes_red_flags.red_flags is not None and not args.no_captures:
+        state = routes_red_flags.red_flags.start()
+        print(f'    Red flags   : {state["note"]} -> {state["database"]} ({state["open"]} open)')
 
     if hour_chime and not args.no_chime:
         roll = hour_chime.roster()

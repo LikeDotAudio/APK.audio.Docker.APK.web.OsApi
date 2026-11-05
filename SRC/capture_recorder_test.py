@@ -390,8 +390,8 @@ class NabAll(unittest.TestCase):
         self.assertEqual(self.writes(), ['*IDN?', ':FUNC?', ':VOLT:RANG?', ':AVER:AVER?'], 'alone, one in flight, back to back')
         self.clock.t += 10
         self.nab.tick(self.clock.t)
-        self.assertEqual(self.writes()[-1], '*IDN?;:FUNC?;:VOLT:RANG?', 'NAB ALL: one write, the bad one left out')
-        self.answer('HEWLETT-PACKARD,34401A,0,11-5-3;"CURR";+1.000000E+00')
+        self.assertEqual(self.writes()[-1], ':FUNC?;:VOLT:RANG?;*IDN?', 'NAB ALL: one write, the bad one left out, *IDN? (indefinite) last')
+        self.answer('"CURR";+1.000000E+00;HEWLETT-PACKARD,34401A,0,11-5-3')
         rig = cr.unpack(self.rec.query('SELECT state FROM rigs ORDER BY ts DESC')[0][0])
         self.assertEqual(json.loads(rig['Nab/Get_Func'])['value'], 'CURR')
         self.assertEqual(json.loads(rig['Nab/Get_Voltage_Range']), {'value': '+1.000000E+00', 'unit': 'V', 'command': ':VOLT:RANG?'})
@@ -406,7 +406,7 @@ class NabAll(unittest.TestCase):
         self.rec.nabber = again
         self.clock.t += 10
         again.tick(self.clock.t)
-        self.assertEqual(self.writes()[-1], '*IDN?;:FUNC?;:VOLT:RANG?')
+        self.assertEqual(self.writes()[-1], ':FUNC?;:VOLT:RANG?;*IDN?')
 
     def test_a_stack_that_fails_is_learned_alone_again(self):
         self.learn()

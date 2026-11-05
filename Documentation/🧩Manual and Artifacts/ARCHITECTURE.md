@@ -79,6 +79,14 @@ flushes on `rig_every_s`: a `rigs` row per due, changed device, and the retained
 gateway already forward; readers: OS `Recording/`, `TimeLine/observations`, `Header/attention`.
 Tests: `capture_recorder_test.py`.
 
+Red flags (`red_flags.py`, beside it, own SQLite `/data/captures/red_flags.sqlite`): one paho
+session hears `System/Protocols/visa/Device/#`; a `/Reply` carrying PLUGIN.VISA's `red_flag`
+(a command that failed, or ran past `slow_command_ms` / `slow_bulk_command_ms`) opens a ticket
+per (device, command, kind) — bumped (`count`, `last`, `worst_ms`) while open — prints 🚩 and
+broadcasts it retained on `System/Captures/RedFlag/<device>`. `osapi/routes_red_flags.py`:
+`GET /api/os/captures/red-flags?status=open`, `POST …/red-flags/close {id, note}`. Codes
+`visa_command_failed` / `visa_command_slow` in contracts/problems. Tests: `red_flags_test.py`.
+
 Screens (`Shooter`, same module): every VISA device whose model's INSTRUMENTS file declares a
 screen read is sent that SCPI on `<device>/Write` on a per-device ladder (`screen_ladder`
 60…1 s; one rung faster per whole picture, rung index halved on a failure, then doubling to
