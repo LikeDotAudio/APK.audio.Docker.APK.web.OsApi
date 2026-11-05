@@ -132,7 +132,7 @@ def list_displays():
 
         manifest = read_manifest(folder)
         frames = count_frames(display_source(name, manifest))
-        displays.append({
+        display = {
             'id': manifest.get('id') or slug(name),
             'name': manifest.get('name') or name,
             'folder': name,
@@ -240,8 +240,74 @@ def list_displays():
             'generated': os.path.isdir(display_source(name, manifest)) and any(
                 STAMP in files
                 for _, _, files in os.walk(display_source(name, manifest))),
-        })
+        }
+        displays.append(display)
+        displays.extend(expand_variants(display, manifest))
     return displays
+
+
+# --------------------------------------------------------------------------
+# `variants` -- ONE APP, MORE THAN ONE WAY TO RUN IT, ONE ICON PER WAY
+# --------------------------------------------------------------------------
+#
+#   "variants": [{"id": "sampler", "name": "Chorus in the Sampler",
+#                 "flag": "#/chorus", "icon": "🎶",
+#                 "app": "APK:Softapps/AUDIO/AUDIO.Sampler/index.html#/chorus"}]
+#
+# A display whose application already takes a mode -- a URL parameter, a deep
+# link, a CLI flag -- lists each extra way here, and every variant becomes a
+# display of its own beside the one that declared it: same group, same
+# sub-group, its own icon on the desk and its own line in the Launch Pad, with
+# `flag` drawn as a badge on that icon so the two can be told apart at a glance.
+#
+#   id    required; the variant's display id is `<display id>_<id>`
+#   flag  required; the mode as the application spells it, shown on the icon
+#   app / route / url   what the variant opens (a portal path, as `app` is for
+#         any web display); at least one, or the variant is dropped --
+#         a tile that opens nothing is the thing this file keeps refusing
+#   name  default "<display name> <flag>"; icon default the display's own
+#   kind  default `web` (a variant opens a page); site, description optional
+#
+# A variant never carries frames: the frame tree belongs to the folder, and
+# the folder is drawn once, by the display that owns it.
+VARIANT_FIELDS = ('app', 'route', 'url')
+
+
+def expand_variants(display, manifest):
+    variants = manifest.get('variants')
+    if not isinstance(variants, list):
+        return []
+    out = []
+    for variant in variants:
+        if not isinstance(variant, dict):
+            continue
+        vid = str(variant.get('id') or '').strip()
+        flag = str(variant.get('flag') or '').strip()
+        if not vid or not flag or not any(variant.get(k) for k in VARIANT_FIELDS):
+            continue
+        app = variant.get('app') or ''
+        entry = dict(display)
+        entry.update({
+            'id': f"{display['id']}_{slug(vid)}",
+            'name': variant.get('name') or f"{display['name']} {flag}",
+            'icon': variant.get('icon') or display['icon'],
+            'kind': variant.get('kind') or 'web',
+            'description': variant.get('description') or display['description'],
+            'app': app,
+            'url': variant.get('url') or app_url(app),
+            'route': variant.get('route') or '',
+            'site': variant.get('site') or '',
+            'plugin': variant.get('plugin') or '',
+            'topic': os_topics.gui_display(slug(f"{display['folder']} {vid}")),
+            'autostart': False,
+            'frames': 0,
+            'panels': '',
+            'generated': False,
+            'flag': flag,
+            'variantOf': display['id'],
+        })
+        out.append(entry)
+    return out
 
 
 # A .json under a display folder is a panel for the widget engine to draw, with
