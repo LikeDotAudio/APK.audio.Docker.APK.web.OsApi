@@ -141,6 +141,24 @@ def api_path(library, device):
     return path if os.path.isfile(path) else None
 
 
+def declared_of(library, device):
+    """The model sheet's `declared` block when it says `listen_only`, else None.
+
+    A listen-only unit (the 3235 router) takes commands and answers none, so
+    nothing it does can be read back: there is no test it could pass. Its sheet
+    declares it, and the declaration is the certificate (owner, 2026-11-05).
+    """
+    model, family = str(device.get('model') or ''), str(device.get('type') or '')
+    if not library or not model or '/' in model or '/' in family:
+        return None
+    try:
+        with open(os.path.join(library, f'INSTRUMENT.{family}', model, f'{model}.gui'), encoding='utf-8') as fh:
+            declared = json.load(fh).get('declared')
+    except (OSError, ValueError, AttributeError):
+        return None
+    return declared if isinstance(declared, dict) and declared.get('listen_only') else None
+
+
 def roles_of(library, family):
     try:
         with open(os.path.join(library, f'INSTRUMENT.{family}', 'thing.json'), encoding='utf-8') as fh:
@@ -750,6 +768,10 @@ class Book:
             return {'slug': slug, 'valid': False, 'running': True, 'progress': dict(run.progress),
                     'why': 'being certified now'}
         cert = self.latest(slug)
+        console = self.panels.console(slug) if self.panels is not None else None
+        if console is not None and is_instrument(console[0]) and declared_of(self.library, console[0]):
+            return {'slug': slug, 'valid': True, 'verdict': 'declared',
+                    'note': 'listen-only, declared on its sheet — answers nothing, so there is nothing to test'}
         try:
             device, frames, _api, text, _roles = self.inputs(slug)
         except ValueError as err:
@@ -781,6 +803,8 @@ class Book:
             device, frames, api, text, roles = self.inputs(slug)
         except ValueError as err:
             return None, str(err)
+        if declared_of(self.library, device):
+            return None, f'{slug} is listen-only, declared on its sheet — it answers nothing, so it is not tested'
 
         def work():
             link = None

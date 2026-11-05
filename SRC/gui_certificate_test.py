@@ -349,6 +349,16 @@ class BookTest(unittest.TestCase):
         _s, err = self.book.start('M1_MY123')
         self.assertIn('not a VISA instrument', err)
 
+    def test_a_declared_listen_only_unit_needs_no_certificate(self):
+        lib = self.book.library
+        with open(os.path.join(lib, 'INSTRUMENT.DMM', 'M1', 'M1.gui'), 'w') as fh:
+            json.dump({'declared': {'listen_only': True}}, fh)
+        st = self.book.status('M1_MY123')
+        self.assertTrue(st['valid'])
+        self.assertEqual(st['verdict'], 'declared')
+        _s, err = self.book.start('M1_MY123')
+        self.assertIn('listen-only', err)
+
 
 if __name__ == '__main__':
     unittest.main()
