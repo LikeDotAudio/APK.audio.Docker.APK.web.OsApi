@@ -255,6 +255,7 @@ class Recorder:
         self.shooter = None             # Shooter, when screens are on
         self.nabber = None              # Nabber, when nab_all is on
         self.reader = None              # capture_reader.Reader, when read_all is on
+        self.rounder = None             # capture_round_robin.RoundRobin, when round_robin is on
         self.tracer = None              # capture_trace.Tracer, when traces are on
         self.last_prune = 0.0
 
@@ -295,6 +296,8 @@ class Recorder:
                 return                  # a NAB ALL answer: it landed as Nab/<command> leaves, not as Reply
             if reply is not None and self.reader is not None and self.reader.reply(device, reply, now):
                 return                  # a READ ALWAYS answer: it landed as Reading/<endpoint>/<field> leaves
+            if reply is not None and self.rounder is not None and self.rounder.reply(device, reply, now):
+                return                  # a ROUND ROBIN answer: it landed as Reading/RoundRobin/<function>
         text = decode(payload)
         with self.lock:
             rig = self.rigs.setdefault(device, {})
@@ -318,7 +321,8 @@ class Recorder:
         ONE AT A TIME PER UNIT: a 34401A on RS-232 holds one command — a second sent behind
         it overflowed its buffer (+521 "Input buffer overflow", a beep each), and on the
         shared GPIB gateway three askers per unit queued replies past every timeout."""
-        for other, key in ((self.nabber, 'inflight'), (self.reader, 'inflight'), (self.shooter, 'sent')):
+        for other, key in ((self.nabber, 'inflight'), (self.reader, 'inflight'), (self.rounder, 'inflight'),
+                           (self.shooter, 'sent')):
             if other is None or other is asker:
                 continue
             s = getattr(other, 'devices', {}).get(device)
@@ -892,6 +896,14 @@ def start():
         rec.note += f' (no READ ALWAYS: {err})'
 
     try:
+        import capture_round_robin
+        if capture_round_robin.ROUND_ROBIN:
+            import os_roots
+            rec.rounder = capture_round_robin.RoundRobin(rec, library=os_roots.komand_library())
+    except Exception as err:                        # noqa: BLE001 — the round robin is extra, never fatal
+        rec.note += f' (no round robin: {err})'
+
+    try:
         import capture_trace
         if capture_trace.TRACES:
             import os_roots
@@ -911,6 +923,8 @@ def start():
                     rec.nabber.tick(now)
                 if rec.reader is not None:
                     rec.reader.tick(now)
+                if rec.rounder is not None:
+                    rec.rounder.tick(now)
                 if rec.tracer is not None:
                     rec.tracer.tick(now)
                 if now - last_flush >= RIG_EVERY_S:

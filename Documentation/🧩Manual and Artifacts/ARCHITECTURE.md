@@ -79,6 +79,17 @@ flushes on `rig_every_s`: a `rigs` row per due, changed device, and the retained
 gateway already forward; readers: OS `Recording/`, `TimeLine/observations`, `Header/attention`.
 Tests: `capture_recorder_test.py`.
 
+Round robin (`capture_round_robin.py`, a fourth asker on the recorder beside NAB ALL, READ
+ALWAYS and the screen shooter, behind the same one-in-flight gate `Recorder.busy`): every unit
+of `round_robin_families` (DMM, LCR, Power) is cycled through each MEASure query its library
+file declares — a stack's MEAS parts each its own, optional parameters dropped, long and short
+spellings one — in front-panel order, one per `round_robin_every_s`, always. It switches a
+meter's function on purpose. A -1xx refusal is a loser in `nab_known`, dropped for good; +550
+sends the model's own go-remote; a silence backs off. Each answer is the leaf
+`Reading/RoundRobin/<function>` and a `reads` row. `osapi/routes_round_robin.py`:
+`/api/os/captures/round-robin` (state) and `/api/os/captures/graphs?device=` (one live graph
+per function, over a chosen window). Tests: `capture_round_robin_test.py`.
+
 GUI certificates (`gui_certificate.py`, SQLite `/data/captures/certificates.sqlite`): no
 instrument GUI is used until its unit has passed. The commands a panel drives (`komand_handler`
 in the frames `device_panels` mirrors) are looked up in the model's SDK
