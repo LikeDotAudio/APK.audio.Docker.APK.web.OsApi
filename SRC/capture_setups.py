@@ -18,6 +18,12 @@ knows:
                                            model and port — never two the same)
   purpose   what they are doing with it   ("checking the PSU ripple")
   units     a unit they correct           {"Reading/Value": "V AC"}
+  aliases   what each value IS measuring  {"Reading/RoundRobin/VOLT": "Rail +12 V"}
+            (default: auto_alias of the leaf — the Capture Timeline lanes)
+
+A save carries forward every field it does not send: renaming the device keeps
+its aliases and units, naming one value keeps the device's name. `aliases`
+merges into the ones in force ('' forgets one), so lanes are named one by one.
 
 A setup is in force from its `ts` until the next one for that device. A later
 answer never rewrites an earlier one; the history is the record.
@@ -70,6 +76,7 @@ def clean(doc):
         'test': test,
         'settings': _mapping(doc.get('settings')),
         'units': _mapping(doc.get('units')),
+        'aliases': _mapping(doc.get('aliases')),
         'by': _text(doc.get('by'), 120),
     }, ''
 
@@ -81,6 +88,20 @@ FUNCTION_UNITS = (
     ('TEMP', '°C'), ('CAP', 'F'), ('CONT', 'Ω'), ('DIOD', 'V'),
 )
 TRANSPORT_LEAVES = ('Read', 'Write', 'Reply')     # the raw wire, not what the device is
+CARRIED = ('name', 'purpose', 'test', 'settings', 'units', 'aliases')   # kept when a save leaves them out
+
+
+def auto_alias(leaf):
+    """What a value is called before a person names it: the leaf's last words.
+
+    `Reading/module_settings/meas_voltage` -> `meas voltage`,
+    `Nab/Get_Frequency_Aperture` -> `Frequency Aperture`, `Reading/RoundRobin/VOLT` -> `VOLT`."""
+    tail = leaf.rsplit('/', 1)[-1]
+    if tail in ('value', 'Value') and leaf.count('/') >= 2:
+        tail = leaf.split('/')[-2] + ' ' + tail
+    if tail.startswith('Get_'):
+        tail = tail[4:]
+    return tail.replace('_', ' ').strip() or leaf
 
 
 def auto_name(device):
@@ -164,6 +185,14 @@ class Store:
         if setup is None:
             return None, why
         setup['ts'] = float(now if now is not None else time.time())
+        before = self.at(setup['device'], setup['ts'])
+        for key in CARRIED:
+            if before and key not in doc and key in before:
+                setup[key] = before[key]
+        # aliases are named one value at a time: a save adds to the map, '' forgets one
+        merged = dict((before or {}).get('aliases') or {}) if 'aliases' in doc else setup['aliases']
+        merged.update(setup['aliases'])
+        setup['aliases'] = {leaf: alias for leaf, alias in merged.items() if alias}
         with self._lock:
             db = self._open()
             db.execute('INSERT INTO setups (ts, device, doc) VALUES (?, ?, ?)',

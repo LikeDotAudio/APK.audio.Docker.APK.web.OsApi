@@ -397,12 +397,39 @@ def test_a_capture_setup_round_trips_and_only_the_device_is_required(served, tmp
     status, _h, body = ask(served, 'POST', '/api/os/captures/setup', {'name': 'Bench DMM'})
     assert status == 400 and 'device is required' in body['error']
     setup = {'device': device, 'name': 'Bench DMM', 'units': {'Reading/Value': 'V DC'}}
-    status, _h, saved = ask(served, 'POST', '/api/os/captures/setup', setup)
+    import capture_recorder
+    sent, was = [], capture_recorder.RECORDER.publish
+    capture_recorder.RECORDER.publish = lambda t, p, r: sent.append((t, json.loads(p), r))
+    try:
+        status, _h, saved = ask(served, 'POST', '/api/os/captures/setup', setup)
+    finally:
+        capture_recorder.RECORDER.publish = was
     assert status == 200 and saved['units'] == {'Reading/Value': 'V DC'} and saved['ts'] > 0
+    assert sent == [('APK.audio/System/Captures/Setup/visa-DMM-34401A-DevttyUSB3', saved, True)]   # on the bus too
     status, _h, at = ask(served, 'GET', f'/api/os/captures/setup?device={device}')
     assert status == 200 and at['name'] == 'Bench DMM'
     assert ask(served, 'GET', '/api/captures/setups')[2]['setups'][device]['units'] == {'Reading/Value': 'V DC'}
     assert ask(served, 'GET', f'/api/os/captures/setup?device={device}&ts=1')[0] == 404
     from osapi.routing import GET
     assert GET.find('/api/os/captures/recording') is not None
+    capture_setups._STORE = None
+
+
+def test_a_value_is_named_one_at_a_time_and_a_rename_keeps_every_alias(served, tmp_path):
+    import capture_setups
+    capture_setups._STORE = capture_setups.Store(str(tmp_path / capture_setups.FILE_NAME))
+    device = 'visa/Power/66102A/Dev730-1'
+    volt, curr = 'Reading/RoundRobin/VOLT', 'Reading/RoundRobin/CURR'
+    ask(served, 'POST', '/api/os/captures/setup', {'device': device, 'units': {volt: 'V DC'}, 'aliases': {volt: 'Rail +12 V'}})
+    ask(served, 'POST', '/api/os/captures/setup', {'device': device, 'aliases': {curr: 'Rail +12 V load'}})
+    status, _h, saved = ask(served, 'POST', '/api/os/captures/setup', {'device': device, 'name': 'Rack PSU', 'purpose': ''})
+    assert status == 200 and saved['name'] == 'Rack PSU'
+    assert saved['aliases'] == {volt: 'Rail +12 V', curr: 'Rail +12 V load'} and saved['units'] == {volt: 'V DC'}
+    _s, _h, forgot = ask(served, 'POST', '/api/os/captures/setup', {'device': device, 'aliases': {curr: ''}})
+    assert forgot['aliases'] == {volt: 'Rail +12 V'} and forgot['name'] == 'Rack PSU'
+    history = ask(served, 'GET', f'/api/os/captures/setups?device={device}')[2]['setups']
+    assert len(history) == 4 and history[-1]['aliases'] == {volt: 'Rail +12 V'}    # every naming kept, in time
+    assert capture_setups.auto_alias('Reading/module_settings/meas_voltage') == 'meas voltage'
+    assert capture_setups.auto_alias('Nab/Get_Frequency_Aperture') == 'Frequency Aperture'
+    assert capture_setups.auto_alias('Reading/meter_reading/value') == 'meter_reading value'.replace('_', ' ')
     capture_setups._STORE = None

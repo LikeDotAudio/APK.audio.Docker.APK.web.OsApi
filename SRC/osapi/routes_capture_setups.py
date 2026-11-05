@@ -7,7 +7,8 @@
                                                and how NAB ALL is going for it. Nothing to answer.
     GET  /api/os/captures/setups?device=       one device's setups, newest first (no device: the latest of each)
     GET  /api/os/captures/setup?device=&ts=    the setup in force at ts
-    POST /api/os/captures/setup                {device, name?, purpose?, units?} — what only a person knows
+    POST /api/os/captures/setup                {device, name?, purpose?, units?, aliases?} — what only a
+                                               person knows; a field left out keeps its value
 
 "Recording now" is a rig with data made within the trust window (5 minutes:
 nothing older is recording now). `/api/os/captures/asks` is the same answer
@@ -47,6 +48,7 @@ def describe(device, rig, setup=None, library=None):
     """One device as the page shows it: name, settings (Nab/), readings (Reading/), units."""
     endpoints = capture_recorder.model_endpoints(library, device) if capture_recorder is not None else {}
     given = (setup or {}).get('units') or {}
+    aliases = (setup or {}).get('aliases') or {}
     unit = capture_setups.units(rig, endpoints, given)
     # what counts as a setting: anything NAB ALL would ask this model (by its rule), else by name
     settable = {name for name, _q, _u in capture_recorder.nab_commands(endpoints)} if endpoints else set()
@@ -56,7 +58,8 @@ def describe(device, rig, setup=None, library=None):
             continue
         command = leaf.split('/', 1)[-1]
         value = capture_setups.leaf_doc(rig[leaf])[0]
-        row = {'leaf': leaf, 'name': command.replace('_', ' '), 'value': value, 'unit': unit.get(leaf, '')}
+        row = {'leaf': leaf, 'name': command.replace('_', ' '), 'value': value, 'unit': unit.get(leaf, ''),
+               'alias': aliases.get(leaf) or capture_setups.auto_alias(leaf), 'aliased': leaf in aliases}
         if leaf.startswith('Nab/'):
             settings.append(row)
         elif leaf.startswith('Reading/'):
@@ -67,7 +70,7 @@ def describe(device, rig, setup=None, library=None):
     auto = capture_setups.auto_name(device)
     return {'device': device, 'name': (setup or {}).get('name') or auto, 'auto_name': auto,
             'purpose': (setup or {}).get('purpose') or '', 'settings': settings, 'readings': readings,
-            'units': unit,
+            'units': unit, 'aliases': aliases,
             # a scope's shown channels as the data to redraw them (capture_trace.py)
             'traces': {leaf: rig[leaf] for leaf in rig if leaf.startswith('Trace/')}}
 
@@ -123,4 +126,7 @@ def post_capture_setup(self, path, payload):
     setup, why = _store().save(payload)
     if setup is None:
         return self.send_json({'error': why}, 400)
+    rec = _recorder()
+    if rec is not None:
+        rec.fill('Setup', setup)             # Captures/Setup/<device>: the bus has it too, not only setups.sqlite
     return self.send_json(setup)
