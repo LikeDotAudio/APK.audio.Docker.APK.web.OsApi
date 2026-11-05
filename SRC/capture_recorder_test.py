@@ -478,5 +478,50 @@ class NabAll(unittest.TestCase):
         self.assertEqual(cr.split_answers('"a;b";+1.0E+00; 1\n'), ['"a;b"', '+1.0E+00', '1'])
 
 
+class Slots(unittest.TestCase):
+    """Every kind the recorder keeps is on the bus too — the SDK's capture slots (contracts capture-rule.ts)."""
+
+    def slots(self, sent, kind):
+        return [(t.rsplit('/', 1)[1], body) for t, body, retain in sent if f'/Captures/{kind}/' in t and retain]
+
+    def test_qualified_fills_its_slot_when_nab_known_changes_and_only_then(self):
+        rec, sent, clock = recorder()
+        rec.restate = False
+        rec.db.execute('INSERT INTO nab_known VALUES (?,?,?,?,?)', ('visa/LCR/4263A/Dev711', ':FETC?', 1, None, clock.t))
+        rec.db.execute('INSERT INTO nab_known VALUES (?,?,?,?,?)', ('visa/LCR/4263A/Dev711', ':MEAS:DIOD?', 0, '-113', clock.t))
+        rec.flush()
+        got = self.slots(sent, 'Qualified')
+        self.assertEqual(got, [('visa-LCR-4263A-Dev711', {'device': 'visa/LCR/4263A/Dev711', 'ts': clock.t,
+                                                          'winners': [':FETC?'],
+                                                          'losers': [{'command': ':MEAS:DIOD?', 'why': '-113'}]})])
+        sent.clear()
+        clock.t += 5
+        rec.flush()
+        self.assertEqual(self.slots(sent, 'Qualified'), [], 'nothing changed: nothing said')
+
+    def test_a_reconnect_says_every_slot_again(self):
+        rec, sent, clock = recorder()
+        rec.feed(f'{DMM}/Reading/Measure_Volt', b'{"value": 4.9997}')
+        rec.db.execute('INSERT INTO nab_known VALUES (?,?,?,?,?)', ('visa/DMM/34401A/DevttyUSB3', ':READ?', 1, None, clock.t))
+        clock.t += cr.RIG_EVERY_S
+        rec.flush()
+        rows = rec.query('SELECT COUNT(*) FROM rigs')[0][0]
+        sent.clear()
+        rec.restate = True                       # what on_connect does
+        clock.t += 1
+        rec.flush()
+        self.assertEqual([c for c, _ in self.slots(sent, 'Rig')], ['visa-DMM-34401A-DevttyUSB3'])
+        self.assertEqual([c for c, _ in self.slots(sent, 'Qualified')], ['visa-DMM-34401A-DevttyUSB3'])
+        self.assertEqual(rec.query('SELECT COUNT(*) FROM rigs')[0][0], rows, 'a restate is not a new snapshot')
+
+    def test_a_document_that_does_not_fill_its_slot_is_refused_not_published(self):
+        rec, sent, _clock = recorder()
+        self.assertIsNone(rec.fill('Qualified', {'device': 'visa/LCR/4263A/Dev711', 'ts': 1.0}))
+        self.assertEqual(sent, [])
+        self.assertIn('missing winners', rec.note)
+        self.assertIsNone(rec.fill('Screenshot', {'device': 'x'}))
+        self.assertEqual(sent, [])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=1)

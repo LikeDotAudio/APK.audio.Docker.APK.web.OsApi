@@ -68,7 +68,7 @@ import zlib
 
 import bus
 import os_topics
-from apkaudio_contracts import families, segments
+from apkaudio_contracts import capture_rule, families, segments
 from apkaudio_contracts import tokens as contract_tokens
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -258,6 +258,8 @@ class Recorder:
         self.rounder = None             # capture_round_robin.RoundRobin, when round_robin is on
         self.tracer = None              # capture_trace.Tracer, when traces are on
         self.last_prune = 0.0
+        self.qualified = {}             # device -> (count, newest ts) of nab_known last said on Captures/Qualified
+        self.restate = True             # say every slot again at the next flush (start, and every reconnect)
 
     # -- storage
     def open(self):
@@ -451,6 +453,19 @@ class Recorder:
             for device in sorted(due):
                 if self.records(device):
                     self._write_rig(device, now)
+            restate, self.restate = self.restate, False
+            if restate and self.publish is not None:
+                for device, (ts, state) in sorted(self.written.items()):
+                    if device in self.has_readings and device not in due and len(state) <= MAX_RIG_PUBLISH_BYTES:
+                        self._broadcast('Rig', device, {'device': device, 'ts': ts, 'rig': json.loads(state)})
+            self._say_qualified(now, restate)
+            if restate and self.publish is not None:
+                try:
+                    import capture_setups
+                    for setup in capture_setups.store(self).latest().values():
+                        self.fill('Setup', setup)
+                except Exception as err:            # noqa: BLE001 — setups are a person's notes, never fatal
+                    self.note = f'Setup slots not restated: {err}'
             if self.db is not None:
                 if now - self.last_prune > 3600:
                     self.db.execute('DELETE FROM reads WHERE ts < ?', (now - KEEP_READS_DAYS * 86400,))
@@ -461,13 +476,45 @@ class Recorder:
                 self.db.commit()
 
     def _broadcast(self, kind, device, body):
+        self.fill(kind, body)
+
+    def fill(self, kind, doc):
+        """Fill one capture slot on the bus — `System/Captures/<kind>/<device>`, retained.
+
+        The SDK's rule (contracts capture-rule.ts, `capture_rule.publish_slot`) is
+        checked first: a document that does not fill its slot is refused and
+        said in `note`, never published half-made. Every kind any OsApi producer
+        fills goes through here, so the database is never the only copy."""
         if self.publish is None:
+            return None
+        try:
+            return capture_rule.publish_slot(self.publish, kind, doc)
+        except Exception as err:                    # noqa: BLE001 — a lost broadcast is not a lost capture
+            self.note = f'{kind} slot not filled: {err}'
+            return None
+
+    def _say_qualified(self, now, restate=False):
+        """`Captures/Qualified/<device>` for each device whose nab_known changed
+        (the caller holds the lock): every query it answered alone, and every one
+        it refused — the bench's own evidence, on the bus as well as in the file."""
+        if self.db is None or self.publish is None:
             return
         try:
-            topic = families.topic('capture', captureKind=kind, capture=capture_segment(device))
-            self.publish(topic, json.dumps(body), families.retain('capture'))
-        except Exception as err:                    # noqa: BLE001 — a lost broadcast is not a lost capture
-            self.note = f'broadcast failed: {err}'
+            marks = self.db.execute('SELECT device, COUNT(*), MAX(ts) FROM nab_known GROUP BY device').fetchall()
+        except sqlite3.Error:
+            return
+        if restate:
+            self.qualified = {}
+        for device, count, newest in marks:
+            if self.qualified.get(device) == (count, newest):
+                continue
+            rows = self.db.execute('SELECT command, ok, why FROM nab_known WHERE device=? ORDER BY command',
+                                   (device,)).fetchall()
+            doc = {'device': device, 'ts': float(newest or now),
+                   'winners': [c for c, ok, _w in rows if ok],
+                   'losers': [{'command': c, 'why': w} for c, ok, w in rows if not ok]}
+            if self.fill('Qualified', doc) is not None:
+                self.qualified[device] = (count, newest)
 
     # -- reading it back (the API)
     def query(self, sql, args=()):
@@ -864,7 +911,11 @@ def start():
         return rec.status()
     try:
         client = bus.client(f'apkos-capture-recorder-{os.getpid()}')
-        client.on_connect = lambda c, *_a: c.subscribe(SOURCE_FILTER, 0)
+        def _connected(c, *_a):
+            c.subscribe(SOURCE_FILTER, 0)
+            rec.restate = True              # a broker that restarted lost the slots: say them all again
+
+        client.on_connect = _connected
         client.on_message = lambda _c, _u, m: rec.feed(m.topic, m.payload, bool(m.retain))
         client.connect_async(bus.BROKER_HOST, bus.BROKER_PORT, keepalive=30)
         client.loop_start()

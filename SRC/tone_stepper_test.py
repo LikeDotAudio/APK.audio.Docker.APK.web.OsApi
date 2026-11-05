@@ -100,6 +100,12 @@ def test_step_lands_then_everyone_catches_up_on_the_ladder(monkeypatch):
     s.tick()
     assert sent == [] and s.status()['catch_up']['skipped_busy'] == 1
     reply(s, DMM, ':READ?', clock, raw='+1.2345E-01')
+    slot = [p for p in sent if '/Captures/CatchUp/' in p[0]]                # the answer fills its slot too
+    assert len(slot) == 1 and slot[0][0].endswith('/CatchUp/visa-DMM-34401A-DevttyUSB0') and slot[0][2] is True
+    doc = json.loads(slot[0][1])
+    assert (doc['generator'], doc['freq_hz'], doc['rung_s'], doc['value'], doc['error']) == \
+        (GEN, 632.5, 0.1, '+1.2345E-01', None)
+    sent.clear()
 
     clock.now = at + 1
     s.tick()
@@ -146,3 +152,19 @@ def test_someone_elses_landing_is_caught_up_on_but_an_old_retained_one_is_not(mo
     s.tick()
     assert sent == [(t.device_topic(DMM, 'Write'), ':READ?', False)]
     assert len(s.history()) == 1
+
+
+def test_a_catch_up_with_no_answer_still_fills_its_slot(monkeypatch):
+    """Silence is the record too: the slot says why there was no reading."""
+    s, sent, clock = rig(monkeypatch)
+    s.start(GEN)
+    s.tick()
+    reply(s, GEN, 'FREQ 632.5', clock, done=True)
+    at = clock.now
+    clock.now = at + 0.1
+    s.tick()
+    sent.clear()
+    clock.now = at + 0.1 + t.CATCH_UP_TIMEOUT_S + 0.01
+    s.tick()
+    slot = [json.loads(p[1]) for p in sent if '/Captures/CatchUp/' in p[0]]
+    assert slot and slot[0]['value'] is None and slot[0]['answered'] is None and slot[0]['error'] == 'no answer'

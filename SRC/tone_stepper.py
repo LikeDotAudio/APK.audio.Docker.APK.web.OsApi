@@ -17,7 +17,11 @@ is the agent's `done` for that write. An error, or no answer within
 `step_timeout_s`, disarms it and says why.
 
 Every landing is announced on the declared `capture` family, retained:
-`System/Captures/Landing/<generator>` = {device, freq_hz, at, step}.
+`System/Captures/Landing/<generator>` = {device, freq_hz, at, step, by}, and every
+catch-up — an answer, or why there was none — fills
+`System/Captures/CatchUp/<device>` = {device, generator, landing, freq_hz, rung_s,
+command, asked, answered, value, error}. Both slots are the SDK's
+(contracts capture-rule.ts): checked before they are published.
 
 THE CATCH-UP (reads; always on). Hears every landing — the stepper's, or any
 other announcing one — and at each rung of `ladder_s` after it (0.1, 0.3, 1,
@@ -261,7 +265,8 @@ class Stepper:
             if dev in self.busy:
                 self.skipped += 1
                 continue
-            self.busy[dev] = {'command': q, 'sent': now, 'landing': landing['id'], 'rung': rung}
+            self.busy[dev] = {'command': q, 'sent': now, 'landing': landing['id'], 'rung': rung,
+                              'generator': landing['device'], 'freq_hz': landing.get('freq_hz')}
             self.asked += 1
             self.publish(device_topic(dev, 'Write'), q, False)
 
@@ -269,11 +274,26 @@ class Stepper:
         self.busy.pop(dev, None)
         if value is not None and not error:
             self.answered += 1
+        doc = {'device': dev, 'generator': b.get('generator') or '', 'landing': b['landing'],
+               'freq_hz': b.get('freq_hz'), 'rung_s': b['rung'], 'command': b['command'], 'asked': b['sent'],
+               'answered': now if value is not None else None,
+               'value': None if value is None else str(value)[:2000],
+               'error': None if error is None else str(error)}
         if self.store:
             self.store.run('INSERT INTO catch_ups VALUES (?,?,?,?,?,?,?,?)',
-                           (b['landing'], dev, b['rung'], b['command'], b['sent'],
-                            now if value is not None else None,
-                            None if value is None else str(value)[:2000], error))
+                           (doc['landing'], dev, doc['rung_s'], doc['command'], doc['asked'],
+                            doc['answered'], doc['value'], error))
+        self._fill('CatchUp', doc)
+
+    def _fill(self, kind, doc):
+        """Fill `Captures/<kind>/<device>`, retained, held to the SDK's slot rule (capture_rule)."""
+        if self.publish is None:
+            return
+        try:
+            from apkaudio_contracts import capture_rule
+            capture_rule.publish_slot(self.publish, kind, doc)
+        except Exception as err:  # noqa: BLE001 — the store above keeps it; the bus copy is said in status
+            self.why = self.why or f'{kind} slot not filled: {err}'
 
     # -- the bus
     def on_message(self, topic, payload, now=None):
@@ -311,15 +331,7 @@ class Stepper:
 
     def _land(self, device, freq, at, step, by):
         body = {'device': device, 'freq_hz': freq, 'at': at, 'step': step, 'by': by}
-        if self.publish is not None:
-            try:
-                from apkaudio_contracts import families
-                import capture_recorder
-                topic = families.topic('capture', captureKind='Landing',
-                                       capture=capture_recorder.capture_segment(device))
-                self.publish(topic, json.dumps(body), True)
-            except Exception:  # noqa: BLE001 — the catch-up below still runs
-                pass
+        self._fill('Landing', body)          # the catch-up below runs whether or not the bus took it
         self._remember(body, at)
 
     def _heard_landing(self, text, now):

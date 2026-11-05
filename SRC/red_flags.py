@@ -36,7 +36,7 @@ import time
 
 import bus
 import os_topics
-from apkaudio_contracts import families, segments
+from apkaudio_contracts import capture_rule
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _CONFIG = configparser.ConfigParser()
@@ -200,14 +200,13 @@ class Tickets:
         return dict(zip(COLUMNS, row)) if row else None
 
     def _broadcast(self, device, ticket):
+        """Fill `Captures/RedFlag/<device>` — checked against the SDK's slot rule first (capture_rule)."""
         if self.publish is None:
             return
         try:
-            capture = segments.sanitize_segment(device.replace('/', '-'))
-            topic = families.topic('capture', captureKind='RedFlag', capture=capture)
-            self.publish(topic, json.dumps(ticket), families.retain('capture'))
+            capture_rule.publish_slot(self.publish, 'RedFlag', dict(ticket, device=ticket.get('device') or device))
         except Exception as err:                    # noqa: BLE001 — a lost broadcast is not a lost ticket
-            self.note = f'broadcast failed: {err}'
+            self.note = f'RedFlag slot not filled: {err}'
 
 
 TICKETS = Tickets()
