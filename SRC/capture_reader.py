@@ -192,6 +192,9 @@ class Reader:
         if self.rec.publish is None:
             s['next'] = now + self.idle
             return
+        if self.rec.busy(device, self):
+            s['next'] = now + 1               # one exchange per unit: after the one in flight
+            return
         s['inflight'], s['sent'] = s['queue'].pop(0), now
         self.rec.publish(f"{os_topics.PROTOCOLS_ROOT}/visa/Device/{device.split('/', 1)[1]}/Write", s['inflight'][1], False)
 

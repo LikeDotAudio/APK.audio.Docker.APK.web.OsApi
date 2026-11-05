@@ -313,6 +313,19 @@ class Recorder:
         if reply is not None and self.shooter is not None:
             self.shooter.reply(device, reply, now)
 
+    def busy(self, device, asker=None):
+        """True while another of the recorder's askers has an exchange in flight to this unit.
+        ONE AT A TIME PER UNIT: a 34401A on RS-232 holds one command — a second sent behind
+        it overflowed its buffer (+521 "Input buffer overflow", a beep each), and on the
+        shared GPIB gateway three askers per unit queued replies past every timeout."""
+        for other, key in ((self.nabber, 'inflight'), (self.reader, 'inflight'), (self.shooter, 'sent')):
+            if other is None or other is asker:
+                continue
+            s = getattr(other, 'devices', {}).get(device)
+            if s is not None and s.get(key) is not None:
+                return True
+        return False
+
     def records(self, device):
         """A data recorder: a device is kept when it reports data (or record_other is on)."""
         return RECORD_OTHER or device in self.has_readings
@@ -551,6 +564,8 @@ class Shooter:
             if s['sent'] is not None and now - s['sent'] > max(self.timeout, self.ladder[s['rung']]):
                 self._failed(s, now, 'no reply')
             if s['sent'] is None and now >= s['next']:
+                if self.rec.busy(device, self):
+                    continue                  # one exchange per unit: after the one in flight
                 topic = f"{os_topics.PROTOCOLS_ROOT}/visa/Device/{device.split('/', 1)[1]}/Write"
                 if self.rec.publish is not None:
                     self.rec.publish(topic, s['command'], False)
@@ -724,6 +739,9 @@ class Nabber:
     def _send(self, device, s, now):
         if not s['chunks'] or self.rec.publish is None:
             s['next'] = now + self.every
+            return
+        if self.rec.busy(device, self):
+            s['next'] = now + 1               # one exchange per unit: after the one in flight
             return
         chunk = s['chunks'].pop(0)
         command = ';'.join(c[1] for c in chunk)

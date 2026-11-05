@@ -191,6 +191,24 @@ class OnlyQualified(unittest.TestCase):
         self.assertEqual(len(self.writes()), 1, 'one lesson in flight per model')
 
 
+class OneAtATime(unittest.TestCase):
+    def test_the_reader_waits_while_nab_all_has_an_exchange_in_flight_to_that_unit(self):
+        rec, sent, clock = recorder()
+        lib = psu_library()
+        rec.nabber = cr.Nabber(rec, library=lib, every=10, timeout=10, max_chars=200, skip=cr.NAB_SKIP, overrides={}, unverified=False)
+        rec.reader = rd.Reader(rec, library=lib, active=5, idle=30, timeout=10)
+        rec.feed(f'{PSU}/Status', b'"online"', retained=True)
+        rec.nabber.tick(clock.t)
+        rec.reader.tick(clock.t)
+        writes = [p for t, p, r in sent if t.endswith('/Write')]
+        self.assertEqual(writes, [':VOLT?'], 'NAB ALL asked; the reader waits its turn')
+        rec.feed(f'{PSU}/Reply', json.dumps({'command': ':VOLT?', 'raw': '+5.0'}).encode())
+        clock.t += 1
+        rec.reader.tick(clock.t)
+        self.assertEqual(len([p for t, p, r in sent if t.endswith('/Write')]), 2, 'then it goes')
+        self.assertTrue(rec.busy(PSU_KEY, rec.nabber), 'and NAB ALL now waits for it')
+
+
 class GrabWhileIdle(unittest.TestCase):
     def test_nab_all_considers_a_unit_that_never_sent_a_reading(self):
         rec, sent, clock = recorder()
