@@ -10,7 +10,7 @@
     GET /api/captures/observations?since=&bucket=   capture counts per time bucket, for the TimeLine
     GET /api/captures/timeline?since=&match=&readings=1   every device's rig times, for the Recording display
     GET /api/captures/screens?device=&since=&until=   a device's screen shots
-    GET /api/captures/screen?sha=                the picture itself
+    GET /api/captures/screen?sha=&as=png         the picture itself (as=png converts a TIFF)
 
 Under /api/os/ because the portal (:8080) and the gateway already forward that
 prefix to OsApi; /api/captures* answers the same on OsApi itself.
@@ -89,7 +89,12 @@ def get_capture_rig(self, path, qs):
     if not rows:
         return self.send_json({'device': device, 'error': 'no rig at or before that time'}, 404)
     ts, readings, state = rows[0]
-    return self.send_json({'device': device, 'ts': ts, 'readings': readings, 'rig': json.loads(state)})
+    rig = capture_recorder.unpack(state)
+    # the same rig as the Recording page reads it: settings, readings, each with its unit,
+    # under the name and purpose in force at that moment
+    from osapi import routes_capture_setups as setups
+    view = setups.describe(device, rig, setups._store().at(device, ts + 1e-3), setups._library())
+    return self.send_json({'device': device, 'ts': ts, 'readings': readings, 'rig': rig, 'view': view})
 
 
 @GET.route('/api/os/captures/reads', '/api/captures/reads')
@@ -197,6 +202,14 @@ def get_capture_screen(self, path, qs):
         return self.send_json({'error': 'no such picture'}, 404)
     fmt, data = rows[0]
     body = bytes(data)
+    # ?as=png: a TIFF (the 54641D's) as a PNG a browser can draw; anything the
+    # converter cannot read is served as it was stored.
+    if _arg(qs, 'as') == 'png':
+        try:
+            import screen_image
+            body, fmt = screen_image.to_png(body, fmt), 'png'
+        except (ValueError, ImportError, KeyError, IndexError):
+            pass
     self.send_response(200)
     self.send_header('Content-Type', IMAGE_TYPES.get(fmt, 'application/octet-stream'))
     self.send_header('Content-Length', str(len(body)))
