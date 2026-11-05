@@ -37,7 +37,8 @@ browser ─▶ Traffic-Router ─▶ ApkOsHandler (SRC/server.py)
                  exact path first, then the first matching prefix
              ├─ routes_shell        /, /api/time, /api/health, /api/displays, /api/tree, /api/frame,
              │                      /api/os/modules, /api/os/sound-modules, /api/apps,
-             │                      /api/engine/scripts, the frame host, /api/bim/parts,
+             │                      /api/engine/scripts, the frame host,
+             │                      (/api/bim/* is DATABASE.server.BIM's since 2026-11-04 — not served here)
              │                      POST /api/name-devices
              ├─ routes_documents    /api/documents, /api/document, /api/v1/big-picture (≡ /api/big-picture), /api/capture,
              │                      /api/bench/program
