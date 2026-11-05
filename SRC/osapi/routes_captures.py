@@ -1,0 +1,167 @@
+# Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
+# MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
+"""/api/os/captures (alias /api/captures) — what the capture recorder kept (capture_recorder.py, ROAD-3508).
+
+    GET /api/captures                         the recorder's state + every device it holds
+    GET /api/captures/rigs?device=&since=      one device's rigs over time: [{ts, readings}]
+    GET /api/captures/rig?device=&ts=          the whole rig as it was at ts (the last one at or before it)
+    GET /api/captures/reads?device=&since=&leaf=   the live reads themselves
+    GET /api/captures/attention?since=         attention items, newest first
+    GET /api/captures/observations?since=&bucket=   capture counts per time bucket, for the TimeLine
+    GET /api/captures/timeline?since=&match=&readings=1   every device's rig times, for the Recording display
+
+Under /api/os/ because the portal (:8080) and the gateway already forward that
+prefix to OsApi; /api/captures* answers the same on OsApi itself.
+
+`since` / `until` are epoch seconds, or negative seconds from now (`since=-600`).
+`limit` caps a list (default 2000, at most 20000).
+"""
+
+import json
+import time
+
+from osapi.context import capture_recorder
+from osapi.routing import GET
+
+
+def _arg(qs, name, default=''):
+    return (qs.get(name) or [default])[0]
+
+
+def _time(qs, name, default):
+    raw = _arg(qs, name)
+    if raw == '':
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return time.time() + value if value < 0 else value
+
+
+def _limit(qs):
+    try:
+        return max(1, min(20000, int(_arg(qs, 'limit', '2000'))))
+    except ValueError:
+        return 2000
+
+
+def _recorder(self):
+    if capture_recorder is None:
+        self.send_json({'error': 'the capture recorder is not available'}, 501)
+        return None
+    return capture_recorder.RECORDER
+
+
+@GET.route('/api/os/captures', '/api/captures')
+def get_captures(self, path, qs):
+    rec = _recorder(self)
+    if rec is None:
+        return None
+    rows = rec.query('SELECT device, COUNT(*), MIN(ts), MAX(ts), MAX(readings) FROM rigs GROUP BY device ORDER BY device')
+    devices = [{'device': d, 'rigs': n, 'first': first, 'last': last, 'readings': r} for d, n, first, last, r in rows]
+    return self.send_json({'recorder': rec.status(), 'devices': devices})
+
+
+@GET.route('/api/os/captures/rigs', '/api/captures/rigs')
+def get_capture_rigs(self, path, qs):
+    rec = _recorder(self)
+    if rec is None:
+        return None
+    device = _arg(qs, 'device')
+    since, until = _time(qs, 'since', 0), _time(qs, 'until', time.time() + 1)
+    rows = rec.query('SELECT ts, readings FROM rigs WHERE device=? AND ts>=? AND ts<=? ORDER BY ts DESC LIMIT ?',
+                     (device, since, until, _limit(qs)))
+    return self.send_json({'device': device, 'rigs': [{'ts': ts, 'readings': r} for ts, r in reversed(rows)]})
+
+
+@GET.route('/api/os/captures/rig', '/api/captures/rig')
+def get_capture_rig(self, path, qs):
+    rec = _recorder(self)
+    if rec is None:
+        return None
+    device = _arg(qs, 'device')
+    at = _time(qs, 'ts', time.time() + 1)
+    rows = rec.query('SELECT ts, readings, state FROM rigs WHERE device=? AND ts<=? ORDER BY ts DESC LIMIT 1',
+                     (device, at))
+    if not rows:
+        return self.send_json({'device': device, 'error': 'no rig at or before that time'}, 404)
+    ts, readings, state = rows[0]
+    return self.send_json({'device': device, 'ts': ts, 'readings': readings, 'rig': json.loads(state)})
+
+
+@GET.route('/api/os/captures/reads', '/api/captures/reads')
+def get_capture_reads(self, path, qs):
+    rec = _recorder(self)
+    if rec is None:
+        return None
+    device, leaf = _arg(qs, 'device'), _arg(qs, 'leaf')
+    since = _time(qs, 'since', time.time() - 600)
+    sql = 'SELECT ts, leaf, value FROM reads WHERE device=? AND ts>=?'
+    args = [device, since]
+    if leaf:
+        sql += ' AND leaf=?'
+        args.append(leaf)
+    rows = rec.query(sql + ' ORDER BY ts DESC LIMIT ?', (*args, _limit(qs)))
+    return self.send_json({'device': device, 'reads': [{'ts': t, 'leaf': lf, 'value': v} for t, lf, v in reversed(rows)]})
+
+
+@GET.route('/api/os/captures/attention', '/api/captures/attention')
+def get_capture_attention(self, path, qs):
+    rec = _recorder(self)
+    if rec is None:
+        return None
+    since = _time(qs, 'since', time.time() - 86400)
+    rows = rec.query('SELECT ts, device, leaf, word, was FROM attention WHERE ts>=? ORDER BY ts DESC LIMIT ?',
+                     (since, _limit(qs)))
+    return self.send_json({'attention': [{'ts': t, 'device': d, 'leaf': lf, 'word': w, 'was': was}
+                                         for t, d, lf, w, was in rows]})
+
+
+@GET.route('/api/os/captures/observations', '/api/captures/observations')
+def get_capture_observations(self, path, qs):
+    rec = _recorder(self)
+    if rec is None:
+        return None
+    since = _time(qs, 'since', time.time() - 86400)
+    try:
+        bucket = max(1.0, float(_arg(qs, 'bucket', '300')))
+    except ValueError:
+        bucket = 300.0
+    rows = rec.query('SELECT CAST(ts / ? AS INTEGER) * ?, COUNT(*), COUNT(DISTINCT device) FROM rigs '
+                     'WHERE ts>=? GROUP BY 1 ORDER BY 1', (bucket, bucket, since))
+    attention = rec.query('SELECT CAST(ts / ? AS INTEGER) * ?, COUNT(*) FROM attention WHERE ts>=? GROUP BY 1',
+                          (bucket, bucket, since))
+    flagged = {b: n for b, n in attention}
+    return self.send_json({'bucket': bucket, 'observations': [
+        {'ts': b, 'rigs': n, 'devices': d, 'attention': flagged.get(b, 0)} for b, n, d in rows]})
+
+
+@GET.route('/api/os/captures/timeline', '/api/captures/timeline')
+def get_capture_timeline(self, path, qs):
+    """Every device's rig times in one answer, for drawing timelines.
+
+    `match=` keeps devices whose key contains it, or any of a comma list (case-insensitive);
+    `readings=1` keeps only devices that report readings (meters, scopes, supplies).
+    """
+    rec = _recorder(self)
+    if rec is None:
+        return None
+    since = _time(qs, 'since', time.time() - 3600)
+    match = [m.strip() for m in _arg(qs, 'match').lower().split(',') if m.strip()]
+    only_readings = _arg(qs, 'readings') in ('1', 'true', 'yes')
+    rows = rec.query('SELECT device, ts, readings FROM rigs WHERE ts>=? ORDER BY device, ts LIMIT ?',
+                     (since, _limit(qs) * 10))
+    lanes = {}
+    for device, ts, readings in rows:
+        if match and not any(m in device.lower() for m in match):
+            continue
+        if only_readings and not readings:
+            continue
+        lanes.setdefault(device, []).append(ts)
+    flagged = rec.query('SELECT device, ts, word FROM attention WHERE ts>=? ORDER BY ts', (since,))
+    attention = {}
+    for device, ts, word in flagged:
+        if device in lanes or not (match or only_readings):
+            attention.setdefault(device, []).append({'ts': ts, 'word': word})
+    return self.send_json({'since': since, 'now': time.time(), 'lanes': lanes, 'attention': attention})

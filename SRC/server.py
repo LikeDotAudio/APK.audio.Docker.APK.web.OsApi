@@ -101,7 +101,7 @@ if CODE_ROOT not in sys.path:
 
 from osapi.context import (  # noqa: E402
     DEFAULT_PORT, ENGINE_ROOT, OS_ROOT, PORTAL_ROOT, REPO_ROOT,
-    device_panels, discovery_sweep, env_switched_off, hour_chime)
+    capture_recorder, device_panels, discovery_sweep, env_switched_off, hour_chime)
 from osapi.announce import announce_write  # noqa: E402
 from osapi.apps import project_apps  # noqa: E402
 from osapi.builder import load_tasks  # noqa: E402
@@ -122,6 +122,7 @@ from osapi import routes_fs  # noqa: E402,F401 — /api/fs, /api/file
 from osapi import routes_instruments  # noqa: E402,F401 — komands, the instrument API family
 from osapi import routes_bench  # noqa: E402,F401 — devices, sweep, chime, groups, poke, machine
 from osapi import routes_network  # noqa: E402,F401 — netbox, config, candidates, netgear
+from osapi import routes_captures  # noqa: E402,F401 — /api/captures*: what the recorder kept
 from osapi.routes_gantt import put_project  # noqa: E402
 from osapi.routes_manager import MANAGER_MOUNT, proxy_to_manager  # noqa: E402
 from osapi.routes_discovery import DISCOVERY_MOUNT, proxy_to_discovery  # noqa: E402
@@ -923,6 +924,10 @@ def main():
                              ' The capture point '
                              'panels then say whatever they said when they were '
                              'last built, and nothing pings anything.')
+    parser.add_argument('--no-captures', action='store_true',
+                        default=env_switched_off('APKOS_NO_CAPTURES'),
+                        help='Do not record captures (or APKOS_NO_CAPTURES=1): nothing the bench '
+                             'reads is kept, and /api/captures says so.')
     parser.add_argument('--no-chime', action='store_true',
                         default=env_switched_off('APKOS_NO_CHIME'),
                         help='Do not strike the hour on the instruments (or APKOS_NO_CHIME=1).'
@@ -978,6 +983,13 @@ def main():
               f'watching the discovery tree every {state["watch_interval_s"]}s')
     else:
         print('    Sweep       : off — capture points will not be refreshed or checked')
+
+    if capture_recorder and not args.no_captures:
+        state = capture_recorder.start()
+        print(f'    Captures    : {state["note"]} -> {state["database"]} '
+              f'(rigs every {state["rig_every_s"]:g}s, kept {state["keep_days"]:g} days)')
+    else:
+        print('    Captures    : off — nothing the bench reads is kept')
 
     if hour_chime and not args.no_chime:
         roll = hour_chime.roster()

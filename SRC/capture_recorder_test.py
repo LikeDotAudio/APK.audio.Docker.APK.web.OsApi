@@ -1,0 +1,183 @@
+# Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
+# MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
+"""capture_recorder.py — every read kept per device, timestamped, without a broker.
+
+    python3 -m pytest PODS/POD.THIN/WEB.OsApi/SRC/capture_recorder_test.py
+    python3 PODS/POD.THIN/WEB.OsApi/SRC/capture_recorder_test.py
+"""
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import capture_recorder as cr  # noqa: E402
+
+P = cr.os_topics.PROTOCOLS_ROOT
+DMM = f'{P}/visa/Device/DMM/34401A/DevttyUSB3'
+
+
+class Clock:
+    def __init__(self, t=1_800_000_000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def recorder():
+    tmp = tempfile.mkdtemp()
+    sent = []
+    clock = Clock()
+    rec = cr.Recorder(database=os.path.join(tmp, 'c.sqlite'),
+                      publish=lambda topic, payload, retain: sent.append((topic, json.loads(payload), retain)),
+                      clock=clock)
+    rec.open()
+    return rec, sent, clock
+
+
+class Topics(unittest.TestCase):
+    def test_a_reading_belongs_to_its_box(self):
+        self.assertEqual(cr.split_topic(f'{DMM}/Reading/Measure_Volt'),
+                         ('visa/DMM/34401A/DevttyUSB3', 'Reading/Measure_Volt'))
+
+    def test_any_other_leaf_belongs_to_its_parent(self):
+        self.assertEqual(cr.split_topic(f'{DMM}/Reply'), ('visa/DMM/34401A/DevttyUSB3', 'Reply'))
+        self.assertEqual(cr.split_topic(f'{P}/chromecast/Device/Speaker'), ('chromecast/Speaker', 'document'))
+
+    def test_outside_the_device_tree_is_not_recorded(self):
+        self.assertIsNone(cr.split_topic(f'{P}/visa/status'))
+        self.assertIsNone(cr.split_topic('APK.audio/System/Gui/Panels/x'))
+
+    def test_capture_level_is_one_legal_segment(self):
+        self.assertEqual(cr.capture_segment('visa/DMM/34401A/DevttyUSB3'), 'visa-DMM-34401A-DevttyUSB3')
+
+    def test_state_word(self):
+        self.assertEqual(cr.state_word('status', 'Offline'), 'offline')
+        self.assertEqual(cr.state_word('presence', '{"status": "online"}'), 'online')
+        self.assertIsNone(cr.state_word('Reading/Volt', 'offline'))
+
+
+class Recording(unittest.TestCase):
+    def test_every_live_read_is_kept_with_its_time(self):
+        rec, _sent, clock = recorder()
+        rec.feed(f'{DMM}/Reading/Measure_Volt', b'{"value": 4.9997}')
+        clock.t += 1
+        rec.feed(f'{DMM}/Reading/Measure_Volt', b'{"value": 4.9997}')
+        rows = rec.query('SELECT ts, device, leaf, value FROM reads ORDER BY ts')
+        self.assertEqual(len(rows), 2, 'the same answer twice is two reads, not one')
+        self.assertEqual(rows[1][0] - rows[0][0], 1)
+        self.assertEqual(rows[0][1:3], ('visa/DMM/34401A/DevttyUSB3', 'Reading/Measure_Volt'))
+
+    def test_a_retained_replay_seeds_the_rig_but_is_not_a_read(self):
+        rec, _sent, _ = recorder()
+        rec.feed(f'{DMM}/Reply', b'{"command":"FUNC?"}', retained=True)
+        self.assertEqual(rec.query('SELECT COUNT(*) FROM reads')[0][0], 0)
+        rec.flush()
+        self.assertEqual(json.loads(rec.query('SELECT state FROM rigs')[0][0]), {'Reply': '{"command":"FUNC?"}'})
+
+    def test_the_rig_is_the_whole_device_and_written_only_when_it_changed(self):
+        rec, sent, clock = recorder()
+        rec.feed(f'{DMM}/Reading/Get_Func', b'"VOLT"')
+        rec.feed(f'{DMM}/Reading/Measure_Volt', b'{"value": 1.5}')
+        rec.flush()
+        clock.t += 10
+        rec.flush()                                       # nothing changed: no second rig
+        rows = rec.query('SELECT ts, readings, state FROM rigs')
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][1], 2)
+        self.assertEqual(set(json.loads(rows[0][2])), {'Reading/Get_Func', 'Reading/Measure_Volt'})
+        topic, body, retain = sent[-1]
+        self.assertEqual(topic, 'APK.audio/System/Captures/Rig/visa-DMM-34401A-DevttyUSB3')
+        self.assertTrue(retain)
+        self.assertEqual(body['rig']['Reading/Get_Func'], '"VOLT"')
+
+    def test_a_device_without_readings_is_stored_but_not_broadcast(self):
+        rec, sent, _ = recorder()
+        rec.feed(f'{P}/nmos/Device/sender-1/label', b'cam 1')
+        rec.flush()
+        self.assertEqual(rec.query('SELECT COUNT(*) FROM rigs')[0][0], 1)
+        self.assertEqual(sent, [], 'no retained rig for every NMOS sender')
+
+    def test_an_unchanged_rig_is_not_written_again(self):
+        rec, _sent, clock = recorder()
+        rec.feed(f'{DMM}/Reading/V', b'1')
+        rec.flush()
+        clock.t += cr.RIG_EVERY_S
+        rec.feed(f'{DMM}/Reading/V', b'1')              # read again, same answer: a read, not a new rig
+        rec.flush()
+        self.assertEqual(rec.query('SELECT COUNT(*) FROM reads')[0][0], 2)
+        self.assertEqual(rec.query('SELECT COUNT(*) FROM rigs')[0][0], 1)
+
+    def test_a_device_without_readings_is_rigged_on_the_slow_cadence(self):
+        rec, _sent, clock = recorder()
+        rec.feed(f'{P}/nic/Device/eth0/rx_bytes', b'1')
+        rec.flush()
+        clock.t += cr.RIG_EVERY_S
+        rec.feed(f'{P}/nic/Device/eth0/rx_bytes', b'2')
+        rec.flush()
+        self.assertEqual(rec.query('SELECT COUNT(*) FROM rigs')[0][0], 1, 'not again after rig_every_s')
+        clock.t += cr.RIG_OTHER_EVERY_S
+        rec.flush()
+        self.assertEqual(rec.query('SELECT COUNT(*) FROM rigs')[0][0], 2, 'the change lands on the slow cadence')
+
+    def test_an_empty_payload_removes_the_leaf(self):
+        rec, _sent, clock = recorder()
+        rec.feed(f'{DMM}/Reading/Measure_Volt', b'1')
+        rec.flush()
+        clock.t += 10
+        rec.feed(f'{DMM}/Reading/Measure_Volt', b'')
+        rec.flush()
+        self.assertEqual(json.loads(rec.query('SELECT state FROM rigs ORDER BY ts DESC')[0][0]), {})
+
+    def test_turning_dead_is_attention_once_per_transition(self):
+        rec, sent, clock = recorder()
+        rec.feed(f'{DMM}/status', b'online')
+        rec.feed(f'{DMM}/status', b'offline')
+        rec.feed(f'{DMM}/status', b'offline')
+        clock.t += 1
+        rec.feed(f'{DMM}/status', b'fault')               # dead to dead: still one problem
+        rec.feed(f'{DMM}/status', b'online')
+        rec.feed(f'{DMM}/status', b'failed')               # back to dead: a new one
+        rows = rec.query('SELECT device, word, was FROM attention ORDER BY ts')
+        self.assertEqual([(r[1], r[2]) for r in rows], [('offline', 'online'), ('failed', 'online')])
+        flagged = [s for s in sent if '/Captures/Attention/' in s[0]]
+        self.assertEqual(len(flagged), 2)
+        self.assertEqual(flagged[0][1]['device'], 'visa/DMM/34401A/DevttyUSB3')
+
+    def test_a_restart_does_not_flag_an_already_dead_device_again(self):
+        rec, _sent, clock = recorder()
+        rec.feed(f'{DMM}/status', b'offline')
+        rec.flush()                                        # committed, as the cadence does
+        again = cr.Recorder(database=rec.database, publish=None, clock=clock)
+        again.open()
+        again.feed(f'{DMM}/status', b'offline', retained=True)
+        self.assertEqual(again.query('SELECT COUNT(*) FROM attention')[0][0], 1)
+        again.feed(f'{DMM}/status', b'online')
+        again.feed(f'{DMM}/status', b'offline')
+        self.assertEqual(again.query('SELECT COUNT(*) FROM attention')[0][0], 2, 'a new fall is still news')
+
+    def test_old_rows_are_pruned_after_keep_days(self):
+        rec, _sent, clock = recorder()
+        rec.feed(f'{DMM}/Reading/V', b'1')
+        rec.flush()
+        clock.t += cr.KEEP_READS_DAYS * 86400 + 4000
+        rec.feed(f'{DMM}/Reading/V', b'2')
+        rec.flush()
+        self.assertEqual(rec.query('SELECT COUNT(*) FROM reads')[0][0], 1, 'reads go after keep_reads_days')
+        self.assertEqual(rec.query('SELECT COUNT(*) FROM rigs')[0][0], 2, 'rigs are kept longer')
+        clock.t += cr.KEEP_DAYS * 86400 + 1
+        rec.feed(f'{DMM}/Reading/V', b'3')
+        rec.flush()
+        self.assertEqual(rec.query('SELECT COUNT(*) FROM rigs')[0][0], 1, 'and go after keep_days')
+
+    def test_a_huge_payload_is_cut(self):
+        rec, _sent, _ = recorder()
+        rec.feed(f'{DMM}/Reading/Screen', b'x' * (cr.MAX_VALUE_BYTES + 10))
+        self.assertEqual(len(rec.query('SELECT value FROM reads')[0][0]), cr.MAX_VALUE_BYTES)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=1)

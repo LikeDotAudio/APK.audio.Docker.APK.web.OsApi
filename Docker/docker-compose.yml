@@ -79,6 +79,10 @@ services:
       - type: volume
         source: os-gantt
         target: /data/gantt
+      # The capture recorder's SQLite (capture_recorder.py, ROAD-3508).
+      - type: volume
+        source: os-captures
+        target: /data/captures
 
 volumes:
   # One writer each (audit §4.4): nothing but os-api reads or writes these.
@@ -86,3 +90,5 @@ volumes:
     name: apkaudio_os-artifacts
   os-gantt:
     name: apkaudio_os-gantt
+  os-captures:
+    name: apkaudio_os-captures
