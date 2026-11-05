@@ -65,6 +65,20 @@ the domain logic they call lives in the `osapi/` domain modules (`displays`, `de
 (`http_routes_test.py` holds that list). The search index stays in `server.py` because
 `OS/Footer/search/rank-results.test.js` reads its source there.
 
+## The capture recorder (`capture_recorder.py`, ROAD-3508)
+
+Started by `server.py` beside the sweep and the chime (`--no-captures` / `APKOS_NO_CAPTURES`
+to stop it), imported never-fatal through `osapi.context`. One paho session subscribes
+`System/Protocols/+/Device/#`; `feed()` splits each topic into a device (`<proto>/<rest…>`, a
+`…/Reading/<name>` belonging to its box) and a leaf, appends a `reads` row for a live message,
+merges the leaf into the device's rig, and raises `attention` on a dead transition. A thread
+flushes on `rig_every_s`: a `rigs` row per due, changed device, and the retained broadcast
+`System/Captures/Rig/<device>` for devices with readings. SQLite at `/data/captures/`
+(volume `apkaudio_os-captures`). `osapi/routes_captures.py` serves it under `/api/os/captures`
+(`/rigs`, `/rig`, `/reads`, `/attention`, `/observations`, `/timeline`), which the portal and the
+gateway already forward; readers: OS `Recording/`, `TimeLine/observations`, `Header/attention`.
+Tests: `capture_recorder_test.py`.
+
 ## Route spellings
 
 | Canonical | Also answers | Status |

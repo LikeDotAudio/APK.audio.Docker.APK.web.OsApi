@@ -75,6 +75,14 @@ short form of this page.
     and a removal date (ARCHITECTURE.md "Route spellings"); the HTTP contract the shell parses is
     held by `http_routes_test.py`.
 
+14. **What the bench read is kept, whoever was watching** (ROAD-3508). `capture_recorder.py` keeps
+    every live read under `System/Protocols/<p>/Device/#` per device with its time, the whole rig of
+    each device when it changed, and an attention row when a state leaf turns dead in the contracts'
+    vocabulary — in SQLite on its own volume, read back at `/api/os/captures*`. It broadcasts only
+    what the bus can afford: a retained rig for devices that report readings, never one per NMOS
+    sender (that would be another 46 MB replay to every `System/#` subscriber). Retention is a
+    measured tunable (`[captures]`: ~210 reads/s here, so reads keep 2 days, rigs 7).
+
 ## Where the code breaks a principle
 
 - **Host work stays host-side, by design** (owner, 2026-10-30). On bare metal the `netgear-cli

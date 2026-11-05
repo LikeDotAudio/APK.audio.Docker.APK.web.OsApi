@@ -48,6 +48,14 @@ No CI in this repo (no `.github/`), on purpose: `SRC/check.sh` is the one comman
 before a push (the monorepo's checks run the same way). Nothing rebuilds `Portal-OsApi` on a
 push; bare-metal runs are started by hand; the snapshot step runs only inside a deploy or by hand.
 
+## Delivered 2026-11-04: the capture recorder (ROAD-3508)
+
+- Every live device read, each device's whole rig when it changed, and attention on a dead
+  transition, kept in `/data/captures/captures.sqlite` (new volume `apkaudio_os-captures`),
+  served at `/api/os/captures*`, broadcast on `System/Captures/{Rig,Attention}/<device>`.
+- Verified on the bench: 1,741 devices recorded, 3 instruments' rigs broadcast, the PlayStation's
+  `unresponsive` raised once (and not again after a restart); 16 recorder tests, 32 route tests.
+
 ## Delivered 2026-10-31: portable file names (no `:` `|` or case twins)
 
 - The monorepo now checks out on Windows and macOS: no tracked name holds `<>:"|?*`, a trailing dot or space, a device name or a case-only twin. Colon folders became dot folders (the POD.x convention).
