@@ -56,6 +56,13 @@ push; bare-metal runs are started by hand; the snapshot step runs only inside a 
 - Reaches the bench after `up-stack.sh WEB.OsApi` (the routes) and `up-stack.sh WEB.Frontend-Assets`
   (the OS page). Verified by `capture_setups_test.py` (5) and the HTTP round trip.
 
+## Delivered 2026-11-04: screens per device, and the recorder closes ROAD-3508
+
+- The Shooter asks each scope for its screen on the owner's 60→1 s ladder with a congestion
+  window; pictures are deduplicated by hash. Measured: both 54641Ds answer the library's
+  `:DISPlay:DATA?` with -250 "Mass storage error" (filed on INSTRUMENTS' roadmap), so they back off
+  to 15 minutes; 25 recorder tests.
+
 ## Delivered 2026-11-04: the capture recorder (ROAD-3508)
 
 - Every live device read, each device's whole rig when it changed, and attention on a dead

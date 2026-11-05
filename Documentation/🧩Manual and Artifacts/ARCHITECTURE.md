@@ -79,6 +79,13 @@ flushes on `rig_every_s`: a `rigs` row per due, changed device, and the retained
 gateway already forward; readers: OS `Recording/`, `TimeLine/observations`, `Header/attention`.
 Tests: `capture_recorder_test.py`.
 
+Screens (`Shooter`, same module): every VISA device whose model's INSTRUMENTS file declares a
+screen read is sent that SCPI on `<device>/Write` on a per-device ladder (`screen_ladder`
+60…1 s; one rung faster per whole picture, rung index halved on a failure, then doubling to
+`screen_max_backoff_s` from the third failure in a row). A binary-block `/Reply` — from this loop
+or anyone — is stored once by sha256 (`blobs`) and per shot (`screens`), the envelope keeping
+`{sha, bytes, format}`; `/api/os/captures/screens` lists them and `/screen?sha=` serves the image.
+
 **Setups — what a recording device is set to, named and for** (`capture_setups.py`,
 `osapi/routes_capture_setups.py`). A number alone is not a measurement, so the first time a device
 records readings, OS `Recording/setup-ask.js` asks the person its name, what they are doing with it
