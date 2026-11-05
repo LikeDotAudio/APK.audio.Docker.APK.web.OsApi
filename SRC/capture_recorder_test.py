@@ -204,7 +204,7 @@ def library():
 class Screens(unittest.TestCase):
     def setUp(self):
         self.rec, self.sent, self.clock = recorder()
-        self.shooter = cr.Shooter(self.rec, library=library(), ladder=(60, 30, 20, 10, 5, 3, 2, 1), timeout=20, overrides={})
+        self.shooter = cr.Shooter(self.rec, library=library(), ladder=(60, 30, 20, 10, 5, 3, 2, 1), timeout=20, overrides={}, models={})
         self.rec.shooter = self.shooter
         self.rec.feed(f'{SCOPE_T}/Reading/Read_IDN', b'"AGILENT,54641D"')
 
@@ -214,6 +214,12 @@ class Screens(unittest.TestCase):
     def test_the_screen_command_comes_from_the_models_library_file(self):
         self.assertEqual(self.shooter.command_for(SCOPE), ':DISPlay:DATA?')
         self.assertIsNone(self.shooter.command_for('visa/DMM/34401A/Dev0'), 'a model with no file shoots nothing')
+
+    def test_a_measured_model_command_wins_over_the_library(self):
+        self.shooter.models = {'54641D': ':DISPlay:DATA? TIFF, SCReen'}
+        self.assertEqual(self.shooter.command_for(SCOPE), ':DISPlay:DATA? TIFF, SCReen')
+        self.shooter.overrides = {SCOPE: 'off'}
+        self.assertIsNone(self.shooter.command_for(SCOPE), 'a device override still wins')
 
     def test_an_override_wins_and_off_turns_a_device_off(self):
         self.shooter.overrides = {SCOPE: ':DISP:DATA? BMP, SCR, GRAY', 'visa/Oscilloscope/54641D/Other': 'off'}

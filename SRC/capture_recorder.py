@@ -81,6 +81,8 @@ SCREEN_TIMEOUT_S = float(_setting('screen_timeout_s', '20'))
 SCREEN_MAX_BACKOFF_S = float(_setting('screen_max_backoff_s', '900'))
 SCREEN_OVERRIDES = {k.strip(): v.strip() for k, v in
                     (pair.split('=', 1) for pair in _setting('screen_devices', '').split(';') if '=' in pair)}
+SCREEN_MODELS = {k.strip(): v.strip() for k, v in
+                 (pair.split('=', 1) for pair in _setting('screen_models', '').split(';') if '=' in pair)}
 STATE_LEAVES = tuple(s.strip().lower() for s in _setting('state_leaves', 'status,state,presence').split(',') if s.strip())
 
 SOURCE_FILTER = f'{os_topics.PROTOCOLS_ROOT}/+/Device/#'
@@ -336,18 +338,20 @@ class Shooter:
     WHICH DEVICES: a VISA device whose model's library file
     (INSTRUMENTS/<family folder>/<Model>/<Model>.api.json) declares a screen read
     — a `nab` or `get` endpoint named for display data / screen / hardcopy data
-    that asks (`?`). `screen_devices` in config.ini overrides per device:
+    that asks (`?`), unless `screen_models` names the model (a command measured
+    on the bench). `screen_devices` in config.ini overrides per device:
     `visa/Oscilloscope/54641D/Box=:DISPlay:DATA? BMP;visa/X/Y/Z=off`.
     """
 
     NAME = re.compile(r'display_?data|screen|hardcopy_?data|sdump|image', re.I)
 
-    def __init__(self, recorder, library=None, ladder=LADDER, timeout=SCREEN_TIMEOUT_S, overrides=None):
+    def __init__(self, recorder, library=None, ladder=LADDER, timeout=SCREEN_TIMEOUT_S, overrides=None, models=None):
         self.rec = recorder
         self.library = library
         self.ladder = tuple(ladder) or (60.0,)
         self.timeout = timeout
         self.overrides = SCREEN_OVERRIDES if overrides is None else overrides
+        self.models = SCREEN_MODELS if models is None else models
         self.devices = {}
         self.unknown = set()
 
@@ -357,9 +361,17 @@ class Shooter:
             cmd = self.overrides[device]
             return None if cmd.lower() in ('off', 'none', '') else cmd
         parts = device.split('/')
-        if len(parts) < 4 or parts[0] != 'visa' or self.library is None:
+        if len(parts) < 4 or parts[0] != 'visa':
             return None
         family, model = parts[1], parts[2]
+        # A command measured on this model wins over its library file: the
+        # library's family donor table is shared by every unauthored model, so a
+        # fix for one model cannot be written there without changing the rest.
+        if model in self.models:
+            cmd = self.models[model]
+            return None if cmd.lower() in ('off', 'none', '') else cmd
+        if self.library is None:
+            return None
         try:
             import os_roots
             folder = os_roots.families(self.library).get('families', {}).get(family) or f'INSTRUMENT.{family}'
