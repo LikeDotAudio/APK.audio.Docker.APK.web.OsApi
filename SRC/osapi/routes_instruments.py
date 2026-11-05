@@ -46,7 +46,7 @@ def get_instrument_page(self, path, qs):
     if path.endswith('/status'):
         return self.send_json(instrument_page.status(
             (qs.get('protocol') or [''])[0], (qs.get('resource') or [''])[0],
-            (qs.get('model') or [''])[0]))
+            (qs.get('model') or [''])[0], (qs.get('serial') or [''])[0]))
     body = instrument_page.gui_html(qs).encode('utf-8')
     self.send_response(200)
     self.send_header('Content-Type', 'text/html; charset=utf-8')

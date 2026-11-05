@@ -90,8 +90,13 @@ def own_lan_host(resource):
     two ways — the Discovery tab names the first, the agent files the second.
     A GPIB address behind a gateway (`TCPIP::gw::gpib7,6::INSTR`) is NOT: every
     instrument on that bus shares the gateway's host, so it never matches here.
+    A bare host (`44.44.44.162`, what a link from the Discovery tab may carry)
+    is that host's own LAN port.
     """
-    parts = str(resource).strip().split('::')
+    text = str(resource).strip()
+    if text and '::' not in text and re.match(r'^[A-Za-z0-9.-]+$', text):
+        return text.lower()
+    parts = text.split('::')
     if len(parts) < 2 or not re.match(r'^TCPIP\d*$', parts[0], re.I):
         return ''
     if any(re.match(r'^(g|h)pib', p, re.I) for p in parts[2:]):
@@ -99,8 +104,11 @@ def own_lan_host(resource):
     return parts[1].lower()
 
 
-def find(protocol, resource, model=''):
+def find(protocol, resource, model='', serial=''):
     """(prefix, fields) of the device document carrying `resource`, or (None, why).
+
+    A `serial` is the box's identity: a document carrying that serial wins over
+    any resource match (an IP moves, a serial does not).
 
     ONE PORT CAN CARRY TWO DOCUMENTS: the meter identified on it, and the bare
     `Serial_Port` the VISA agent files when a later pass found the port busy.
@@ -109,20 +117,25 @@ def find(protocol, resource, model=''):
     """
     if not bus.available():
         return None, bus.MISSING
-    if not protocol or not resource:
-        return None, 'protocol and resource are both needed'
+    if not protocol or not (resource or serial):
+        return None, 'protocol and resource (or serial) are both needed'
     try:
         seen = _collect(os_topics.protocol_devices(protocol), RETAINED_WAIT_S)
     except Exception as err:                         # noqa: BLE001 — any broker fault
         return None, f'broker unreachable: {err}'
-    exact, loose, same_host = [], None, []
+    exact, loose, same_host, by_serial = [], None, [], []
     host = own_lan_host(resource)
+    want_serial = str(serial or '').strip().upper()
     for topic, text in sorted(seen.items()):
         try:
             fields = json.loads(text)
         except ValueError:
             continue
         if not isinstance(fields, dict):
+            continue
+        if want_serial and str(fields.get('serial') or '').strip().upper() == want_serial:
+            by_serial.append((topic, fields))
+        if not resource:
             continue
         if same_resource(fields.get('resource') or '', resource):
             exact.append((topic, fields))
@@ -132,7 +145,7 @@ def find(protocol, resource, model=''):
                                    if isinstance(v, str)):
             loose = (topic, fields)
     want = str(model or '').strip().upper()
-    for found in (exact, same_host):
+    for found in (by_serial, exact, same_host):
         if not found:
             continue
         return min(found, key=lambda tf: (
@@ -141,7 +154,7 @@ def find(protocol, resource, model=''):
     if loose:
         return loose
     return None, (f'no retained document under {PROTOCOLS_ROOT}/{protocol}/Device/ '
-                  f'carries resource {resource}')
+                  f'carries resource {resource}' + (f' or serial {serial}' if serial else ''))
 
 
 def panels(model):
@@ -168,8 +181,8 @@ def panels(model):
     return {'model': model, 'topic': f'{PANELS_ROOT}/+', 'panels': found}, 200
 
 
-def status(protocol, resource, model=''):
-    prefix, fields = find(protocol, resource, model)
+def status(protocol, resource, model='', serial=''):
+    prefix, fields = find(protocol, resource, model, serial)
     if prefix is None:
         return {'found': False, 'protocol': protocol, 'resource': resource,
                 'why': fields, 'at': int(time.time())}
