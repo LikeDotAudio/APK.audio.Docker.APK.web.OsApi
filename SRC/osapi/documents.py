@@ -16,6 +16,7 @@ import re
 from datetime import datetime
 
 from osapi.announce import announce_write
+from osapi.identity import MAC_RE, fixed_gpib
 from osapi.context import (ARTIFACTS_DIR, DOCUMENTS_FILE, LEDGER_FILE, LEDGER_SEED_FILE, PIPELINE_FILE,
                             REPO_ROOT, load_json_file)
 
@@ -78,19 +79,15 @@ def load_ledger():
     return ledger
 
 
-#: A MAC as the bus writes one: six (or eight, EUI-64) hex pairs.
-MAC_RE = re.compile(r'^([0-9a-f]{2}[:-]){5}([0-9a-f]{2}([:-][0-9a-f]{2}){2}|[0-9a-f]{2})$', re.I)
-
-
 def _device_problems(doc):
-    """The optional device fields (`device`, `model`, `serial`, `mac`, `room`).
+    """The optional device fields (`device`, `model`, `serial`, `mac`, `resource`, `room`).
 
     They are what lets a record name the box it is about, so a reader can join
     it to a discovered one. The join is serial / MAC, never a name or an
     address alone, so a serial that names no box (empty, all zeros — the 661xx
     supplies all answer 0) is refused rather than filed as an identity."""
     problems = []
-    for name in ('device', 'model', 'serial', 'mac', 'room'):
+    for name in ('device', 'model', 'serial', 'mac', 'resource', 'room'):
         value = doc.get(name)
         if value is not None and not isinstance(value, str):
             problems.append(f'{name} must be a string')
@@ -100,6 +97,9 @@ def _device_problems(doc):
     mac = doc.get('mac')
     if isinstance(mac, str) and mac.strip() and not MAC_RE.match(mac.strip()):
         problems.append(f'mac {mac!r} is not a MAC (six hex pairs, : or - between)')
+    resource = doc.get('resource')
+    if isinstance(resource, str) and resource.strip() and not fixed_gpib(resource):
+        problems.append(f'resource {resource!r} is not a GPIB address — a bare IP names no box')
     return problems
 
 

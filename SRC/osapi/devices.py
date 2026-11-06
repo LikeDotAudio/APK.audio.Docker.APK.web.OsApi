@@ -15,6 +15,7 @@ import time
 
 from osapi.context import OS_ROOT, device_panels, load_json_file
 from osapi.displays import display_source, read_manifest
+from osapi.identity import box_serial, fixed_gpib, visa_normal
 from osapi.instruments import instrument_api_for
 
 
@@ -510,6 +511,112 @@ def fold_devices(devices):
     return folded, refusals
 
 
+# ---------------------------------------------------------------------------
+# THE LIVE BOXES, OVER THE SNAPSHOT (ROAD-3538).
+#
+# The `Discovered` tree this walks is a committed snapshot (Gui_Frames/
+# 0_discovered, last rewritten 2026-08-27): every VISA row has `serial: ""` and
+# two generators sit at addresses DHCP has since moved (33210A .171 → .164,
+# 33220A .33 → .162). What is on the bench NOW is what presents a panel
+# (Gui/Panels/<model>_<serial>, device_panels.PANELS.boxes()), and the panel
+# carries the serial the box answered *IDN? with. So:
+#
+#   a row whose VISA resource a live box of the same model presents takes that
+#   box's serial and is `presented` (the snapshot's own serial column is not
+#   trusted — see join_live_boxes);
+#   a live box no row names is listed as its own device;
+#   an OFFLINE row at a TCPIP host address, where an unclaimed live box of the
+#   same model now presents a different host address, is the same model seen at
+#   an address that box has left: it is dropped and listed in `superseded`.
+#   A GPIB address is never superseded this way — the gateway holds seven boxes
+#   behind one IP, and a GPIB address is set on the box.
+
+def join_live_boxes(devices, boxes):
+    """(devices, superseded): the snapshot rows joined to what the bench presents now.
+
+    One row per box: at a resource a live box presents, the row of the SAME
+    model is that box; any other offline row at that resource (a 34401A filed
+    at gpib7,11 in August, where a 4263A presents today) is superseded by it."""
+    def fold(model):
+        return re.sub(r'[^a-z0-9]+', '', str(model or '').lower())
+
+    def host_only(resource):
+        text = visa_normal(resource)
+        return text.startswith('TCPIP::') and not fixed_gpib(text)
+
+    # The snapshot's own `serial` column is NOT read: it is months unverified, and
+    # it holds placeholders (8903B "2940A01234", 3235 "3235A0099") no box ever
+    # answered. A serial here is one a box presents now, or none.
+    for d in devices:
+        d['serial'] = ''
+        d['presented'] = None
+
+    rows_at = {}
+    for d in devices:
+        if d.get('resource'):
+            rows_at.setdefault(visa_normal(d['resource']), []).append(d)
+
+    superseded, dropped, claimed = [], set(), set()
+    for key, box in sorted(boxes.items()):
+        here = rows_at.get(visa_normal(box.get('resource'))) or []
+        mine = next((d for d in here if not d['presented'] and fold(d.get('model')) == fold(box.get('model'))), None)
+        if mine:
+            mine['serial'] = box_serial(box.get('serial'))
+            mine['presented'] = key
+            mine['status'] = 'online'
+            claimed.add(key)
+        for d in here:
+            if d is not mine and not d['presented'] and str(d.get('status') or '').lower() != 'online' \
+                    and id(d) not in dropped:
+                dropped.add(id(d))
+                superseded.append({'key': d['key'], 'resource': d['resource'], 'by': key,
+                                   'why': f"{box.get('model')} presents at this address now"})
+
+    unclaimed = {k: b for k, b in boxes.items() if k not in claimed}
+    movers = dict(unclaimed)                 # each live box supersedes one moved row at most
+    for d in devices:
+        if d['presented'] or id(d) in dropped or str(d.get('status') or '').lower() == 'online' \
+                or not host_only(d.get('resource')):
+            continue
+        moved = next((k for k, b in sorted(movers.items())
+                      if fold(b.get('model')) == fold(d.get('model')) and host_only(b.get('resource'))), None)
+        if moved:
+            movers.pop(moved)
+            dropped.add(id(d))
+            superseded.append({'key': d['key'], 'resource': d['resource'], 'by': moved,
+                               'why': f"the {d.get('model')} presents at {boxes[moved].get('resource')} now"})
+
+    kept = [d for d in devices if id(d) not in dropped]
+    used = {d['prefix'] for d in kept}
+    for key, box in sorted(unclaimed.items()):
+        model = str(box.get('model') or '').strip()
+        prefix = str(box.get('prefix') or '')
+        if not prefix or prefix in used:
+            prefix = f'bus:{key}'
+        used.add(prefix)
+        proto, category, _k = device_identity(prefix) if not prefix.startswith('bus:') else ('visa', '', key)
+        kept.append({
+            'prefix': prefix, 'protocol': proto or 'visa',
+            'category': category or str(box.get('type') or ''), 'key': key,
+            'name': model or key, 'address': str(box.get('resource') or ''),
+            'port': '', 'resource': str(box.get('resource') or ''), 'model': model,
+            'manufacturer': '', 'api': instrument_api_for(model), 'status': 'online',
+            'last_seen': '', 'mac': str(box.get('mac') or ''), 'serial': box_serial(box.get('serial')),
+            'presented': key, 'panel': f'Gui/Panels/{key}', 'console': None, 'controls': [], 'fields': {},
+        })
+    return kept, superseded
+
+
+def live_boxes():
+    """The boxes the bench presents now, or {} where there is no panel feed."""
+    if device_panels is None:
+        return {}
+    try:
+        return device_panels.PANELS.boxes()
+    except Exception:                               # noqa: BLE001 — a reader, never fatal
+        return {}
+
+
 def device_consoles_source():
     """The console tree this process may walk.
 
@@ -532,7 +639,10 @@ def discovered_devices():
         os.path.join(OS_ROOT, DISCOVERED_FOLDER)))
     consoles = device_consoles_source()
 
-    fingerprint = device_tree_fingerprint((discovered, consoles))
+    boxes = live_boxes()
+    fingerprint = device_tree_fingerprint((discovered, consoles)) + '|' + hashlib.sha1(
+        json.dumps(sorted((k, b.get('serial'), b.get('resource')) for k, b in boxes.items()),
+                   default=str).encode()).hexdigest()
     if _DEVICES['fingerprint'] == fingerprint and _DEVICES['report'] is not None:
         return _DEVICES['report']
 
@@ -584,6 +694,7 @@ def discovered_devices():
             'fields': {k: v for k, v in row.items() if not k.startswith('_')},
         })
 
+    devices, superseded = join_live_boxes(devices, boxes)
     sightings = len(devices)
     devices, refusals = fold_devices(devices)
 
@@ -602,6 +713,10 @@ def discovered_devices():
         'sightings': sightings,
         'folded': sightings - len(devices),
         'unresolved': refusals,
+        # Snapshot rows dropped because the same model now presents at another
+        # host address, and what by (join_live_boxes, ROAD-3538).
+        'superseded': superseded,
+        'presented': sum(1 for d in devices if d.get('presented')),
         # HOW MANY OF THEM CAN BE TOLD WHAT TO DO, and the models that could
         # not be. `unknown_models` is the work list for the instrument library:
         # every name here is a box on the bench answering commands nobody has

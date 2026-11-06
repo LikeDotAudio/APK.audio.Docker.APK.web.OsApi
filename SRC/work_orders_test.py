@@ -32,32 +32,37 @@ def bench(tmp_path, monkeypatch):
     panels.start = lambda: None
     root = device_panels.PANELS_ROOT
     panels.feed(f'{root}/54641D_MY42000747', panel('54641D', 'MY42000747'))
-    panels.feed(f'{root}/66102A_gw', panel('66102A', '0'))
+    panels.feed(f'{root}/66102A_gw', panel('66102A', '0', resource='TCPIP::44.44.44.222::gpib7,30,1::INSTR'))
+    panels.feed(f'{root}/33210A_ip', panel('33210A', '', resource='TCPIP::44.44.44.164::INSTR'))
     panels.feed(f'{root}/dnssd', panel('Chromecast', 'ABC123456', at='Device_Consoles'))
     return panels
 
 
 def test_intake_files_one_order_per_box_by_serial_and_never_twice(bench):
     body, status = work_orders.receive_bench(bench, now='2026-11-05T10:00:00Z')
-    assert status == 200 and body['boxes'] == 2, body          # the DNS-SD console is not a box
-    assert len(body['filed']) == 1
-    assert body['skipped'] == [{'device': '66102A_gw', 'why': 'no serial or MAC — a box is never filed by its address'}]
+    assert status == 200 and body['boxes'] == 3, body          # the DNS-SD console is not a box
+    assert len(body['filed']) == 2
+    assert body['skipped'] == [{'device': '33210A_ip', 'why': 'no serial, MAC or GPIB address — a box is never filed by its IP'}]
     ledger = documents.load_ledger()['documents']
     assert ledger[0]['id'] == 'v1', 'the seed is carried onto the volume'
-    order = ledger[-1]
+    supply = next(d for d in ledger if d.get('model') == '66102A')
+    assert supply['resource'] == 'TCPIP::44.44.44.222::GPIB7,30,1::INSTR' and 'serial' not in supply
+    order = next(d for d in ledger if d.get('model') == '54641D')
     assert (order['type'], order['serial'], order['model'], order['device']) == \
         ('intake-order', 'MY42000747', '54641D', '54641D_MY42000747')
     again, _ = work_orders.receive_bench(bench, now='2026-11-05T11:00:00Z')
-    assert again['filed'] == [] and again['already'] == ['54641D_MY42000747']
+    assert again['filed'] == [] and sorted(again['already']) == ['54641D_MY42000747', '66102A_gw']
 
 
 def test_missions_plan_each_order_once_naming_the_same_box(bench):
     work_orders.receive_bench(bench, now='2026-11-05T10:00:00Z')
     body, status = work_orders.plan_work_orders(now='2026-11-05T10:05:00Z')
-    assert status == 200 and len(body['filed']) == 1
-    plan = documents.load_ledger()['documents'][-1]
-    assert plan['type'] == 'mission-plan' and plan['serial'] == 'MY42000747'
-    assert plan['planned_inputs'] == [documents.load_ledger()['documents'][1]['id']]
+    assert status == 200 and len(body['filed']) == 2
+    ledger = documents.load_ledger()['documents']
+    plan = next(d for d in ledger if d['type'] == 'mission-plan' and d.get('serial'))
+    order = next(d for d in ledger if d['type'] == 'intake-order' and d.get('serial'))
+    assert plan['serial'] == 'MY42000747' and plan['planned_inputs'] == [order['id']]
+    assert any(d['type'] == 'mission-plan' and d.get('resource') for d in ledger)
     assert work_orders.plan_work_orders()[0]['filed'] == []
 
 
@@ -65,4 +70,28 @@ def test_the_envelope_refuses_a_zero_serial_and_a_bad_mac(bench):
     base = {'type': 'intake-order', 'subject': 'x', 'planned_at': '2026-11-05T10:00:00Z'}
     assert any('names no box' in p for p in documents.validate_document(dict(base, serial='000')))
     assert any('is not a MAC' in p for p in documents.validate_document(dict(base, mac='44.44.44.222')))
+    assert any('bare IP' in p for p in documents.validate_document(dict(base, resource='TCPIP::44.44.44.164::INSTR')))
+    assert documents.validate_document(dict(base, resource='GPIB0::28::INSTR')) == []
     assert documents.validate_document(dict(base, serial='MY1', mac='00:30:d3:05:70:7e', room='Lab', model='m', device='d')) == []
+
+
+def test_the_device_list_takes_serials_from_live_panels_and_drops_moved_addresses():
+    from osapi import devices
+    rows = [
+        {'key': '33210A/Dev0', 'model': '33210A', 'resource': 'TCPIP::44.44.44.171::INSTR', 'status': 'offline',
+         'prefix': 'p/1', 'fields': {'serial': 'PLACEHOLDER1'}},
+        {'key': '34401A/Dev3', 'model': '34401A', 'resource': 'TCPIP::44.44.44.222::gpib7,11::INSTR',
+         'status': 'offline', 'prefix': 'p/2', 'fields': {}},
+        {'key': '54641D/Dev1', 'model': '54641D', 'resource': 'TCPIP::44.44.44.222::gpib7,16::INSTR',
+         'status': 'offline', 'prefix': 'p/3', 'fields': {}},
+        {'key': '8903B/Dev0', 'model': '8903B', 'resource': 'GPIB0::28::INSTR', 'status': 'offline',
+         'prefix': 'p/4', 'fields': {'serial': '2940A01234'}}]
+    boxes = {'33210A_MY1': {'model': '33210A', 'serial': 'MY1', 'resource': 'TCPIP::44.44.44.164::INSTR'},
+             '4263A_31': {'model': '4263A', 'serial': '31', 'resource': 'TCPIP::44.44.44.222::gpib7,11::INSTR'},
+             '54641D_MY2': {'model': '54641D', 'serial': 'MY2', 'resource': 'TCPIP0::44.44.44.222::gpib7,16::INSTR'}}
+    kept, superseded = devices.join_live_boxes(rows, boxes)
+    by = {d['key']: d for d in kept}
+    assert by['54641D/Dev1']['serial'] == 'MY2' and by['54641D/Dev1']['status'] == 'online'
+    assert by['8903B/Dev0']['serial'] == '', 'the snapshot\'s serial column is never trusted'
+    assert sorted(s['key'] for s in superseded) == ['33210A/Dev0', '34401A/Dev3']
+    assert by['33210A_MY1']['serial'] == 'MY1' and by['4263A_31']['resource'].endswith('gpib7,11::INSTR')

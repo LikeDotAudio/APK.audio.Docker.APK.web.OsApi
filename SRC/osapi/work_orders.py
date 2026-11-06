@@ -19,42 +19,36 @@ BOTH TAKE NO CONTENT. The body is ignored: what is filed comes from what the
 bench presents and what the ledger holds, so the shell offering the button is
 offering a name, not a write of its own (core/api/api.js, OS.API_WRITE_PATHS).
 
-IDENTITY IS SERIAL / MAC, NEVER THE ADDRESS. A box whose panel carries neither
-(the 661xx supplies answer serial 0; the 3235 none) is listed as skipped with
-the reason, never filed under its VISA resource: DHCP moves an address and the
-GPIB gateway puts seven boxes behind one. Filing is idempotent — a box already
-on a work order is `already`, not a second revision.
+IDENTITY IS SERIAL / MAC, ELSE A FIXED GPIB ADDRESS — NEVER AN IP. A box whose
+panel carries no serial (the 661xx supplies answer 0; the 3235 none) is filed
+by its GPIB address, which is set on the box (osapi/identity.py, ROAD-3538); a
+box at a bare TCPIP::host::INSTR with no serial is listed as skipped, because
+DHCP moves an address. Filing is idempotent — a box already on a work order is
+`already`, not a second revision.
 """
 
-import re
 from datetime import datetime, timezone
 
 import device_panels
-from osapi.documents import MAC_RE, file_document, load_ledger
+from osapi.documents import file_document, load_ledger
+from osapi.identity import box_mac, box_serial, fixed_gpib
 
 
 def _now():
     return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-def _serial(value):
-    """A serial that names one box: not empty, not all zeros."""
-    s = str(value or '').strip()
-    return '' if not s or re.fullmatch(r'0+', s) else s
-
-
-def _mac(value):
-    s = str(value or '').strip()
-    return s.lower().replace('-', ':') if s and MAC_RE.match(s) else ''
-
-
 def identity(record):
-    """('serial', MODEL|SERIAL) or ('mac', mac) — what two records are the same box by — or None."""
-    serial = _serial(record.get('serial'))
+    """What two records are the same box by: ('serial', MODEL|SERIAL), ('mac', mac),
+    or ('gpib', the fixed GPIB resource) — or None."""
+    serial = box_serial(record.get('serial'))
     if serial:
         return ('serial', f"{str(record.get('model') or '').strip().upper()}|{serial.upper()}")
-    mac = _mac(record.get('mac'))
-    return ('mac', mac) if mac else None
+    mac = box_mac(record.get('mac'))
+    if mac:
+        return ('mac', mac)
+    gpib = fixed_gpib(record.get('resource'))
+    return ('gpib', gpib) if gpib else None
 
 
 def _filed(ledger, doc_type):
@@ -76,20 +70,23 @@ def receive_bench(panels=None, now=None):
     filed, already, skipped = [], [], []
     for key, dev in sorted(boxes.items()):
         model = str(dev.get('model') or '').strip()
-        serial, mac = _serial(dev.get('serial')), _mac(dev.get('mac'))
+        serial, mac = box_serial(dev.get('serial')), box_mac(dev.get('mac'))
+        gpib = '' if serial or mac else fixed_gpib(dev.get('resource'))
         if not model:
             skipped.append({'device': key, 'why': 'the panel names no model'})
             continue
-        if not (serial or mac):
-            skipped.append({'device': key, 'why': 'no serial or MAC — a box is never filed by its address'})
+        if not (serial or mac or gpib):
+            skipped.append({'device': key, 'why': 'no serial, MAC or GPIB address — a box is never filed by its IP'})
             continue
-        doc = {'type': 'intake-order', 'subject': f'{model} {serial or mac}',
+        doc = {'type': 'intake-order', 'subject': f'{model} {serial or mac or gpib}',
                'planned_at': at, 'planned_by': 'Intake · receive the bench',
                'device': key, 'model': model}
         if serial:
             doc['serial'] = serial
         if mac:
             doc['mac'] = mac
+        if gpib:
+            doc['resource'] = gpib
         if identity(doc) in known:
             already.append(key)
             continue
@@ -117,7 +114,7 @@ def plan_work_orders(now=None):
         doc = {'type': 'mission-plan', 'subject': f"service {order.get('subject')}",
                'planned_at': at, 'planned_by': 'Missions · plan the work orders',
                'planned_inputs': [order.get('id')]}
-        for name in ('device', 'model', 'serial', 'mac', 'room'):
+        for name in ('device', 'model', 'serial', 'mac', 'resource', 'room'):
             if order.get(name):
                 doc[name] = order[name]
         body, status = file_document(doc)
