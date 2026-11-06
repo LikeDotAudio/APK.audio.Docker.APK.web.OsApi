@@ -52,6 +52,15 @@ class Variants(unittest.TestCase):
         self.assertEqual((v['name'], v['icon'], v['kind'], v['plugin'], v['route']),
                          ('Desk', '🌊', 'dsp', 'chorus', '#/x'))
 
+    def test_a_variant_may_sit_in_another_sub_group_of_the_same_group(self):
+        # Ingest & Capture › Audio Files: Transcribe on audio only (2026-11-06).
+        [v] = expand_variants(BASE, {'variants': [
+            {'id': 'files', 'flag': '?media=audio', 'app': SAMPLER, 'subGroup': 'Audio Files'}]})
+        self.assertEqual((v['group'], v['subGroup']), ('Audio & DSP', 'Audio Files'))
+        [w] = expand_variants(BASE, {'variants': [
+            {'id': 'files', 'flag': '?media=audio', 'app': SAMPLER, 'subGroup': '  '}]})
+        self.assertEqual(w['subGroup'], 'Instruments')
+
     def test_a_variant_that_opens_nothing_or_names_no_flag_is_dropped(self):
         self.assertEqual(expand_variants(BASE, {'variants': [
             {'id': 'a', 'flag': '-x'},              # opens nothing

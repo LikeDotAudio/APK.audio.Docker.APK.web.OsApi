@@ -267,6 +267,8 @@ def list_displays():
 #         a tile that opens nothing is the thing this file keeps refusing
 #   name  default "<display name> <flag>"; icon default the display's own
 #   kind  default `web` (a variant opens a page); site, description optional
+#   subGroup  default the display's own; a variant may sit in another sub-group
+#         of the same group (Ingest & Capture › Audio Files, 2026-11-06)
 #
 # A variant never carries frames: the frame tree belongs to the folder, and
 # the folder is drawn once, by the display that owns it.
@@ -305,6 +307,7 @@ def expand_variants(display, manifest):
             'generated': False,
             'flag': flag,
             'variantOf': display['id'],
+            'subGroup': str(variant.get('subGroup') or '').strip() or display.get('subGroup', ''),
         })
         out.append(entry)
     return out
