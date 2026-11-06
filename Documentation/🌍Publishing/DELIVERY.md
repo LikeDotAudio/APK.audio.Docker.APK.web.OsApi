@@ -48,6 +48,24 @@ No CI in this repo (no `.github/`), on purpose: `SRC/check.sh` is the one comman
 before a push (the monorepo's checks run the same way). Nothing rebuilds `Portal-OsApi` on a
 push; bare-metal runs are started by hand; the snapshot step runs only inside a deploy or by hand.
 
+## Delivered 2026-11-06: Certify — one command, on this unit, over and over
+
+- **A 4th button per command on the instrument page** (`/api/instrument/gui`, `instrument_page.py`):
+  Send Fast · Send Long · Loop · **Certify**. It runs one try of the GUI certificate's own test of
+  that command on this unit and keeps trying until Stop (one loop at a time, shared with Loop);
+  failing tries are tallied by cause, and hovering the reply shows the try's steps.
+- **`POST /api/instrument/certify`** `{protocol, resource, model, family, verb, command}` →
+  `gui_certificate.certify_command`: a get asked alone and parsed as the SDK says; a set taken to
+  the unit's own MIN and MAX, read back and put back, with every output state switched off first
+  and restored after (as in the sweep); a do only on the `run_actions` allowlist. The error queue
+  is drained before each try and must read 0 after it. Through the recorder's gate (ROAD-3558).
+- **Every try is kept** — `command_tries` in the certificate book; the reply carries the unit's
+  record for that command (`{pass: n, fail: n, …}`).
+- **Checked 2026-11-06** on the bench 33210A (`TCPIP0::44.44.44.172::5025::SOCKET`):
+  `Get_Am_Depth` pass; `Set_Burst_Phase` −360 … 360 from the unit, pass, put back to 0;
+  `Do_Calibration_Secure_Code` withheld, never sent. `gui_certificate_test.py`
+  `CertifyOneCommandTest` — 6 tests. Commit `e4b35cc`.
+
 ## Delivered 2026-11-06: big-picture@2 — the Big Picture filed as IFC (ROAD-3598 answer 12)
 
 - **`/api/v2/big-picture`** (`osapi/big_picture.py`, `routes_documents.py`) — GET answers
