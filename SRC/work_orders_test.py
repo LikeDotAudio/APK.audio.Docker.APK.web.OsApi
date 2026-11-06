@@ -20,6 +20,9 @@ def panel(model, serial, at='Instruments/4_DMM', resource='TCPIP::44.44.44.222::
                        'placements': [{'at': 'Device_Consoles', 'frames': []}, {'at': at, 'frames': []}]})
 
 
+SHEET = {'placements': [], 'groups': []}
+
+
 @pytest.fixture
 def bench(tmp_path, monkeypatch):
     seed = tmp_path / 'seed.json'
@@ -28,6 +31,7 @@ def bench(tmp_path, monkeypatch):
     monkeypatch.setattr(documents, 'LEDGER_FILE', str(tmp_path / 'volume' / 'ledger.json'))
     monkeypatch.setattr(documents, 'ARTIFACTS_DIR', str(tmp_path / 'artifacts'))
     monkeypatch.setattr(documents, 'announce_write', lambda *_a: None)
+    monkeypatch.setattr(work_orders, 'read_big_picture', lambda: dict(SHEET))
     panels = device_panels.DevicePanels(directory=str(tmp_path / 'panels'))
     panels.start = lambda: None
     root = device_panels.PANELS_ROOT
@@ -95,3 +99,18 @@ def test_the_device_list_takes_serials_from_live_panels_and_drops_moved_addresse
     assert by['8903B/Dev0']['serial'] == '', 'the snapshot\'s serial column is never trusted'
     assert sorted(s['key'] for s in superseded) == ['33210A/Dev0', '34401A/Dev3']
     assert by['33210A_MY1']['serial'] == 'MY1' and by['4263A_31']['resource'].endswith('gpib7,11::INSTR')
+
+
+def test_a_box_placed_in_a_room_on_the_big_picture_gives_its_plan_that_room(bench, monkeypatch):
+    work_orders.receive_bench(bench, now='2026-11-05T10:00:00Z')
+    work_orders.plan_work_orders(now='2026-11-05T10:05:00Z')
+    sheet = {'placements': [{'id': 1, 'definitionId': 'bim.agilent/54641d', 'serial': 'MY42000747'},
+                            {'id': 2, 'definitionId': 'bim.agilent/66102a',
+                             'resource': 'TCPIP::44.44.44.222::GPIB7,30,1::INSTR'}],
+             'groups': [{'id': 1, 'name': 'Bench A', 'members': [1, 2]}]}
+    monkeypatch.setattr(work_orders, 'read_big_picture', lambda: sheet)
+    body, _ = work_orders.plan_work_orders(now='2026-11-05T11:00:00Z')
+    assert len(body['filed']) == 2, 'both newly placed boxes are planned again'
+    plans = [d for d in documents.load_ledger()['documents'] if d['type'] == 'mission-plan' and d.get('room')]
+    assert sorted(p['room'] for p in plans) == ['Bench A', 'Bench A'] and all(p['revision'] == 2 for p in plans)
+    assert work_orders.plan_work_orders()[0]['filed'] == [], 'same room: nothing new'

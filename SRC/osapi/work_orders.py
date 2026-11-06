@@ -13,7 +13,10 @@ These two routes are the filers:
                              its serial or MAC.
   POST /api/missions/plan    one `mission-plan` per work order no plan names
                              yet, carrying the same device fields and the order
-                             as its planned input.
+                             as its planned input — and its ROOM: the name of
+                             the Big Picture group whose placement names the
+                             same box (placed_rooms). A plan whose box is newly
+                             placed is filed again with the room.
 
 BOTH TAKE NO CONTENT. The body is ignored: what is filed comes from what the
 bench presents and what the ledger holds, so the shell offering the button is
@@ -30,6 +33,7 @@ DHCP moves an address. Filing is idempotent — a box already on a work order is
 from datetime import datetime, timezone
 
 import device_panels
+from osapi.big_picture import read_big_picture
 from osapi.documents import file_document, load_ledger
 from osapi.identity import box_mac, box_serial, fixed_gpib
 
@@ -51,6 +55,38 @@ def identity(record):
     return ('gpib', gpib) if gpib else None
 
 
+def placed_rooms():
+    """{identity: room} — every Big Picture placement that names its box (serial,
+    MAC or fixed GPIB address, set by the CAD from the BIM library's live boxes)
+    and sits in a group: the group's name is the room (ROAD-3537)."""
+    sheet = read_big_picture()
+    group_of = {}
+    for group in sheet.get('groups') or []:
+        for member in group.get('members') or []:
+            group_of[member] = str(group.get('name') or '').strip()
+    rooms = {}
+    for p in sheet.get('placements') or []:
+        room = group_of.get(p.get('id'), '')
+        key = identity({'serial': p.get('serial'), 'mac': p.get('mac'), 'resource': p.get('resource'),
+                        'model': p.get('model') or ''})
+        if room and key:
+            rooms[key] = room
+            if key[0] == 'serial':
+                # A placement does not always carry the model the box answers with;
+                # its serial alone is then the key, matched by suffix below.
+                rooms[('serial-only', key[1].split('|', 1)[1])] = room
+    return rooms
+
+
+def room_of(record, rooms):
+    key = identity(record)
+    if not key:
+        return ''
+    if key in rooms:
+        return rooms[key]
+    return rooms.get(('serial-only', key[1].split('|', 1)[1]), '') if key[0] == 'serial' else ''
+
+
 def _filed(ledger, doc_type):
     return {identity(d) for d in ledger.get('documents', [])
             if d.get('type') == doc_type and identity(d)}
@@ -66,6 +102,7 @@ def receive_bench(panels=None, now=None):
                 'code': code}, 503
 
     at = now or _now()
+    rooms = placed_rooms()
     known = _filed(load_ledger(), 'intake-order')
     filed, already, skipped = [], [], []
     for key, dev in sorted(boxes.items()):
@@ -87,6 +124,8 @@ def receive_bench(panels=None, now=None):
             doc['mac'] = mac
         if gpib:
             doc['resource'] = gpib
+        if room_of(doc, rooms):
+            doc['room'] = room_of(doc, rooms)
         if identity(doc) in known:
             already.append(key)
             continue
@@ -102,25 +141,35 @@ def receive_bench(panels=None, now=None):
 def plan_work_orders(now=None):
     """File a mission-plan per work order that no plan names yet. Returns (body, status)."""
     ledger = load_ledger()
-    planned = _filed(ledger, 'mission-plan')
+    # The room each box's latest plan says, by identity: a plan is filed again
+    # (its next revision) when the Big Picture now places the box in a room the
+    # plan does not name — where it goes is part of what the plan decides.
+    planned = {}
+    for d in ledger.get('documents', []):
+        if d.get('type') == 'mission-plan' and identity(d):
+            planned[identity(d)] = d.get('room') or ''
+    rooms = placed_rooms()
     at = now or _now()
     filed, already = [], []
     for order in ledger.get('documents', []):
         if order.get('type') != 'intake-order' or not identity(order):
             continue
-        if identity(order) in planned:
+        room = room_of(order, rooms) or order.get('room') or ''
+        if identity(order) in planned and (not room or planned[identity(order)] == room):
             already.append(order.get('id'))
             continue
         doc = {'type': 'mission-plan', 'subject': f"service {order.get('subject')}",
                'planned_at': at, 'planned_by': 'Missions · plan the work orders',
                'planned_inputs': [order.get('id')]}
-        for name in ('device', 'model', 'serial', 'mac', 'resource', 'room'):
+        for name in ('device', 'model', 'serial', 'mac', 'resource'):
             if order.get(name):
                 doc[name] = order[name]
+        if room:
+            doc['room'] = room
         body, status = file_document(doc)
         if status != 200:
             return {'error': f"{order.get('id')}: {body.get('error')}", 'problems': body.get('problems'),
                     'code': 'bad_input', 'filed': filed}, status
-        planned.add(identity(doc))
+        planned[identity(doc)] = room
         filed.append(body['filed'])
     return {'filed': filed, 'already': already}, 200
