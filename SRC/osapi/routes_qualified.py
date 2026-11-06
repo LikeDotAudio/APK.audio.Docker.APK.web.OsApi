@@ -3,7 +3,7 @@
 """/api/os/captures/qualified — which single queries each MODEL answered on the bench.
 
 The evidence a GRAB is compiled from (INSTRUMENTS _komand/compile_grab.py): the
-Nabber (capture_recorder.py) asks every library query ALONE, once per unit, and
+Nabber (the CAPTURE.Recorder agent, ROAD-3532) asks every library query ALONE, once per unit, and
 keeps the outcome in `nab_known (device, command, ok, why, ts)`. Read here, per
 apk-audio-ee's rules for that table (2026-11-04):
 
@@ -21,7 +21,7 @@ model is the third level of the device key `visa/<Family>/<Model>/<box>`.
     GET /api/os/captures/qualified?model=34401A
 """
 
-from osapi.context import capture_recorder
+from osapi.context import capture_store
 from osapi.routing import GET
 
 
@@ -57,8 +57,8 @@ def qualified(rows, model=None):
 
 @GET.route('/api/os/captures/qualified', '/api/captures/qualified')
 def get_qualified(self, path, qs):
-    if capture_recorder is None:
+    if capture_store is None:
         return self.send_json({'error': 'the capture recorder is not available'}, 501)
-    rows = capture_recorder.RECORDER.query('SELECT device, command, ok, why, ts FROM nab_known')
+    rows = capture_store.STORE.query('SELECT device, command, ok, why, ts FROM nab_known')
     model = (qs.get('model') or [''])[0] or None
     return self.send_json({'models': qualified(rows, model)})

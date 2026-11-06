@@ -409,13 +409,14 @@ def test_a_capture_setup_round_trips_and_only_the_device_is_required(served, tmp
     status, _h, body = ask(served, 'POST', '/api/os/captures/setup', {'name': 'Bench DMM'})
     assert status == 400 and 'device is required' in body['error']
     setup = {'device': device, 'name': 'Bench DMM', 'units': {'Reading/Value': 'V DC'}}
-    import capture_recorder
-    sent, was = [], capture_recorder.RECORDER.publish
-    capture_recorder.RECORDER.publish = lambda t, p, r: sent.append((t, json.loads(p), r))
+    import bus
+    sent, was = [], (bus.publish_one, bus.available)
+    bus.publish_one = lambda t, p, retain=False, **_k: sent.append((t, json.loads(p), retain))
+    bus.available = lambda: True
     try:
         status, _h, saved = ask(served, 'POST', '/api/os/captures/setup', setup)
     finally:
-        capture_recorder.RECORDER.publish = was
+        bus.publish_one, bus.available = was
     assert status == 200 and saved['units'] == {'Reading/Value': 'V DC'} and saved['ts'] > 0
     assert sent == [('APK.audio/System/Captures/Setup/visa-DMM-34401A-DevttyUSB3', saved, True)]   # on the bus too
     status, _h, at = ask(served, 'GET', f'/api/os/captures/setup?device={device}')

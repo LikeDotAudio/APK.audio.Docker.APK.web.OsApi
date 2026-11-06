@@ -104,7 +104,7 @@ if CODE_ROOT not in sys.path:
 
 from osapi.context import (  # noqa: E402
     DEFAULT_PORT, ENGINE_ROOT, OS_ROOT, PORTAL_ROOT, REPO_ROOT,
-    capture_recorder, device_panels, discovery_sweep, env_switched_off, hour_chime)
+    capture_store, device_panels, discovery_sweep, env_switched_off, hour_chime)
 from osapi.announce import announce_write  # noqa: E402
 from osapi.apps import project_apps  # noqa: E402
 from osapi.builder import load_tasks  # noqa: E402
@@ -936,8 +936,9 @@ def main():
                              'last built, and nothing pings anything.')
     parser.add_argument('--no-captures', action='store_true',
                         default=env_switched_off('APKOS_NO_CAPTURES'),
-                        help='Do not record captures (or APKOS_NO_CAPTURES=1): nothing the bench '
-                             'reads is kept, and /api/captures says so.')
+                        help='Do not start the capture helpers (or APKOS_NO_CAPTURES=1): the tone '
+                             'stepper and red flags. Recording itself is the CAPTURE.Recorder agent '
+                             '(ROAD-3532); /api/captures reads its file either way.')
     parser.add_argument('--no-chime', action='store_true',
                         default=env_switched_off('APKOS_NO_CHIME'),
                         help='Do not strike the hour on the instruments (or APKOS_NO_CHIME=1).'
@@ -994,14 +995,15 @@ def main():
     else:
         print('    Sweep       : off — capture points will not be refreshed or checked')
 
-    if capture_recorder and not args.no_captures:
-        state = capture_recorder.start()
-        print(f'    Captures    : {state["note"]} -> {state["database"]} '
-              f'(rigs every {state["rig_every_s"]:g}s, kept {state["keep_days"]:g} days)')
+    if capture_store:
+        # Recording is the CAPTURE.Recorder agent's (ROAD-3532): this server only reads its file.
+        state = capture_store.STORE.status()
+        print(f'    Captures    : read from {capture_store.STORE.database} — recorder '
+              f'{"running" if state.get("running") else "not running"} ({state.get("note", "")})')
     else:
-        print('    Captures    : off — nothing the bench reads is kept')
+        print('    Captures    : off — the recordings cannot be read')
 
-    if routes_stepper.tone_stepper is not None and capture_recorder and not args.no_captures:
+    if routes_stepper.tone_stepper is not None and capture_store and not args.no_captures:
         print(f'    Stepper     : {routes_stepper.tone_stepper.start()}')
 
     if routes_red_flags.red_flags is not None and not args.no_captures:

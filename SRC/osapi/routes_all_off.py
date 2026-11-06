@@ -12,14 +12,14 @@ from osapi.routing import GET, POST
 def _parts(self):
     try:
         import bench_all_off
-        import capture_recorder
+        import bus
+        import capture_store
         import device_panels
         import os_roots
     except Exception as err:                        # noqa: BLE001
         self.send_json({'error': f'ALL OFF is not available: {err}'}, 501)
         return None
-    rec = capture_recorder.RECORDER
-    return bench_all_off, rec, device_panels.PANELS, os_roots.komand_library()
+    return bench_all_off, capture_store.STORE, device_panels.PANELS, os_roots.komand_library(), bus
 
 
 @POST.route('/api/os/bench/all-off', '/api/bench/all-off')
@@ -27,10 +27,16 @@ def post_all_off(self, path, payload):
     parts = _parts(self)
     if parts is None:
         return None
-    mod, rec, panels, library = parts
-    if rec.publish is None:
+    mod, rec, panels, library, bus = parts
+    if not bus.available():
         return self.send_json({'error': 'no bus: nothing could be sent'}, 503)
-    return self.send_json(mod.all_off(rec.publish, library, recorder=rec, panels=panels))
+    # One connection for the whole press, not one per unit.
+    batch = []
+    result = mod.all_off(lambda t, c, r: batch.append({'topic': t, 'payload': c, 'retain': r}), library,
+                         recorder=rec, panels=panels)
+    if batch:
+        bus.publish_many(batch, client_id='apkos-all-off')
+    return self.send_json(result)
 
 
 @GET.route('/api/os/bench/all-off', '/api/bench/all-off')
@@ -38,7 +44,7 @@ def get_all_off(self, path, qs):
     parts = _parts(self)
     if parts is None:
         return None
-    mod, rec, panels, library = parts
+    mod, rec, panels, library, _bus = parts
     plan = []
     return self.send_json(mod.all_off(lambda t, c, r: plan.append(c), library, recorder=rec, panels=panels,
                                       say=lambda *_a: None) | {'dry_run': True})

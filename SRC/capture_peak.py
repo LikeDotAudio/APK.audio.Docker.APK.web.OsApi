@@ -4,7 +4,7 @@
 
 The Scanalyzer (SCANALYZER.Like.audio) reads a corpus of `.PEAK` records: one
 per audio file, grouped `metadata` / `classification` / `ucs` / … . The capture
-recorder (capture_recorder.py) keeps every device's data as rows. This turns
+recorder (the CAPTURE.Recorder agent, ROAD-3532) keeps every device's data as rows. This turns
 those rows into records the Scanalyzer opens as they are, so every tab — the
 cloud, 2D, 4D, the scope bar, search — reads the recordings beside (or instead
 of) a sample library:
@@ -36,7 +36,10 @@ recorder writes), so a big export never holds the recorder's lock.
 import json
 import math
 import sqlite3
+import struct
 import zlib
+
+import capture_store
 
 ANALYZER = 'capture-recorder/peak-1'
 CATEGORY = 'RECORDING'
@@ -145,7 +148,7 @@ def build(reads, rigs, attention, screens, points=48, span=None):
     """The corpus from row iterables.
 
     reads      (ts, device, leaf, value)
-    rigs       (ts, device, state)   state as stored (zlib bytes or JSON text)
+    rigs       (ts, device, state)   state as stored (capture_store.unpack reads every form)
     attention  (ts, device, leaf, word, was)
     screens    (ts, device, sha, format, bytes)
     span       (first, last) of the whole window, for the shared time grid; None = 0..1
@@ -182,10 +185,8 @@ def build(reads, rigs, attention, screens, points=48, span=None):
     # as a live read. A leaf a read already covers is not counted twice.
     for ts, device, state in rigs:
         try:
-            if isinstance(state, (bytes, bytearray, memoryview)):
-                state = zlib.decompress(bytes(state)).decode('utf-8')
-            rig = json.loads(state)
-        except (ValueError, zlib.error):
+            rig = capture_store.unpack(state)     # protobuf snapshot, or the JSON rows from before ROAD-3532
+        except (ValueError, zlib.error, IndexError, struct.error):
             continue
         if not isinstance(rig, dict):
             continue

@@ -6,7 +6,7 @@
     GET /api/os/captures/graphs?device=&since=-3600  the page: one live graph per Reading/RoundRobin/<function>
                                                      (and per READ ALWAYS reading), refreshed every few seconds
 
-The data is /api/os/captures/reads (capture_recorder.py); this only draws it.
+The data is /api/os/captures/reads (the CAPTURE.Recorder agent's file); this only draws it.
 """
 
 
@@ -19,8 +19,8 @@ def get_round_robin(self, path, qs):
     rec = _recorder(self)
     if rec is None:
         return None
-    rounder = getattr(rec, 'rounder', None)
-    return self.send_json(rounder.status() if rounder is not None else {'error': 'the round robin is off'})
+    rounder = rec.status().get('round_robin')
+    return self.send_json(rounder if rounder is not None else {'error': 'the round robin is off'})
 
 
 PAGE = """<!doctype html><html lang=en><head><meta charset=utf-8>

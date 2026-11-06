@@ -24,7 +24,7 @@ import time
 
 import os_topics
 
-from capture_recorder import model_endpoints
+from capture_store import model_endpoints
 from gui_certificate import OUTPUT_STATE, header_of
 
 OFF_WORDS = ('OFF', '0')

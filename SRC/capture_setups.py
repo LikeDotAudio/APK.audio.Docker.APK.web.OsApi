@@ -2,7 +2,7 @@
 # MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
 """🏷 Capture setups — what a recording device is, set to and for (ROAD-3508).
 
-The recorder (capture_recorder.py) keeps every read a device makes, and NAB ALL
+The recorder (the CAPTURE.Recorder agent, ROAD-3532) keeps every read a device makes, and NAB ALL
 puts every setting it can read into the same snapshot (`Nab/<command>`). So
 nothing here has to be ASKED: what a meter was set to is in its rig, and the
 unit of each reading is worked out —
@@ -236,8 +236,8 @@ def store(recorder=None):
         base = getattr(recorder, 'database', None)
         if not base:
             try:
-                import capture_recorder
-                base = getattr(capture_recorder.RECORDER, 'database', None) or capture_recorder.DATABASE
+                import capture_store
+                base = getattr(capture_store.STORE, 'database', None) or capture_store.DATABASE
             except Exception:  # noqa: BLE001 — no recorder: keep setups in the user's cache
                 base = None
         directory = os.path.dirname(base) if base else os.path.join(os.path.expanduser('~'), '.cache', 'apkaudio')

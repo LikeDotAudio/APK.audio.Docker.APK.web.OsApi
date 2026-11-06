@@ -75,7 +75,7 @@ short form of this page.
     and a removal date (ARCHITECTURE.md "Route spellings"); the HTTP contract the shell parses is
     held by `http_routes_test.py`.
 
-14. **What the bench read is kept, whoever was watching** (ROAD-3508). `capture_recorder.py` keeps
+14. **What the bench read is kept, whoever was watching** (ROAD-3508). The CAPTURE.Recorder agent (ROAD-3532; it was `capture_recorder.py` here) keeps
     every live read under `System/Protocols/<p>/Device/#` per device with its time, the whole rig of
     each device when it changed, and an attention row when a state leaf turns dead in the contracts'
     vocabulary — in SQLite on its own volume, read back at `/api/os/captures*`. It broadcasts only

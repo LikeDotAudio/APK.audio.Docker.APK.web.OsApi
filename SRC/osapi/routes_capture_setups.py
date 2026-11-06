@@ -18,7 +18,7 @@ under its first name.
 import time
 
 import capture_setups
-from osapi.context import capture_recorder
+from osapi.context import capture_store
 from osapi.routing import GET, POST
 
 WINDOW_S = 300   # owner rule: nothing unverified for 5 minutes is trusted — or "recording now"
@@ -29,7 +29,7 @@ def _arg(qs, name, default=''):
 
 
 def _recorder():
-    return capture_recorder.RECORDER if capture_recorder is not None else None
+    return capture_store.STORE if capture_store is not None else None
 
 
 def _store():
@@ -44,14 +44,17 @@ def _library():
         return None
 
 
-def describe(device, rig, setup=None, library=None):
-    """One device as the page shows it: name, settings (Nab/), readings (Reading/), units."""
-    endpoints = capture_recorder.model_endpoints(library, device) if capture_recorder is not None else {}
+def describe(device, rig, setup=None, library=None, settable=None):
+    """One device as the page shows it: name, settings (Nab/), readings (Reading/), units.
+
+    `settable` is the endpoint names NAB ALL asks this unit — the recorder agent says
+    them in its status (capture_store.Store.settable); None = none known."""
+    endpoints = capture_store.model_endpoints(library, device) if capture_store is not None else {}
     given = (setup or {}).get('units') or {}
     aliases = (setup or {}).get('aliases') or {}
     unit = capture_setups.units(rig, endpoints, given)
     # what counts as a setting: anything NAB ALL would ask this model (by its rule), else by name
-    settable = {name for name, _q, _u in capture_recorder.nab_commands(endpoints)} if endpoints else set()
+    settable = set(settable or ())
     settings, readings = [], []
     for leaf in sorted(rig):
         if leaf in capture_setups.TRANSPORT_LEAVES:
@@ -71,20 +74,21 @@ def describe(device, rig, setup=None, library=None):
     return {'device': device, 'name': (setup or {}).get('name') or auto, 'auto_name': auto,
             'purpose': (setup or {}).get('purpose') or '', 'settings': settings, 'readings': readings,
             'units': unit, 'aliases': aliases,
-            # a scope's shown channels as the data to redraw them (capture_trace.py)
+            # a scope's shown channels as the data to redraw them (the recorder agent's tracer)
             'traces': {leaf: rig[leaf] for leaf in rig if leaf.startswith('Trace/')}}
 
 
 def recording(rec, store, now=None, library=None):
     now = time.time() if now is None else now
     latest = store.latest()
-    nabs = rec.nabber.status() if getattr(rec, 'nabber', None) is not None else {}
+    nabs = rec.nabs() if hasattr(rec, 'nabs') else {}
     out = []
     for device, last in rec.query('SELECT device, MAX(ts) FROM rigs WHERE readings > 0 GROUP BY device ORDER BY device'):
         if now - last > WINDOW_S:
             continue
         state = rec.query('SELECT state FROM rigs WHERE device=? ORDER BY ts DESC LIMIT 1', (device,))[0][0]
-        d = describe(device, capture_recorder.unpack(state), latest.get(device), library)
+        settable = (nabs.get(device) or {}).get('settings')
+        d = describe(device, capture_store.unpack(state), latest.get(device), library, settable)
         d['ts'] = last
         d['nab'] = nabs.get(device)
         out.append(d)
@@ -129,4 +133,5 @@ def post_capture_setup(self, path, payload):
     rec = _recorder()
     if rec is not None:
         rec.fill('Setup', setup)             # Captures/Setup/<device>: the bus has it too, not only setups.sqlite
+        #                                      (the recorder agent restates it on every reconnect)
     return self.send_json(setup)

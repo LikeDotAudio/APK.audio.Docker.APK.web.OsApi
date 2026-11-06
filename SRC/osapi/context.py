@@ -88,12 +88,13 @@ except Exception as _chime_error:                 # noqa: BLE001 — reported, n
     hour_chime = None
     print(f'⚠️  [CHIME] not available: {_chime_error}')
 
-# The capture recorder: every read the bench makes, kept per device (ROAD-3508).
-# Never fatal -- without it the OS serves everything and keeps nothing.
+# The capture recorder's file: every read the bench makes, kept per device
+# (ROAD-3508) by the CAPTURE.Recorder agent, read here (ROAD-3532).
+# Never fatal -- without it the OS serves everything and shows no recordings.
 try:
-    import capture_recorder
+    import capture_store
 except Exception as _captures_error:              # noqa: BLE001 — reported, never fatal
-    capture_recorder = None
+    capture_store = None
     print(f'⚠️  [CAPTURES] not available: {_captures_error}')
 
 # Groups of devices: which consoles are one instrument, and which instruments

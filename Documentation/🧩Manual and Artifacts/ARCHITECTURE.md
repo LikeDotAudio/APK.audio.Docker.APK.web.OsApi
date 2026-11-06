@@ -65,30 +65,26 @@ the domain logic they call lives in the `osapi/` domain modules (`displays`, `de
 (`http_routes_test.py` holds that list). The search index stays in `server.py` because
 `OS/Footer/search/rank-results.test.js` reads its source there.
 
-## The capture recorder (`capture_recorder.py`, ROAD-3508)
+## The capture recorder's file (`capture_store.py`, ROAD-3508 → ROAD-3532)
 
-Started by `server.py` beside the sweep and the chime (`--no-captures` / `APKOS_NO_CAPTURES`
-to stop it), imported never-fatal through `osapi.context`. One paho session subscribes
-`System/Protocols/+/Device/#`; `feed()` splits each topic into a device (`<proto>/<rest…>`, a
-`…/Reading/<name>` belonging to its box) and a leaf, appends a `reads` row for a live message,
-merges the leaf into the device's rig, and raises `attention` on a dead transition. A thread
-flushes on `rig_every_s`: a `rigs` row per due, changed device, and the retained broadcast
-`System/Captures/Rig/<device>` for devices with readings. SQLite at `/data/captures/`
-(volume `apkaudio_os-captures`). `osapi/routes_captures.py` serves it under `/api/os/captures`
-(`/rigs`, `/rig`, `/reads`, `/attention`, `/observations`, `/timeline`), which the portal and the
-gateway already forward; readers: OS `Recording/`, `TimeLine/observations`, `Header/attention`.
-Tests: `capture_recorder_test.py`.
+The recorder is not in this server any more. Since ROAD-3532 it is the Rust agent
+`PODS/POD.THICK/CAPTURE.Recorder` (container `Agent-CAPTURE_RECORDER`): it subscribes
+`System/Protocols/+/Device/#`, runs every asker (NAB ALL, READ ALWAYS, ROUND ROBIN, traces,
+screens) behind the one-exchange-per-unit gate, and writes the same tables to the same SQLite
+file on the volume `apkaudio_os-captures` (`/data/captures/captures.sqlite`) — rigs now as a
+`contracts/proto/capture_rig.proto` snapshot, zlib'd. Its tunables live in its own
+`SRC/config.ini [captures]`. An OsApi rebuild no longer stops the recording.
 
-Round robin (`capture_round_robin.py`, a fourth asker on the recorder beside NAB ALL, READ
-ALWAYS and the screen shooter, behind the same one-in-flight gate `Recorder.busy`): every unit
-of `round_robin_families` (DMM, LCR, Power) is cycled through each MEASure query its library
-file declares — a stack's MEAS parts each its own, optional parameters dropped, long and short
-spellings one — in front-panel order, one per `round_robin_every_s`, always. It switches a
-meter's function on purpose. A -1xx refusal is a loser in `nab_known`, dropped for good; +550
-sends the model's own go-remote; a silence backs off. Each answer is the leaf
-`Reading/RoundRobin/<function>` and a `reads` row. `osapi/routes_round_robin.py`:
-`/api/os/captures/round-robin` (state) and `/api/os/captures/graphs?device=` (one live graph
-per function, over a chosen window). Tests: `capture_round_robin_test.py`.
+`capture_store.py` opens that file READ-ONLY: `STORE.query`, `unpack` (protobuf, or the zlib'd
+JSON rows from before ROAD-3532), `status()` (the agent's own row in the `agent` table, with
+its age — `running` false past `stale_s`), `nabs()`/`settable()` (each unit's NAB ALL state, as the
+agent says it), and `model_endpoints`. `osapi/routes_captures.py` serves `/api/os/captures`
+(`/rigs`, `/rig`, `/reads`, `/attention`, `/observations`, `/timeline`, `/screens`, `/screen`,
+`/peak`); `routes_capture_setups.py` the Recording page (`/recording`, setups — the one thing
+written here, `setups.sqlite`, whose Setup slot `STORE.fill` publishes; the agent restates it on
+every reconnect); `routes_qualified.py` `nab_known`; `routes_round_robin.py` the round robin's
+state (from the agent's status) and `/graphs`. Readers: OS `Recording/`, `TimeLine/observations`,
+`Header/attention`. The recorder's behaviour tests are the agent's (`cargo test` in its `SRC/`).
 
 GUI certificates (`gui_certificate.py`, SQLite `/data/captures/certificates.sqlite`): no
 instrument GUI is used until its unit has passed. The commands a panel drives (`komand_handler`

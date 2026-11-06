@@ -29,7 +29,7 @@ def reading(value, unit=None):
 
 
 class FakeRecorder:
-    """The recorder's rigs table, as capture_recorder.Recorder.query answers it."""
+    """The recorder's rigs table, as capture_store.Store.query answers it."""
 
     def __init__(self):
         self.db = sqlite3.connect(':memory:')

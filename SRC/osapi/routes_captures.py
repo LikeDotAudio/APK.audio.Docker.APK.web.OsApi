@@ -1,6 +1,9 @@
 # Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
 # MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
-"""/api/os/captures (alias /api/captures) — what the capture recorder kept (capture_recorder.py, ROAD-3508).
+"""/api/os/captures (alias /api/captures) — what the capture recorder kept (ROAD-3508).
+
+The recorder is the CAPTURE.Recorder agent (PODS/POD.THICK/CAPTURE.Recorder, ROAD-3532);
+these routes read its SQLite file, read-only, through capture_store.py.
 
     GET /api/captures                         the recorder's state + every device it holds
     GET /api/captures/rigs?device=&since=      one device's rigs over time: [{ts, readings}]
@@ -24,7 +27,7 @@ prefix to OsApi; /api/captures* answers the same on OsApi itself.
 import json
 import time
 
-from osapi.context import capture_recorder
+from osapi.context import capture_store
 from osapi.routing import GET
 
 
@@ -51,10 +54,10 @@ def _limit(qs):
 
 
 def _recorder(self):
-    if capture_recorder is None:
+    if capture_store is None:
         self.send_json({'error': 'the capture recorder is not available'}, 501)
         return None
-    return capture_recorder.RECORDER
+    return capture_store.STORE
 
 
 @GET.route('/api/os/captures', '/api/captures')
@@ -91,11 +94,11 @@ def get_capture_rig(self, path, qs):
     if not rows:
         return self.send_json({'device': device, 'error': 'no rig at or before that time'}, 404)
     ts, readings, state = rows[0]
-    rig = capture_recorder.unpack(state)
+    rig = capture_store.unpack(state)
     # the same rig as the Recording page reads it: settings, readings, each with its unit,
     # under the name and purpose in force at that moment
     from osapi import routes_capture_setups as setups
-    view = setups.describe(device, rig, setups._store().at(device, ts + 1e-3), setups._library())
+    view = setups.describe(device, rig, setups._store().at(device, ts + 1e-3), setups._library(), rec.settable(device))
     return self.send_json({'device': device, 'ts': ts, 'readings': readings, 'rig': rig, 'view': view})
 
 

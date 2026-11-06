@@ -120,8 +120,8 @@ def fill(template, value):
 
 def _endpoints(library, device):
     try:
-        import capture_recorder
-        return capture_recorder.model_endpoints(library, device)
+        import capture_store
+        return capture_store.model_endpoints(library, device)
     except Exception:  # noqa: BLE001 — no library: no commands
         return {}
 
@@ -398,8 +398,8 @@ def start():
     """Open the store, subscribe, and tick. Never raises; returns a one-line note."""
     global STEPPER
     try:
-        import capture_recorder
-        rec = capture_recorder.RECORDER
+        import capture_store
+        rec = capture_store.STORE                  # the recorder agent's file (ROAD-3532), read
         folder = os.path.dirname(rec.database) if rec.database != ':memory:' else _HERE
     except Exception:  # noqa: BLE001
         rec, folder = None, _HERE
