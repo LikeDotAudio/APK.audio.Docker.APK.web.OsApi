@@ -355,7 +355,7 @@ def clean_edits(edits, commands, endpoints, allow_outputs=False):
             if OUTPUT_STATE.search(head) and value.strip().upper() in ON_WORDS and not allow_outputs:
                 return None, f'{key}: "{line}" would energise an output (tick outputs allowed)'
         if before:
-            clean['before'] = [f"{heads[l.partition(' ')[0].upper()]} {l.partition(' ')[2].strip()}" for l in before]
+            clean['before'] = [f"{heads[ln.partition(' ')[0].upper()]} {ln.partition(' ')[2].strip()}" for ln in before]
         values = ed.get('values') or []
         if isinstance(values, str):
             values = [x for x in re.split(r'[,\n]', values)]
