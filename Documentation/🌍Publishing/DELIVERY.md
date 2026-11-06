@@ -65,6 +65,14 @@ push; bare-metal runs are started by hand; the snapshot step runs only inside a 
   `Get_Am_Depth` pass; `Set_Burst_Phase` −360 … 360 from the unit, pass, put back to 0;
   `Do_Calibration_Secure_Code` withheld, never sent. `gui_certificate_test.py`
   `CertifyOneCommandTest` — 6 tests. Commit `e4b35cc`.
+- **Status, Certify All, and a deadline** (same day): each row shows its certificate status on
+  this unit (✓ certified / ✗ failed / ⏱ timed out / never, with passes of tries; hover for why and
+  when), read from `GET /api/instrument/certify?protocol=&resource=&model=` (`Book.record`). A
+  summary line heads the commands with **CERTIFY ALL LEFT**; each group has **CERTIFY ALL** beside
+  SEND ALL — one try per command, one at a time, skipping the ones already certified (Shift-click
+  redoes them). Every try has a deadline (`config.ini [instrument] certify_reply_s = 8` per ask,
+  `certify_try_s = 45` per try, under the gateway's 60 s): a unit that does not answer ends the try
+  as `timeout` instead of `…`, and what the try moved is still written back.
 
 ## Delivered 2026-11-06: big-picture@2 — the Big Picture filed as IFC (ROAD-3598 answer 12)
 

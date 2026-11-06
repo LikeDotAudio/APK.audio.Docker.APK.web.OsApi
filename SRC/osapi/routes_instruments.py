@@ -88,6 +88,15 @@ def post_instrument_certify(self, path, payload):
     return self.send_json(body, status)
 
 
+@GET.route('/api/instrument/certify')
+def get_instrument_certified(self, path, qs):
+    """The unit's record of Certify tries — the instrument page's status column."""
+    if not instrument_page:
+        return self.send_json({'error': 'the instrument page module is not available'}, 501)
+    body, status = instrument_page.certified(*((qs.get(k) or [''])[0] for k in ('protocol', 'resource', 'model')))
+    return self.send_json(body, status)
+
+
 @GET.route('/api/instrument', '/api/instruments')
 @GET.prefix('/api/instrument/', '/api/instruments/', '/api/device/')
 def get_instrument_api(self, path, qs):

@@ -12,6 +12,8 @@ are the ONE box in the rack, named the way its container is labelled:
     POST /api/instrument/send   {protocol, resource, command}
     POST /api/instrument/certify {protocol, resource, model, family, verb, command}
                                 -> one try of the GUI certificate's test of that command
+    GET  /api/instrument/certify?protocol=…&resource=…&model=…
+                                -> the unit's record: every command's latest verdict and counts
 
 GENERIC ON PURPOSE. Nothing here knows a model. The box is found by the one
 retained document under `APK.audio/System/Protocols/<protocol>/Device/#` that
@@ -283,7 +285,9 @@ def certify(payload, api_of):
         return {'error': f'broker: {err}'}, 502
     try:
         result = gui_certificate.certify_command(link, device, api, verb, command,
-                                                 allow_outputs=bool(payload.get('allow_outputs')))
+                                                 allow_outputs=bool(payload.get('allow_outputs')),
+                                                 reply_s=_tunable('certify_reply_s'),
+                                                 try_s=_tunable('certify_try_s'))
     except Exception as err:                         # noqa: BLE001 — a try that could not finish says so
         return {'error': f'aborted: {type(err).__name__}: {err}', 'verdict': 'aborted'}, 500
     finally:
@@ -302,9 +306,22 @@ def certify(payload, api_of):
     if result.get('why'):
         said.append(result['why'])
     result['steps'] = [f"{s.get('send')} → {s.get('got', s.get('error'))}" for s in t['steps']]
-    if result['verdict'] == 'fail':
-        return {**result, 'error': 'fail · ' + str(result.get('why') or '')}, 422
+    if result['verdict'] in ('fail', 'timeout'):
+        return {**result, 'error': result['verdict'] + ' · ' + str(result.get('why') or '')}, 422
     return {**result, 'reply': ' · '.join(said)}, 200
+
+
+def certified(protocol, resource, model=''):
+    """{serial, commands: {command: {last, why, ts, counts}}} — this unit's record of Certify tries."""
+    prefix, fields = find(protocol, resource, model)
+    if prefix is None:
+        return {'error': fields}, 404
+    try:
+        import gui_certificate
+        record = gui_certificate.book().record(fields.get('serial'), fields.get('model') or model or None)
+    except Exception as err:                         # noqa: BLE001
+        return {'error': f'GUI certificates are not available: {err}'}, 501
+    return {'serial': fields.get('serial'), 'model': fields.get('model') or model, 'commands': record}, 200
 
 
 # The VISA agent says every outcome of every command on `<device>/Reply`:
@@ -456,6 +473,11 @@ td.cmd .breakout { display: none; position: absolute; left: 0; top: 100%%; z-ind
   font-size: 12px; white-space: pre-wrap; pointer-events: none; }
 td.cmd:hover .breakout { display: block; }
 button.stop { background: #d00; color: #fff; border-color: #900; }
+/* The certificate status of each command on THIS unit, from its Certify tries. */
+output.cert { white-space: nowrap; font-weight: bold; }
+.cert.pass { color: #080; } .cert.fail { color: #c00; } .cert.timeout { color: #b60; }
+.cert.withheld, .cert.not-exercised, .cert.never { color: #777; font-weight: normal; }
+#cert-summary { margin: 4px 0 10px; }
 </style></head>
 <body>
 <h1>%(title)s</h1>
@@ -470,6 +492,7 @@ button.stop { background: #d00; color: #fff; border-color: #900; }
 <button type="button" id="raw-loop">Loop</button> <output id="reply"></output> <output id="raw-rate"></output></form>
 
 <h2>Commands</h2>
+<p id="cert-summary"></p>
 <div id="commands">…</div>
 
 <script>
@@ -613,6 +636,81 @@ async function certifyOnce(verb, name) {
   return body;
 }
 const record = tries => tries ? ' · on record: ' + Object.entries(tries).map(([k, v]) => v + ' ' + k).join(', ') : '';
+/* THE CERTIFICATE STATUS. Every command's latest try on this unit and how many
+   of each verdict it has had, read once when the page opens and kept current by
+   every try after. A command is CERTIFIED while its latest try passed. */
+let CERT = {};
+const ROWS = [];
+const MARK = {pass: '✓ certified', fail: '✗ failed', timeout: '⏱ timed out', withheld: '— withheld',
+              'not exercised': '— not exercised'};
+function paint(tr) {
+  const rec = CERT[tr.certName];
+  const el = tr.certState;
+  if (!rec) { el.className = 'cert never'; el.textContent = 'never certified'; el.title = ''; return; }
+  el.className = 'cert ' + rec.last.replace(/ /g, '-');
+  const n = Object.values(rec.counts || {}).reduce((a, b) => a + b, 0);
+  el.textContent = (MARK[rec.last] || rec.last) + ' · ' + (rec.counts.pass || 0) + '/' + n;
+  el.title = (rec.why ? rec.why + '\\n' : '') + 'last tried ' + new Date(rec.ts * 1000).toLocaleString()
+    + '\\n' + Object.entries(rec.counts).map(([k, v]) => v + ' ' + k).join(', ');
+}
+function summarise() {
+  const box = document.getElementById('cert-summary');
+  box.textContent = '';
+  box.append(document.createElement('span'), certifyAll(ROWS, 'CERTIFY ALL LEFT', 'every command on the page not yet certified'));
+  refreshSummary();
+}
+function learn(name, body) {
+  if (!body.verdict || body.verdict === 'aborted') return;
+  CERT[name] = {last: body.verdict, why: body.why, ts: body.finished || Date.now() / 1000,
+                counts: body.tries || Object.assign({}, (CERT[name] || {}).counts, {[body.verdict]: ((CERT[name] || {}).counts || {})[body.verdict] + 1 || 1})};
+  for (const tr of ROWS) if (tr.certName === name) paint(tr);
+  refreshSummary();
+}
+function refreshSummary() {
+  const line = document.getElementById('cert-summary').firstChild;
+  if (!line) return;
+  const tally = {};
+  for (const tr of ROWS) { const k = (CERT[tr.certName] || {}).last || 'never'; tally[k] = (tally[k] || 0) + 1; }
+  const order = ['pass', 'fail', 'timeout', 'withheld', 'not exercised', 'never'];
+  const text = 'Certificate on this unit: ' + order.filter(k => tally[k])
+    .map(k => tally[k] + ' ' + (k === 'pass' ? 'certified' : k === 'never' ? 'never tried' : k)).join(' · ')
+    + ' — of ' + ROWS.length + ' commands ';
+  line.textContent = text;
+}
+/* CERTIFY ALL: one try of each command, ONE AT A TIME, skipping the ones whose
+   latest try already passed (Shift-click tries them all again). Every try has
+   its own deadline, so one silent command costs at most that and the run goes
+   on to the next. Pressing it again stops after the try in flight. */
+function certifyAll(rows, label, what) {
+  const wrap = document.createElement('span'); wrap.className = 'certify-all';
+  const button = document.createElement('button'); button.textContent = label;
+  button.title = 'one try each of ' + what + ' — Shift-click to try the certified ones again too';
+  const progress = document.createElement('output');
+  wrap.append(button, ' ', progress);
+  let run = null;
+  button.onclick = async e => {
+    if (run) { run.stop = true; return; }
+    const me = run = {stop: false};
+    const todo = rows.filter(tr => e.shiftKey || (CERT[tr.certName] || {}).last !== 'pass');
+    button.textContent = 'Stop'; button.classList.add('stop');
+    const t0 = performance.now();
+    let n = 0, passed = 0;
+    for (const tr of todo) {
+      if (me.stop) break;
+      progress.textContent = (n + 1) + ' of ' + todo.length + ' — ' + tr.certName + '…';
+      tr.scrollIntoView({block: 'nearest'});
+      const body = await tr.certifyTry();
+      if (body.verdict === 'pass') passed++;
+      n++;
+    }
+    progress.textContent = (me.stop ? 'stopped after ' : 'tried ') + n + ' of ' + todo.length
+      + ' · ' + passed + ' passed · ' + ((performance.now() - t0) / 1000).toFixed(0) + ' s'
+      + (todo.length < rows.length ? ' · ' + (rows.length - todo.length) + ' already certified, skipped' : '');
+    button.textContent = label; button.classList.remove('stop');
+    run = null;
+  };
+  return wrap;
+}
 /* THE BREAKOUT of one command, as text: what it is, both spellings, then
    statement by statement — each mnemonic's long form beside its short form
    (the capitals are the short form, SCPI's rule), its parameters, and for a
@@ -774,14 +872,23 @@ function commandRow(table, verb, name, def) {
   again.onclick = () => loop(buildLong, again, out, rate);
   const certify = document.createElement('button'); certify.textContent = 'Certify';
   certify.title = 'test ' + name + ' on this unit the GUI certificate\\'s way, over and over until Stop';
-  certify.onclick = () => loop(() => name, certify, out, rate, async () => {
+  tr.certName = name;
+  tr.certState = document.createElement('output');
+  tr.certifyTry = async () => {
+    out.textContent = 'certifying…';
     const body = await certifyOnce(verb, name);
     if (body.steps) body.title = body.steps.join('\\n');
     if (body.tries) body.reply = (body.reply || '') + record(body.tries);
+    learn(name, body);
+    out.textContent = shown(body); out.title = body.title || name;
     return body;
-  }, 'Certify');
+  };
+  certify.onclick = () => loop(() => name, certify, out, rate, tr.certifyTry, 'Certify');
+  ROWS.push(tr); table.certRows.push(tr);
+  paint(tr);
   const buttons = tr.insertCell(); buttons.className = 'buttons';
   buttons.append(sendFast, ' ', sendLong, ' ', again, ' ', certify);
+  tr.insertCell().append(tr.certState);
   tr.insertCell().append(out);
   tr.insertCell().append(rate);
 }
@@ -821,13 +928,21 @@ async function commands() {
                         '&family=' + encodeURIComponent(Q.family || ''));
   const api = await r.json();
   if (!api.endpoints) { box.textContent = api.error || 'no endpoints'; return; }
+  try {
+    const c = await (await fetch('/api/instrument/certify?' + qs)).json();
+    CERT = c.commands || {};
+  } catch (_) { CERT = {}; }
   box.textContent = '';
   for (const verb of Object.keys(api.endpoints)) {
     const h = document.createElement('h3'); h.textContent = verb; box.append(h);
     const table = document.createElement('table');
+    table.certRows = [];
     for (const [name, def] of Object.entries(api.endpoints[verb])) commandRow(table, verb, name, def);
-    box.append(sendAll(table), table);
+    const bar = sendAll(table);
+    bar.append(' ', certifyAll(table.certRows, 'CERTIFY ALL', 'this group not yet certified'));
+    box.append(bar, table);
   }
+  summarise();
 }
 refresh(); setInterval(refresh, %(refresh_ms)d); commands();
 </script>

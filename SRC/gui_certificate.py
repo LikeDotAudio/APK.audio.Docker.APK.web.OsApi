@@ -997,7 +997,35 @@ class Run:
 
 
 # ── one command, tried again and again ───────────────────────────────────────
-def certify_command(link, device, api, verb, command, allow_outputs=False, clock=time.time):
+class TryTimeout(Exception):
+    """A try ran past its deadline: the unit (or the bench) did not answer in time."""
+
+
+class Deadline:
+    """A link with a clock: each ask waits at most `reply_s`, and none starts after `try_s`.
+
+    Without it one try could sit for minutes — 40 s per ask, asked twice, then a bench hold
+    waited out for 10 min — and the page showed `…` with nothing to say. `extend()` gives the
+    put-back its own fresh `try_s`: a timed-out try still writes back what it moved."""
+
+    def __init__(self, link, reply_s, try_s, clock=time.time):
+        self.link, self.reply_s, self.try_s, self.clock = link, reply_s, try_s, clock
+        self.end = clock() + try_s
+        self.last = None
+
+    def extend(self):
+        self.end = self.clock() + self.try_s
+
+    def ask(self, command, timeout=None):
+        left = self.end - self.clock()
+        if left <= 0:
+            raise TryTimeout(f'no answer within {self.try_s:g} s (stuck at {self.last or command})')
+        self.last = command
+        return self.link.ask(command, min(self.reply_s, left, timeout or self.reply_s))
+
+
+def certify_command(link, device, api, verb, command, allow_outputs=False, clock=time.time,
+                    reply_s=None, try_s=None):
     """ONE command on THIS unit, tested the certificate's own way — the very test a whole-GUI
     sweep runs for it: a get asked alone and parsed as the SDK says; a set taken to the unit's
     own MIN and MAX, read back and put back; a do run only when it is on the allowlist. Every
@@ -1007,6 +1035,8 @@ def certify_command(link, device, api, verb, command, allow_outputs=False, clock
     whatever an earlier try (or anyone) left in the error queue is drained first, so a try is
     judged on what it did, and every value it moved is written back before it answers.
     """
+    if try_s:
+        link = Deadline(link, reply_s or try_s, try_s, clock)
     run = Run(str(device.get('slug') or ''), device, [], api or {}, [], link,
               allow_outputs=allow_outputs, clock=clock)
     started = clock()
@@ -1027,8 +1057,18 @@ def certify_command(link, device, api, verb, command, allow_outputs=False, clock
                      f'{verb!r} is not a verb a certificate tests ({", ".join(VERBS)})')
         else:
             test(verb, command)
+    except TryTimeout as err:
+        t = run.tests[-1] if run.tests else run.new_test(command, verb, command, what='one command')
+        t['verdict'], t['why'] = 'timeout', str(err)
     finally:
-        run.put_back()
+        if isinstance(link, Deadline):
+            link.extend()
+        try:
+            run.put_back()
+        except TryTimeout:
+            pass                                 # said already; the unit is not answering
+    if not run.tests or run.tests[-1].get('command') != command:
+        run.new_test(command, verb, command, what='one command')['verdict'] = 'timeout'
     t = run.tests[-1]
     return {'verdict': t['verdict'], 'why': t.get('why'), 'test': t, 'started': started,
             'finished': clock(), 'serial': device.get('serial'), 'model': device.get('model'),
@@ -1103,6 +1143,20 @@ class Book:
             rows = self.db.execute('SELECT verdict, COUNT(*) FROM command_tries WHERE serial IS ? AND command=? '
                                    'GROUP BY verdict', (serial, command)).fetchall()
         return dict(rows)
+
+    def record(self, serial, model=None):
+        """{command: {last, why, ts, counts}} — every command this unit has been tried on,
+        its latest verdict first: what the instrument page's status column shows."""
+        with self.lock:
+            rows = self.db.execute(
+                'SELECT command, verdict, why, ts FROM command_tries WHERE serial IS ? AND (? IS NULL OR model=?) '
+                'ORDER BY ts', (serial, model, model)).fetchall()
+        out = {}
+        for command, verdict, why, ts in rows:
+            r = out.setdefault(command, {'counts': {}})
+            r['counts'][verdict] = r['counts'].get(verdict, 0) + 1
+            r.update(last=verdict, why=why, ts=ts)
+        return out
 
     def inputs(self, slug):
         """(device, frames, api, api_text, roles) for a live VISA panel, or raises ValueError why not."""

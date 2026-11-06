@@ -396,6 +396,29 @@ class CertifyOneCommandTest(unittest.TestCase):
         self.assertEqual(r['verdict'], 'withheld')
         self.assertNotIn(':SYSTem:SECurity:IMMediate', unit.sent)
 
+    def test_a_silent_unit_times_out_and_still_gets_its_value_put_back(self):
+        unit = FakeUnit()
+        now = [0.0]
+        real = unit.ask
+
+        def slow(command, timeout=None):
+            now[0] += 10                         # every ask costs 10 s of the try's clock
+            return real(command, timeout)
+        unit.ask = slow
+        r = gc.certify_command(unit, DEVICE, API, 'set', 'Set_Volt', clock=lambda: now[0],
+                               reply_s=8, try_s=45)
+        self.assertEqual(r['verdict'], 'timeout')
+        self.assertIn('45 s', r['why'])
+        self.assertEqual(unit.state['VOLT'], '1.0')
+
+    def test_each_ask_waits_no_longer_than_the_reply_limit(self):
+        seen = []
+        unit = FakeUnit()
+        real = unit.ask
+        unit.ask = lambda c, timeout=None: (seen.append(timeout), real(c))[1]
+        gc.certify_command(unit, DEVICE, API, 'get', 'Get_Volt', reply_s=8, try_s=45)
+        self.assertTrue(seen and max(seen) <= 8)
+
     def test_every_try_is_kept_on_the_units_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             book = gc.Book(database=os.path.join(tmp, 'c.sqlite')).open()
@@ -405,6 +428,8 @@ class CertifyOneCommandTest(unittest.TestCase):
             unit.limits = {'VOLT': (0.0, 5.0)}
             book.save_try(gc.certify_command(unit, DEVICE, API, 'set', 'Set_Volt'))
             self.assertEqual(book.tries('MY123', 'Set_Volt'), {'pass': 2, 'fail': 1})
+            rec = book.record('MY123')['Set_Volt']
+            self.assertEqual((rec['last'], rec['counts']), ('fail', {'pass': 2, 'fail': 1}))
 
 
 class Modulating(FakeUnit):
