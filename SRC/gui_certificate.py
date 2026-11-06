@@ -1323,8 +1323,11 @@ dl {{ display:grid; grid-template-columns:max-content 1fr; gap:4px 16px; margin:
 .bar .say {{ color:var(--mute); flex:1 1 220px; }}
 button {{ font:inherit; padding:5px 12px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--ink); cursor:pointer; }}
 button.go {{ background:var(--ink); color:var(--bg); font-weight:600; }} button:disabled {{ opacity:.5; cursor:default; }}
-table {{ width:100%; border-collapse:collapse; margin-top:14px; background:var(--card); }}
-td {{ border-top:1px solid var(--line); padding:8px; vertical-align:top; }} td:first-child {{ width:110px; }}
+table {{ width:100%; border-collapse:collapse; margin-top:14px; background:var(--card); table-layout:fixed; }}
+/* Fixed columns: under auto layout the steps column (overflow-wrap:anywhere, so a min-content of one
+   character) was squeezed to a letter per line by the long unbreakable SCPI in the command column. */
+col.verdict {{ width:110px; }} col.cmd {{ width:38%; }} td {{ overflow-wrap:anywhere; }}
+td {{ border-top:1px solid var(--line); padding:8px; vertical-align:top; }}
 ul {{ margin:0; padding-left:16px; }} li {{ overflow-wrap:anywhere; }} code {{ font-size:13px; }}
 .ms {{ color:var(--mute); margin-left:8px; font-size:12px; }} .sub, .note {{ color:var(--mute); font-size:13px; }}
 .why {{ margin-top:4px; font-weight:600; }} .pill {{ font-weight:700; font-size:12px; text-transform:uppercase; display:block; }}
@@ -1336,7 +1339,7 @@ details.edit label {{ display:block; margin-top:6px; }} details.edit .row {{ dis
 details.edit .row label {{ flex:1 1 120px; }} textarea, input:not([type=checkbox]), select {{ font:13px ui-monospace, monospace; width:100%; box-sizing:border-box; padding:4px; border:1px solid var(--line); border-radius:4px; background:var(--bg); color:var(--ink); }}
 .adder {{ display:flex; flex-wrap:wrap; gap:6px; margin-top:4px; }} .adder select {{ width:auto; flex:1 1 140px; }}
 tr.ok .pill {{ color:var(--ok); }} tr.bad .pill, tr.bad .why {{ color:var(--bad); }} tr.warn .pill, tr.warn .why {{ color:var(--warn); }}
-@media (max-width:700px) {{ td {{ display:block; width:auto !important; }} }}
+@media (max-width:700px) {{ table {{ table-layout:auto; }} td {{ display:block; width:auto !important; }} }}
 @media print {{ body {{ background:#fff; color:#000; }} .bar, .tick, details.edit, .helpbox p {{ display:none; }} }}
 </style></head><body><main>
 <header><span class="seal {TONE.get(verdict, 'na')}">{e(verdict).upper()}</span>
@@ -1362,7 +1365,7 @@ tr.ok .pill {{ color:var(--ok); }} tr.bad .pill, tr.bad .why {{ color:var(--bad)
 <label><input type=checkbox id=outputs{' checked' if cert.get('allow_outputs') else ''}> outputs may be switched on — nothing is connected</label>
 <span class=say id=say></span>
 </div>
-<table>{''.join(rows)}</table>
+<table><colgroup><col class=verdict><col class=cmd><col class=steps></colgroup>{''.join(rows)}</table>
 </main>
 <script type=application/json id=cert-data>{data}</script>
 <script>{_PAGE_JS}</script>
