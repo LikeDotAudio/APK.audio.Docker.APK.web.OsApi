@@ -10,7 +10,7 @@ with every route's body unchanged; registered in osapi.routing by importing this
 import os
 
 from osapi.context import instrument_page
-from osapi.instruments import device_api, instrument_api_index, komand_skills
+from osapi.instruments import device_api, family_things, instrument_api_index, komand_skills
 from osapi.routing import GET, POST, deprecate
 
 # THE CANONICAL SPELLING IS `/api/instrument/…` (behind the gateway,
@@ -63,6 +63,12 @@ def get_instrument_panel(self, path, qs):
         return self.send_json({'error': 'the instrument page module is not available'}, 501)
     body, status = instrument_page.panels((qs.get('model') or [''])[0])
     return self.send_json(body, status)
+
+
+@GET.route('/api/instrument/families')
+def get_instrument_families(self, path, qs):
+    """Every family's thing.json roles: {families: {DMM: {roles, about}, …}}."""
+    return self.send_json({'families': family_things()})
 
 
 @POST.route('/api/instrument/send')

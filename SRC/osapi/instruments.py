@@ -278,6 +278,46 @@ def instrument_api_index(rebuild=False):
     return models
 
 
+_ROLES = {'stamp': None, 'families': None}
+
+
+def family_things(rebuild=False):
+    """family -> what its `thing.json` says it IS on the bench: {roles, about}.
+
+    Every `INSTRUMENT.<Family>` repo carries one (authored, read by the SDK
+    docs and the GUI certificate too). The roles -- `inputs`, `metering`,
+    `monitoring`, `source` -- are what SPOG and the touch pad lay a box by:
+    a destination, a reading, a trace, a source. A family with no thing.json
+    is simply absent; nothing is guessed for it. Kept on the library root's
+    modification time, the way instrument_api_index is.
+    """
+    if not os.path.isdir(KOMAND_LIBRARY):
+        return {}
+    try:
+        stamp = os.stat(KOMAND_LIBRARY).st_mtime
+    except OSError:
+        stamp = None
+    if not rebuild and _ROLES['families'] is not None and _ROLES['stamp'] == stamp:
+        return _ROLES['families']
+    out = {}
+    for folder in sorted(os.listdir(KOMAND_LIBRARY)):
+        if folder.startswith(('.', '_')):
+            continue
+        data = load_json_file(os.path.join(KOMAND_LIBRARY, folder, 'thing.json'), None)
+        if not isinstance(data, dict):
+            continue
+        family = str(data.get('family') or os_roots.family_name(folder))
+        out[family] = {'roles': [str(r) for r in data.get('roles') or []], 'about': data.get('about', '')}
+    _ROLES['stamp'] = stamp
+    _ROLES['families'] = out
+    return out
+
+
+def roles_of(family):
+    """The roles a family's thing.json names, or [] when it names none."""
+    return list((family_things().get(str(family or '')) or {}).get('roles') or [])
+
+
 def instrument_api_url(model, family):
     """The one address this server serves a model's API on."""
     return ('/api/instrument/api?model=' + urllib.parse.quote(model) +
@@ -315,6 +355,7 @@ def instrument_api_for(model):
         'channels': data.get('channels'),
         'verbs': sorted(data.get('endpoints', {})),
         'summary': data.get('summary', {}),
+        'roles': roles_of(found['family']),
         'url': instrument_api_url(found['model'], found['family']),
     }
 
@@ -360,6 +401,7 @@ def device_api(model=None, family=None):
             'manufacturer': data.get('manufacturer', ''),
             'notes': data.get('notes', ''),
             'summary': data.get('summary', {}),
+            'roles': roles_of(found['family']),
             'api_url': instrument_api_url(found['model'], found['family']),
         })
     return {'devices': index, 'count': len(index)}, 200

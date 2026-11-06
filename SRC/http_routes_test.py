@@ -60,6 +60,8 @@ def served(tmp_path_factory):
         _write(os.path.join(osd, rel), '/* fixture */\n')
     _write(os.path.join(osd, 'system', 'builder.tasks.json'), {'tasks': []})
     _write(os.path.join(portal, 'Instruments', 'INSTRUMENT.DMM', '34401A', '34401A.api.json'), API)
+    _write(os.path.join(portal, 'Instruments', 'INSTRUMENT.DMM', 'thing.json'),
+           {'family': 'DMM', 'roles': ['inputs', 'metering'], 'about': 'fixture meters'})
     os.makedirs(os.path.join(portal, 'FrontEnd'), exist_ok=True)
     # Two Softapps: one listed, one retired with `"menu": false` over a build marker.
     _write(os.path.join(portal, 'Softapps', 'LAB', 'LAB.Live', 'index.html'), '<title>live</title>')
@@ -174,6 +176,15 @@ def test_instrument_api_catalogue_and_one_model(served):
     assert ask(served, 'GET', '/api/instrument/api?model=NOPE')[0] == 404
     status, _h, health = ask(served, 'GET', '/api/instrument/DMM/34401A/health')
     assert status == 200 and health['health'] == 'healthy'
+
+
+def test_families_carry_their_thing_json_roles(served):
+    # SPOG and the touch pad lay a box by these (ROAD-3516): the catalogue line
+    # carries its family's roles, and /api/instrument/families lists them all.
+    _s, _h, body = ask(served, 'GET', '/api/instrument/api')
+    assert body['devices'][0]['roles'] == ['inputs', 'metering']
+    status, _h, fams = ask(served, 'GET', '/api/instrument/families')
+    assert status == 200 and fams['families']['DMM'] == {'roles': ['inputs', 'metering'], 'about': 'fixture meters'}
 
 
 @pytest.mark.parametrize('alias,successor', [
