@@ -703,12 +703,55 @@ class Run:
             self.cert['verdict'] = 'certified'
 
 
+# ── one command, tried again and again ───────────────────────────────────────
+def certify_command(link, device, api, verb, command, allow_outputs=False, clock=time.time):
+    """ONE command on THIS unit, tested the certificate's own way — the very test a whole-GUI
+    sweep runs for it: a get asked alone and parsed as the SDK says; a set taken to the unit's
+    own MIN and MAX, read back and put back; a do run only when it is on the allowlist. Every
+    test ends with the error queue at 0.
+
+    The instrument page's Certify button asks this again and again, so each call is ONE TRY:
+    whatever an earlier try (or anyone) left in the error queue is drained first, so a try is
+    judged on what it did, and every value it moved is written back before it answers.
+    """
+    run = Run(str(device.get('slug') or ''), device, [], api or {}, [], link,
+              allow_outputs=allow_outputs, clock=clock)
+    started = clock()
+    tests = {'get': run.t_get, 'nab': run.t_get, 'set': run.t_set, 'rig': run.t_set, 'do': run.t_do}
+    test = tests.get(str(verb or '').lower())
+    # SAFETY, as in the sweep: before a set is taken to its MIN and MAX, every output/input
+    # state the SDK names is read and switched OFF, and put back after (put_back).
+    if str(verb or '').lower() in ('set', 'rig'):
+        run.commands = sorted((v, c) for v in ('set', 'rig') for c, ep in (run.endpoints.get(v) or {}).items()
+                              if OUTPUT_STATE.search(header_of((ep or {}).get('scpi'))))
+    try:
+        run.drain()
+        if run.commands:
+            run.outputs_off()
+            run.tests.pop()                      # the switch-off is not this try's verdict
+        if test is None:
+            run.fail(run.new_test(command, verb, command, what='one command'),
+                     f'{verb!r} is not a verb a certificate tests ({", ".join(VERBS)})')
+        else:
+            test(verb, command)
+    finally:
+        run.put_back()
+    t = run.tests[-1]
+    return {'verdict': t['verdict'], 'why': t.get('why'), 'test': t, 'started': started,
+            'finished': clock(), 'serial': device.get('serial'), 'model': device.get('model'),
+            'resource': device.get('resource'), 'verb': verb, 'command': command}
+
+
 # ── the book of certificates ────────────────────────────────────────────────
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS certificates (
   id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, ts REAL NOT NULL, verdict TEXT NOT NULL,
   serial TEXT, gui_hash TEXT, sdk_hash TEXT, doc TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS certificates_slug ON certificates (slug, ts);
+CREATE TABLE IF NOT EXISTS command_tries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, serial TEXT, model TEXT, resource TEXT,
+  verb TEXT, command TEXT NOT NULL, verdict TEXT NOT NULL, why TEXT, doc TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS command_tries_unit ON command_tries (serial, command, ts);
 """
 
 
@@ -750,6 +793,23 @@ class Book:
                             (cert['slug'], cert['finished'], cert['verdict'], cert.get('serial'),
                              cert.get('gui_hash'), cert.get('sdk_hash'), json.dumps(cert)))
             self.db.commit()
+
+    def save_try(self, result):
+        """One Certify try from the instrument page, kept: pass or fail, on which unit, when."""
+        with self.lock:
+            self.db.execute('INSERT INTO command_tries (ts, serial, model, resource, verb, command, verdict, why, doc) '
+                            'VALUES (?,?,?,?,?,?,?,?,?)',
+                            (result['finished'], result.get('serial'), result.get('model'), result.get('resource'),
+                             result.get('verb'), result['command'], result['verdict'], result.get('why'),
+                             json.dumps(result)))
+            self.db.commit()
+
+    def tries(self, serial, command):
+        """{verdict: n} of every try this unit has had of this command."""
+        with self.lock:
+            rows = self.db.execute('SELECT verdict, COUNT(*) FROM command_tries WHERE serial IS ? AND command=? '
+                                   'GROUP BY verdict', (serial, command)).fetchall()
+        return dict(rows)
 
     def inputs(self, slug):
         """(device, frames, api, api_text, roles) for a live VISA panel, or raises ValueError why not."""

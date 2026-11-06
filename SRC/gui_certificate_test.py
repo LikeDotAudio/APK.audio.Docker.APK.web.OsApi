@@ -360,5 +360,52 @@ class BookTest(unittest.TestCase):
         self.assertIn('listen-only', err)
 
 
+class CertifyOneCommandTest(unittest.TestCase):
+    """The instrument page's Certify button: one command, one try, again and again."""
+
+    def test_a_set_is_taken_to_the_units_min_and_max_and_put_back_every_try(self):
+        unit = FakeUnit()
+        for _ in range(3):
+            r = gc.certify_command(unit, DEVICE, API, 'set', 'Set_Volt')
+            self.assertEqual(r['verdict'], 'pass', r)
+            self.assertEqual(r['test']['range'], [0.0, 20.0])
+            self.assertEqual(unit.state['VOLT'], '1.0')
+
+    def test_a_range_the_metal_refuses_fails_with_why(self):
+        unit = FakeUnit(limits={'VOLT': (0.0, 5.0)})
+        r = gc.certify_command(unit, DEVICE, API, 'set', 'Set_Volt')
+        self.assertEqual(r['verdict'], 'fail')
+        self.assertIn('20', r['why'])
+
+    def test_an_earlier_error_left_in_the_queue_is_not_this_tries_fault(self):
+        unit = FakeUnit()
+        unit.errors.append('-113,"Undefined header"')
+        self.assertEqual(gc.certify_command(unit, DEVICE, API, 'get', 'Get_Volt')['verdict'], 'pass')
+
+    def test_outputs_are_switched_off_for_a_set_and_put_back(self):
+        unit = FakeUnit()
+        unit.state['OUTP'] = '1'
+        r = gc.certify_command(unit, DEVICE, API, 'set', 'Set_Volt')
+        self.assertEqual(r['verdict'], 'pass', r)
+        self.assertLess(unit.sent.index('OUTP OFF'), unit.sent.index('VOLT 20.0'))
+        self.assertEqual(unit.state['OUTP'], '1')
+
+    def test_an_action_off_the_allowlist_is_never_run(self):
+        unit = FakeUnit()
+        r = gc.certify_command(unit, DEVICE, API, 'do', 'Sanitize')
+        self.assertEqual(r['verdict'], 'withheld')
+        self.assertNotIn(':SYSTem:SECurity:IMMediate', unit.sent)
+
+    def test_every_try_is_kept_on_the_units_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            book = gc.Book(database=os.path.join(tmp, 'c.sqlite')).open()
+            unit = FakeUnit()
+            for _ in range(2):
+                book.save_try(gc.certify_command(unit, DEVICE, API, 'set', 'Set_Volt'))
+            unit.limits = {'VOLT': (0.0, 5.0)}
+            book.save_try(gc.certify_command(unit, DEVICE, API, 'set', 'Set_Volt'))
+            self.assertEqual(book.tries('MY123', 'Set_Volt'), {'pass': 2, 'fail': 1})
+
+
 if __name__ == '__main__':
     unittest.main()

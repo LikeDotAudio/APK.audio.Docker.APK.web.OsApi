@@ -79,6 +79,15 @@ def post_instrument_send(self, path, payload):
     return self.send_json(body, status)
 
 
+@POST.route('/api/instrument/certify')
+def post_instrument_certify(self, path, payload):
+    """One try of the GUI certificate's test of one command on one unit (the page's Certify)."""
+    if not instrument_page:
+        return self.send_json({'error': 'the instrument page module is not available'}, 501)
+    body, status = instrument_page.certify(payload or {}, device_api)
+    return self.send_json(body, status)
+
+
 @GET.route('/api/instrument', '/api/instruments')
 @GET.prefix('/api/instrument/', '/api/instruments/', '/api/device/')
 def get_instrument_api(self, path, qs):

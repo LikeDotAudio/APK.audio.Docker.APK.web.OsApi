@@ -10,6 +10,8 @@ are the ONE box in the rack, named the way its container is labelled:
     GET  /api/instrument/gui?protocol=…&resource=…&model=…&family=…
     GET  /api/instrument/panel?model=33210A -> the panels presented for that model
     POST /api/instrument/send   {protocol, resource, command}
+    POST /api/instrument/certify {protocol, resource, model, family, verb, command}
+                                -> one try of the GUI certificate's test of that command
 
 GENERIC ON PURPOSE. Nothing here knows a model. The box is found by the one
 retained document under `APK.audio/System/Protocols/<protocol>/Device/#` that
@@ -243,6 +245,68 @@ def _find_recent(protocol, resource, model=''):
     return prefix, None
 
 
+# The Certify button: ONE TRY of the GUI certificate's own test of one command
+# (gui_certificate.certify_command), on this unit. The page asks again and again
+# until it is stopped; every try is kept in the certificate book.
+_devices = {}
+
+
+def certify(payload, api_of):
+    """{verdict, why, test, tries, reply|error} for one try; `api_of(model, family)` -> (api, code)."""
+    protocol = str(payload.get('protocol') or '').strip()
+    resource = str(payload.get('resource') or '').strip()
+    model = str(payload.get('model') or '').strip()
+    verb, command = str(payload.get('verb') or '').strip(), str(payload.get('command') or '').strip()
+    if not command or not verb:
+        return {'error': 'verb and command are both needed'}, 400
+    try:
+        import gui_certificate
+    except Exception as err:                         # noqa: BLE001
+        return {'error': f'GUI certificates are not available: {err}'}, 501
+    key = (protocol, resource, model)
+    hit = _devices.get(key)
+    if hit and time.time() - hit[0] < FOUND_TTL_S:
+        prefix, fields = hit[1], hit[2]
+    else:
+        prefix, fields = find(protocol, resource, model)
+        if prefix is None:
+            _devices.pop(key, None)
+            return {'error': fields}, 404
+        _devices[key] = (time.time(), prefix, fields)
+    api, code = api_of(model or fields.get('model'), payload.get('family') or fields.get('type'))
+    if code != 200 or not isinstance(api, dict) or not api.get('endpoints'):
+        return {'error': (api or {}).get('error') or f'no SDK for {model}'}, 404
+    device = {**fields, 'resource': fields.get('resource') or resource, 'model': fields.get('model') or model}
+    try:
+        link = gui_certificate.BusLink(prefix + '/Write').open()
+    except Exception as err:                         # noqa: BLE001
+        return {'error': f'broker: {err}'}, 502
+    try:
+        result = gui_certificate.certify_command(link, device, api, verb, command,
+                                                 allow_outputs=bool(payload.get('allow_outputs')))
+    except Exception as err:                         # noqa: BLE001 — a try that could not finish says so
+        return {'error': f'aborted: {type(err).__name__}: {err}', 'verdict': 'aborted'}, 500
+    finally:
+        link.close()
+    try:
+        book = gui_certificate.book()
+        book.save_try(result)
+        result['tries'] = book.tries(device.get('serial'), command)
+    except Exception as err:                         # noqa: BLE001 — the try stands; only the record failed
+        result['tries_error'] = str(err)
+    t = result['test']
+    said = [result['verdict']]
+    if t.get('range'):
+        said.append(f"range {t['range'][0]:g} … {t['range'][1]:g} ({t.get('range_from')})")
+    said.append(f"{len(t['steps'])} steps")
+    if result.get('why'):
+        said.append(result['why'])
+    result['steps'] = [f"{s.get('send')} → {s.get('got', s.get('error'))}" for s in t['steps']]
+    if result['verdict'] == 'fail':
+        return {**result, 'error': 'fail · ' + str(result.get('why') or '')}, 422
+    return {**result, 'reply': ' · '.join(said)}, 200
+
+
 # The VISA agent says every outcome of every command on `<device>/Reply`:
 # `{command, raw}`, `{command, block: {bytes, format, base64}}`, `{command,
 # done}` or `{command, error}`. So a caller BLOCKS on that answer instead of
@@ -474,7 +538,7 @@ async function send(command, out) {
    each with how many, when last, and how long it took — listed under the rate
    and still there after Stop, until that row loops again. */
 let LOOP = null;
-async function loop(build, button, out, rate) {
+async function loop(build, button, out, rate, ask = post, label = 'Loop') {
   const was = LOOP;
   if (was) { was.stop = true; await was.done; if (was.button === button) return; }
   const me = {stop: false, button};
@@ -492,7 +556,7 @@ async function loop(build, button, out, rate) {
   const t0 = performance.now();
   while (!me.stop) {
     const command = build();
-    const body = await post(command);
+    const body = await ask(command);
     n++;
     if (body.error) {
       errors++;
@@ -509,12 +573,12 @@ async function loop(build, button, out, rate) {
         list.append(li);
       }
     }
-    out.textContent = shown(body); out.title = command;
+    out.textContent = shown(body); out.title = body.title || command;
     const secs = (performance.now() - t0) / 1000;
     line.textContent = n + ' in ' + secs.toFixed(1) + ' s · ' + (n / secs).toFixed(2) + '/s'
       + ' · last ' + body.ms + ' ms' + (errors ? ' · ' + errors + ' errors' : '');
   }
-  button.textContent = 'Loop'; button.classList.remove('stop');
+  button.textContent = label; button.classList.remove('stop');
   if (LOOP === me) LOOP = null;
   finish();
 }
@@ -525,6 +589,30 @@ document.getElementById('raw').onsubmit = e => {
 document.getElementById('raw-loop').onclick = e => loop(
   () => document.getElementById('cmd').value, e.target,
   document.getElementById('reply'), document.getElementById('raw-rate'));
+/* CERTIFY: one try of the GUI certificate's own test of this command, on this
+   unit — a get asked alone and parsed as the SDK says, a set taken to the
+   unit's own MIN and MAX and read back and put back, a do only if it is on the
+   allowlist, the error queue at 0 after. Asked over and over (one loop at a
+   time, like Loop) until Stop; a failing try is tallied by its cause, and the
+   unit's record of every try it has had shows beside the rate. */
+async function certifyOnce(verb, name) {
+  const t = performance.now();
+  let body, status = 0;
+  try {
+    const r = await fetch('/api/instrument/certify', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({protocol: Q.protocol, resource: Q.resource, model: Q.model,
+                            family: Q.family, verb, command: name})});
+    status = r.status;
+    const text = await r.text();
+    try { body = JSON.parse(text); }
+    catch (_) { body = {error: 'the OS API did not answer (restarting?)'}; }
+  } catch (e) { body = {error: String(e)}; }
+  body.status = status;
+  body.ms = Math.round(performance.now() - t);
+  return body;
+}
+const record = tries => tries ? ' · on record: ' + Object.entries(tries).map(([k, v]) => v + ' ' + k).join(', ') : '';
 /* THE BREAKOUT of one command, as text: what it is, both spellings, then
    statement by statement — each mnemonic's long form beside its short form
    (the capitals are the short form, SCPI's rule), its parameters, and for a
@@ -622,7 +710,7 @@ function breakout(name, def) {
    is the fixed text around two fields of their own. ONE field per NAME: a
    placeholder written twice (`TRACe<n>:COUNt …;TRACe<n>:STATe …`) is one
    value, and the fast spelling is filled from the same fields as the long. */
-function commandRow(table, name, def) {
+function commandRow(table, verb, name, def) {
   const template = def.scpi || def.command || name;
   const fastTemplate = def.scpi_fast || def.scpiFast || template;
   const tr = table.insertRow();
@@ -684,8 +772,16 @@ function commandRow(table, name, def) {
     ? (out.textContent = 'skipped — fill in its value', Promise.resolve())
     : send(buildLong(), out);
   again.onclick = () => loop(buildLong, again, out, rate);
+  const certify = document.createElement('button'); certify.textContent = 'Certify';
+  certify.title = 'test ' + name + ' on this unit the GUI certificate\\'s way, over and over until Stop';
+  certify.onclick = () => loop(() => name, certify, out, rate, async () => {
+    const body = await certifyOnce(verb, name);
+    if (body.steps) body.title = body.steps.join('\\n');
+    if (body.tries) body.reply = (body.reply || '') + record(body.tries);
+    return body;
+  }, 'Certify');
   const buttons = tr.insertCell(); buttons.className = 'buttons';
-  buttons.append(sendFast, ' ', sendLong, ' ', again);
+  buttons.append(sendFast, ' ', sendLong, ' ', again, ' ', certify);
   tr.insertCell().append(out);
   tr.insertCell().append(rate);
 }
@@ -729,7 +825,7 @@ async function commands() {
   for (const verb of Object.keys(api.endpoints)) {
     const h = document.createElement('h3'); h.textContent = verb; box.append(h);
     const table = document.createElement('table');
-    for (const [name, def] of Object.entries(api.endpoints[verb])) commandRow(table, name, def);
+    for (const [name, def] of Object.entries(api.endpoints[verb])) commandRow(table, verb, name, def);
     box.append(sendAll(table), table);
   }
 }
