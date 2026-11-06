@@ -218,7 +218,9 @@ def bim_bench():
 # static site shows the library without /api. One file per category keeps a page's
 # first read small. Never hand-edited.
 BIM_LIBRARY_DIR = os.path.join('bim', 'library')
-BIM_LIBRARY_APP = ('library.html', 'apk-bim-library.js', 'apk-bim-library.css')
+BIM_LIBRARY_APP = ('library.html', 'apk-bim-library.js', 'apk-bim-library.css',
+                   # the lenses and the lens bar (ROAD-3573)
+                   'apk-bim-lenses.js', 'apk-bim-lens-page.js')
 # The picker loader (ROAD-3575) is published as picker.js — the name it has on :8160/library/ —
 # with its contract, so a page on the static site calls up the same library.
 BIM_LIBRARY_COPIES = {'picker.js': 'library-picker.js',
@@ -237,19 +239,24 @@ def bim_library():
         sys.path.insert(0, BIM_SRC)
     from bim import part as BP  # noqa: E402
     from bim.store import Library  # noqa: E402
+    from bim import lenses as BL  # noqa: E402
     lib = Library(os.path.join(BIM_SRC, 'library'))
     tree = lib.tree(BP.LIBRARY_STAGES)
     files = {}
     by_name = lambda p: ((p.get('manufacturer') or '').lower(), (p.get('model') or '').lower())
     for cat in tree['categories']:
         cat['file'] = bim_library_slug(cat['category']) + '.json'
+        # the words the live index also searches, by part (ROAD-3578): fetched only for a search
+        cat['hay'] = bim_library_slug(cat['category']) + '.hay.json'
+        hay = {}
         parts = sorted((p for p in lib.parts.values()
                         if p.get('stage') in BP.LIBRARY_STAGES and (p.get('category') or 'Other') == cat['category']),
                        key=by_name)
         files[os.path.join(BIM_LIBRARY_DIR, cat['file'])] = {'category': cat['category'],
                                                             # each row with its BIM reference (ROAD-3575): the file that holds it
-                                                            'items': [dict(BP.block(p), ref={'part': p['id'], 'url': f"{cat['file']}#{p['id']}",
+                                                            'items': [dict(BL.snapshot_record(lib, p, hay), ref={'part': p['id'], 'url': f"{cat['file']}#{p['id']}",
                                                                                              'rev': BP.rev(p)}) for p in parts]}
+        files[os.path.join(BIM_LIBRARY_DIR, cat['hay'])] = hay
     tree['snapshot'] = 'OS/system/bim/library/ — written by WEB.OsApi build_os_manifests.py; never hand-edited'
     files[os.path.join(BIM_LIBRARY_DIR, 'tree.json')] = tree
     # THE APP ITSELF, beside its data (ROAD-3570): the BIM library app lives in the BIM
