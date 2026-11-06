@@ -259,6 +259,10 @@ def bim_library():
         files[os.path.join(BIM_LIBRARY_DIR, cat['hay'])] = hay
     tree['snapshot'] = 'OS/system/bim/library/ — written by WEB.OsApi build_os_manifests.py; never hand-edited'
     files[os.path.join(BIM_LIBRARY_DIR, 'tree.json')] = tree
+    # THE CLOSED CONNECTOR VOCABULARY (ROAD-3587): the 🔌 Connectors lens's Vocabulary face reads
+    # it beside the snapshot, byte for byte the IFC session's contract.
+    with open(os.path.join(REPO_ROOT, 'contracts', 'ifc', 'connectors.json'), encoding='utf-8') as fh:
+        files[os.path.join(BIM_LIBRARY_DIR, 'connectors.json')] = fh.read()
     # THE APP ITSELF, beside its data (ROAD-3570): the BIM library app lives in the BIM
     # image (SRC/bim/ui, served on :8160/library). The public site has no 8160, so the
     # same three files are published here; with no API beside them the page reads the
