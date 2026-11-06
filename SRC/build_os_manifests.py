@@ -219,6 +219,12 @@ def bim_bench():
 # first read small. Never hand-edited.
 BIM_LIBRARY_DIR = os.path.join('bim', 'library')
 BIM_LIBRARY_APP = ('library.html', 'apk-bim-library.js', 'apk-bim-library.css')
+# The picker loader (ROAD-3575) is published as picker.js — the name it has on :8160/library/ —
+# with its contract, so a page on the static site calls up the same library.
+BIM_LIBRARY_COPIES = {'picker.js': 'library-picker.js',
+                      'contract/validate.mjs': 'contract/validate.mjs',
+                      'contract/library@1/library.schema.json': 'contract/library@1/library.schema.json',
+                      'contract/library@1/samples.json': 'contract/library@1/samples.json'}
 
 
 def bim_library_slug(category):
@@ -241,7 +247,9 @@ def bim_library():
                         if p.get('stage') in BP.LIBRARY_STAGES and (p.get('category') or 'Other') == cat['category']),
                        key=by_name)
         files[os.path.join(BIM_LIBRARY_DIR, cat['file'])] = {'category': cat['category'],
-                                                            'items': [BP.block(p) for p in parts]}
+                                                            # each row with its BIM reference (ROAD-3575): the file that holds it
+                                                            'items': [dict(BP.block(p), ref={'part': p['id'], 'url': f"{cat['file']}#{p['id']}",
+                                                                                             'rev': BP.rev(p)}) for p in parts]}
     tree['snapshot'] = 'OS/system/bim/library/ — written by WEB.OsApi build_os_manifests.py; never hand-edited'
     files[os.path.join(BIM_LIBRARY_DIR, 'tree.json')] = tree
     # THE APP ITSELF, beside its data (ROAD-3570): the BIM library app lives in the BIM
@@ -250,6 +258,9 @@ def bim_library():
     # snapshot files next to it. A copy written by this script, gated by --check.
     for name in BIM_LIBRARY_APP:
         with open(os.path.join(BIM_SRC, 'bim', 'ui', name), encoding='utf-8') as fh:
+            files[os.path.join(BIM_LIBRARY_DIR, name)] = fh.read()
+    for name, source in BIM_LIBRARY_COPIES.items():
+        with open(os.path.join(BIM_SRC, 'bim', 'ui', source), encoding='utf-8') as fh:
             files[os.path.join(BIM_LIBRARY_DIR, name)] = fh.read()
     return files
 
