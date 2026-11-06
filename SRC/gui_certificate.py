@@ -295,7 +295,11 @@ class BusLink:
         with self.lock:
             self.replies = [r for r in self.replies if r.get('command') != command]
         started = time.time()
-        self.client.publish(self.write_topic, command, qos=1, retain=False)
+        # Through the recorder agent's one-exchange-per-unit gate (ROAD-3558): never sent
+        # after this ask has given up waiting.
+        import capture_store
+        topic, payload = capture_store.gate(self.write_topic, command, 'gui-certificate', timeout)
+        self.client.publish(topic, payload, qos=1, retain=False)
         deadline = started + timeout
         with self.lock:
             while True:

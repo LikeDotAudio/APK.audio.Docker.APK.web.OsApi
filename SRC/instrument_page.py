@@ -258,8 +258,13 @@ def send(payload):
     def on_connect(c, *_a):
         c.subscribe([(prefix + '/Reply', 1), (prefix + '/Read', 0)])
 
+    # Through the recorder agent's one-exchange-per-unit gate for a VISA unit (ROAD-3558);
+    # any other protocol's /Write is published as it was.
+    import capture_store
+    gated_topic, gated_payload = capture_store.gate(prefix + '/Write', command, 'instrument-page', SAFETY_S)
+
     def on_subscribe(c, *_a):
-        published.append(c.publish(prefix + '/Write', command, qos=1, retain=False))
+        published.append(c.publish(gated_topic, gated_payload, qos=1, retain=False))
         ready.set()
 
     def on_message(_c, _u, msg):

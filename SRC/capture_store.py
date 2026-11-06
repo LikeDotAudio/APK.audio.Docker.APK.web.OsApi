@@ -275,6 +275,25 @@ def agent_running(now=None):
     return _RUNNING['running']
 
 
+def unit_of_write_topic(topic):
+    """`visa/<Family>/<Model>/<Dev>` for a VISA unit's `…/Write`, else None (contracts unitOfWriteTopic)."""
+    prefix = f'{os_topics.PROTOCOLS_ROOT}/visa/Device/'
+    topic = str(topic).lstrip('/')
+    if not (topic.startswith(prefix) and topic.endswith('/Write')):
+        return None
+    rest = topic[len(prefix):-len('/Write')]
+    return 'visa/' + rest if rest.count('/') == 2 and all(rest.split('/')) else None
+
+
+def gate(topic, command, by, ttl_s=None, running=None):
+    """(topic, payload) for a publish to `topic` (contracts gateUnitWrite): a VISA unit's
+    `…/Write` goes through the gate; any other topic is returned unchanged."""
+    device = unit_of_write_topic(topic)
+    if device is None:
+        return topic, command
+    return write_to(device, command, by, ttl_s, running)
+
+
 def write_to(device, command, by, ttl_s=None, running=None):
     """(topic, payload) for a write to a VISA unit, through the GPIB golden rule's one gate.
 

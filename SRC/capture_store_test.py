@@ -38,6 +38,22 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(cs.unpack(json.dumps(rig)), rig)
 
 
+GATE = os.path.join(os.path.dirname(VECTORS), 'unit_gate.json')
+
+
+class Gate(unittest.TestCase):
+    @unittest.skipUnless(os.path.exists(GATE), 'no contracts/ in this tree')
+    def test_a_write_goes_through_the_gate_as_the_contracts_vectors_say(self):
+        with open(GATE, encoding='utf-8') as fh:
+            v = json.load(fh)
+        self.assertEqual(cs.RELAY_TOPIC, v['gate_topic'])
+        for c in v['cases']:
+            topic, payload = cs.gate(c['topic'], c['command'], c['by'], c.get('ttl_s'), running=c['online'])
+            self.assertEqual(topic, c['out']['topic'], c['why'])
+            want = c['out']['payload']
+            self.assertEqual(json.loads(payload) if isinstance(want, dict) else payload, want, c['why'])
+
+
 class File(unittest.TestCase):
     def setUp(self):
         self.path = os.path.join(tempfile.mkdtemp(), 'captures.sqlite')
