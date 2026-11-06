@@ -383,7 +383,8 @@ def test_every_documented_route_is_registered(served):
         assert GET.find(path) is not None, path
     for path in ('/api/builder/run', '/api/bench/program', '/api/poke', '/api/document', '/api/capture',
                  '/api/machine/command', '/api/instrument/send', '/api/discovery/sweep', '/api/chime',
-                 '/api/device/group/command', '/api/device/command', '/api/big-picture'):
+                 '/api/device/group/command', '/api/device/command', '/api/big-picture',
+                 '/api/intake/receive', '/api/missions/plan'):
         assert POST.find(path) is not None, path
     assert GET.find('/api/netgear/switches') is not None and GET.find('/manager/api/x') is not None
 

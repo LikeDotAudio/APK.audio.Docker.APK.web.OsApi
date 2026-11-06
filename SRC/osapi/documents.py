@@ -16,7 +16,8 @@ import re
 from datetime import datetime
 
 from osapi.announce import announce_write
-from osapi.context import (ARTIFACTS_DIR, DOCUMENTS_FILE, LEDGER_FILE, PIPELINE_FILE, REPO_ROOT, load_json_file)
+from osapi.context import (ARTIFACTS_DIR, DOCUMENTS_FILE, LEDGER_FILE, LEDGER_SEED_FILE, PIPELINE_FILE,
+                            REPO_ROOT, load_json_file)
 
 
 # --------------------------------------------------------------------------
@@ -60,6 +61,46 @@ def document_schema():
     if not isinstance(schema, dict):
         return None
     return schema
+
+
+def load_ledger():
+    """Everything filed: the writable ledger, else the tracked seed it starts from.
+
+    The writable ledger lives on the artifacts volume in the image
+    (APKOS_LEDGER_FILE, see context.py); until the first document is filed
+    there it does not exist, and the seed is what has been filed."""
+    ledger = load_json_file(LEDGER_FILE, None)
+    if not isinstance(ledger, dict) and LEDGER_FILE != LEDGER_SEED_FILE:
+        ledger = load_json_file(LEDGER_SEED_FILE, None)
+    if not isinstance(ledger, dict):
+        ledger = {'documents': []}
+    ledger.setdefault('documents', [])
+    return ledger
+
+
+#: A MAC as the bus writes one: six (or eight, EUI-64) hex pairs.
+MAC_RE = re.compile(r'^([0-9a-f]{2}[:-]){5}([0-9a-f]{2}([:-][0-9a-f]{2}){2}|[0-9a-f]{2})$', re.I)
+
+
+def _device_problems(doc):
+    """The optional device fields (`device`, `model`, `serial`, `mac`, `room`).
+
+    They are what lets a record name the box it is about, so a reader can join
+    it to a discovered one. The join is serial / MAC, never a name or an
+    address alone, so a serial that names no box (empty, all zeros — the 661xx
+    supplies all answer 0) is refused rather than filed as an identity."""
+    problems = []
+    for name in ('device', 'model', 'serial', 'mac', 'room'):
+        value = doc.get(name)
+        if value is not None and not isinstance(value, str):
+            problems.append(f'{name} must be a string')
+    serial = doc.get('serial')
+    if isinstance(serial, str) and serial.strip() and re.fullmatch(r'0+', serial.strip()):
+        problems.append(f'serial {serial!r} names no box — leave it out rather than file zeros')
+    mac = doc.get('mac')
+    if isinstance(mac, str) and mac.strip() and not MAC_RE.match(mac.strip()):
+        problems.append(f'mac {mac!r} is not a MAC (six hex pairs, : or - between)')
+    return problems
 
 
 def _envelope_fields(schema):
@@ -111,6 +152,8 @@ def validate_document(doc):
 
     if not str(doc.get('subject') or '').strip():
         problems.append('a document needs a subject — what it is about')
+
+    problems.extend(_device_problems(doc))
 
     verdict = doc.get('verdict')
     allowed = (fields.get('verdict', (None, {}))[1] or {}).get('enum') or []
@@ -170,8 +213,7 @@ def file_document(doc):
     doc = dict(doc)
     doc['id'] = document_id(doc)
 
-    ledger = load_json_file(LEDGER_FILE, {'documents': []})
-    ledger.setdefault('documents', [])
+    ledger = load_ledger()
 
     # Same (type, subject) filed again is a new REVISION, and the previous one
     # is kept: a superseded verdict is evidence about the one that replaced it.
@@ -191,6 +233,7 @@ def file_document(doc):
     doc.setdefault('artifact', artifact_rel)
 
     ledger['documents'].append(doc)
+    os.makedirs(os.path.dirname(LEDGER_FILE), exist_ok=True)
     with open(LEDGER_FILE, 'w', encoding='utf-8') as fh:
         json.dump(ledger, fh, indent=2, ensure_ascii=False)
         fh.write('\n')

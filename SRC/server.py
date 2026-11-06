@@ -53,6 +53,9 @@ spelling the shell uses so the WebPortal gateway can route it here):
   POST /api/document         -> file one document: validate against the declared
                                 envelope, stamp an id and revision, write the
                                 artifact under APK:OS/Artifacts/
+  POST /api/intake/receive   -> an intake-order per box the bench presents that
+                                no order names, by serial / MAC (osapi/work_orders.py)
+  POST /api/missions/plan    -> a mission-plan per work order no plan names yet
   ANY  /api/netgear/*        -> the Network display's switch inventory and the
                                 netgear-cli runs behind it; see netgear_switches
   GET  /api/network/candidates -> one guess per physical interface about what is

@@ -57,6 +57,7 @@ class DevicePanels:
         self.lock = threading.Lock()
         self.folders = {}           # key -> console folder name written for it
         self.devices = {}           # key -> the panel's `device` block (type, model, resource, write_topic, serial)
+        self.places = {}            # key -> every placement's `at` (Device_Consoles, Instruments/4_DMM, …)
         self.client = None
         self.error = None
         os.makedirs(self.directory, exist_ok=True)
@@ -98,6 +99,7 @@ class DevicePanels:
         with self.lock:
             old = self.folders.pop(key, None)
             self.devices.pop(key, None)
+            self.places.pop(key, None)
             if old:
                 shutil.rmtree(os.path.join(self.directory, old), ignore_errors=True)
             if not isinstance(doc, dict):
@@ -119,6 +121,17 @@ class DevicePanels:
             self.folders[key] = folder
             if isinstance(doc.get('device'), dict):
                 self.devices[key] = dict(doc['device'])
+                self.places[key] = [str(p.get('at') or '') for p in doc.get('placements') or []
+                                    if isinstance(p, dict)]
+
+    def boxes(self):
+        """{key: device block} of every live panel placed under Instruments — the
+        boxes on the bench, the same rule as the shell's Touch Points (a DNS-SD
+        record has a console, not an Instruments panel). For Intake."""
+        self.start()
+        with self.lock:
+            return {key: dict(device) for key, device in self.devices.items()
+                    if any(at.split('/')[0] == 'Instruments' for at in self.places.get(key, []))}
 
     def console(self, key):
         """(device block, [(frame path, content)]) of one live panel, or None. For gui_certificate."""

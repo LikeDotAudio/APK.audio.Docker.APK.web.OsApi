@@ -97,6 +97,13 @@ RUN useradd --system --uid 10001 --home-dir /srv/portal apkos \
 
 USER apkos
 
+# The documents ledger and the Big Picture sheet are RECORDS, so they live on
+# the os-artifacts volume beside the artifacts they index: under OS/system they
+# sat in this image's layer and every rebuild erased what had been filed
+# (ROAD-3511). Dotted, so the Artifacts display does not draw them as frames.
+ENV APKOS_LEDGER_FILE=/data/artifacts/.records/documents.ledger.json \
+    APKOS_BIG_PICTURE_FILE=/data/artifacts/.records/big-picture.json
+
 ENV APKOS_PORTAL_ROOT=/srv/portal \
     APKOS_KOMAND_LIBRARY=/srv/portal/Instruments \
     APKOS_NO_SWEEP=1 \

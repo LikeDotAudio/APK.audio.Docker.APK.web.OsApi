@@ -46,7 +46,11 @@ from osapi.context import OS_ROOT, file_digest, load_json_file
 # every reader rather than crashing one. Freezing the catalogue into the
 # document would make last week's symbols outlive this week's.
 
-BIG_PICTURE_FILE = os.path.join(OS_ROOT, 'system', 'big-picture.json')
+# APKOS_BIG_PICTURE_FILE puts the sheet on the os-artifacts volume in the image:
+# under system/ it sat in the image layer and a rebuild erased the drawing
+# (ROAD-3511, the same fault as the documents ledger).
+BIG_PICTURE_FILE = (os.environ.get('APKOS_BIG_PICTURE_FILE')
+                    or os.path.join(OS_ROOT, 'system', 'big-picture.json'))
 
 #: A sheet larger than this is a runaway rather than a drawing. 4 MB of JSON is
 #: roughly forty thousand placements; the bench has ninety-four devices.
@@ -218,6 +222,7 @@ def save_big_picture(payload):
     sheet['saved_by'] = str(payload.get('by') or 'CAD.LIKE.AUDIO · 06a')
     sheet.pop('exists', None)
 
+    os.makedirs(os.path.dirname(BIG_PICTURE_FILE), exist_ok=True)
     with open(BIG_PICTURE_FILE, 'w', encoding='utf-8') as fh:
         fh.write(json.dumps(sheet, indent=2, ensure_ascii=False) + '\n')
 

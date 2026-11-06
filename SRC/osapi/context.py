@@ -184,7 +184,14 @@ GCODE_FILE = os.path.join(OS_ROOT, 'system', 'apk.gcode.json')
 PROGRAMS_FILE = os.path.join(OS_ROOT, 'system', 'bench.programs.json')
 DOCUMENTS_FILE = os.path.join(OS_ROOT, 'system', 'documents.json')
 PIPELINE_FILE = os.path.join(OS_ROOT, 'system', 'pipeline.json')
-LEDGER_FILE = os.path.join(OS_ROOT, 'system', 'documents.ledger.json')
+# THE LEDGER IS A RECORD, NOT A SOURCE FILE. The tracked copy under system/ is
+# the seed a fresh checkout reads; in the image it sits in the image's own
+# layer, so every rebuild (and an OS edit is one) threw away every document
+# filed since — while the artifacts it points at survived on the os-artifacts
+# volume. APKOS_LEDGER_FILE moves the writable ledger onto that volume, and a
+# missing one is read from the seed until the first filing writes it (ROAD-3511).
+LEDGER_SEED_FILE = os.path.join(OS_ROOT, 'system', 'documents.ledger.json')
+LEDGER_FILE = os.environ.get('APKOS_LEDGER_FILE') or LEDGER_SEED_FILE
 ARTIFACTS_DIR = os.path.join(OS_ROOT, 'Artifacts')
 
 DEFAULT_PORT = 8080

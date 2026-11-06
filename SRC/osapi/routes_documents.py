@@ -10,11 +10,12 @@ with every route's body unchanged; registered in osapi.routing by importing this
 
 import os
 
-from osapi.context import DOCUMENTS_FILE, LEDGER_FILE, REPO_ROOT, file_digest, load_json_file
+from osapi.context import DOCUMENTS_FILE, REPO_ROOT, file_digest
 from osapi.bench import save_program
 from osapi.big_picture import BIG_PICTURE_FILE, read_big_picture, save_big_picture
-from osapi.documents import document_schema, file_document, save_capture
+from osapi.documents import document_schema, file_document, load_ledger, save_capture
 from osapi.routing import GET, POST
+from osapi.work_orders import plan_work_orders, receive_bench
 
 
 @GET.route('/api/documents')
@@ -26,7 +27,7 @@ def get_documents(self, path, qs):
         return self.send_json(
             {'error': 'the document schema is missing or unreadable',
              'file': os.path.relpath(DOCUMENTS_FILE, REPO_ROOT)}, 503)
-    ledger = load_json_file(LEDGER_FILE, {'documents': []})
+    ledger = load_ledger()
     return self.send_json({'types': schema.get('types', {}),
                            'envelope': schema.get('envelope', {}),
                            'documents': ledger.get('documents', [])})
@@ -63,4 +64,18 @@ def post_big_picture(self, path, payload):
 @POST.route('/api/capture')
 def post_capture(self, path, payload):
     body, status = save_capture(payload)
+    return self.send_json(body, status)
+
+
+@POST.route('/api/intake/receive')
+def post_intake_receive(self, path, payload):
+    # No content: one intake-order per box the bench presents (ROAD-3511).
+    body, status = receive_bench()
+    return self.send_json(body, status)
+
+
+@POST.route('/api/missions/plan')
+def post_missions_plan(self, path, payload):
+    # No content: one mission-plan per work order no plan names yet.
+    body, status = plan_work_orders()
     return self.send_json(body, status)
