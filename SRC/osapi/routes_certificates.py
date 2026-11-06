@@ -5,6 +5,9 @@
     GET  /api/os/certificates                      {slug: status} for every live VISA instrument panel —
                                                    what the shell's gate reads (valid, verdict, why)
     POST /api/os/certify  {slug, allow_outputs?}   sweep the unit now (background); 202 with its status
+         … retry: ['set:Set_Am_State', …]          try just those tests again, merged into the last certificate
+         … edits: {key: {before, values, min, max}} the person's changes to a test (checked: the GUI's own
+                                                   settings only, never a command a certificate would not send)
     GET  /api/os/certify?slug=                     the status, with progress while it runs
     GET  /api/os/certificate?slug=&as=html|json    the latest certificate (html: the printable page)
 """
@@ -51,9 +54,13 @@ def post_certify(self, path, payload):
     if book is None:
         return None
     slug = str((payload or {}).get('slug') or '')
-    status, err = book.start(slug, allow_outputs=bool((payload or {}).get('allow_outputs')))
+    retry = (payload or {}).get('retry') or None
+    if retry is not None and not isinstance(retry, list):
+        return self.send_json({'error': 'retry is a list of tests (verb:command)'}, 400)
+    status, err = book.start(slug, allow_outputs=bool((payload or {}).get('allow_outputs')),
+                             retry=retry, edits=(payload or {}).get('edits') or None)
     if err:
-        return self.send_json({'error': err}, 404)
+        return self.send_json({'error': err}, 404 if err.startswith('no live panel') else 400)
     return self.send_json(status, 202)
 
 

@@ -29,6 +29,17 @@ Each is looked up in the model's SDK (INSTRUMENTS/<family>/<Model>/<Model>.api.j
                metering — a numeric reading; source — a set proven at its MIN and
                MAX; monitoring — a reply (a screen, a trace) answered.
 
+STATE. A setting the unit refuses in its current state (a COUPLED code: the 33220A will
+not modulate, sweep or trigger-burst NOISE) is tried again under each of the GUI's own
+enum settings in turn; the first that lets it work is written on the test (`needs`), and
+every value is put back. Only then is it a failure.
+
+AGAIN, EDITED. A run may name the tests to try again (`only`) and, per test, the person's
+edits (`edits`, checked by clean_edits): settings to make first (`before`, only the GUI's
+own settings), the values to try, its own min and max. A value outside the unit's own
+range is a refusal test. The results are merged into the previous certificate, and the
+edits are written on it. Every failure carries `help`: what it means and what to try.
+
 SAFETY. An output/input STATE (OUTP, INP) is switched OFF for the sweep and put
 back after. Switching one ON is withheld unless the run says `allow_outputs`
 (the person confirmed nothing is connected).
@@ -98,6 +109,12 @@ HELD = re.compile(r'^(held|bounced):', re.I)
 # ignored") — the unit understood it. Either is written on the certificate as a note.
 COUPLED = {int(c) for c in re.findall(r'[+-]?\d+', _setting('coupled_codes', '-221'))}
 IGNORED = {int(c) for c in re.findall(r'[+-]?\d+', _setting('ignored_codes', '-211, -213'))}
+# A setting refused IN THIS STATE (a COUPLED code, and it did not take or the queue says
+# so) is tried again under each of the GUI's own enum settings, at most this many times.
+SETUP_TRIES = int(_setting('setup_tries', '40'))
+# A value the person typed outside the unit's own MIN…MAX: the unit must refuse it.
+REFUSED = {int(c) for c in re.findall(r'[+-]?\d+', _setting('refused_codes', '-222, -224'))}
+MAX_EDIT_LINES = 8
 
 VERBS = ('get', 'nab', 'set', 'do', 'rig')
 ON_WORDS = ('ON', '1')
@@ -245,6 +262,121 @@ def error_code(raw):
     return int(m.group(1)) if m else None
 
 
+# ── help: what a result means, and what to try ──────────────────────────────
+def advice(t, cert=None):
+    """[sentences] for one test: what went wrong in plain words and what the person can do —
+    try it again, edit it (a setting first, its values, its own min/max), or fix the SDK."""
+    why, verdict = str(t.get('why') or ''), t.get('verdict')
+    code = t.get('code') if t.get('code') is not None else error_code((re.search(r'error queue: (.*)', why) or [None, ''])[1])
+    out = []
+    for n in t.get('needs') or []:
+        out.append(f"Works, but only once {n['setting']} — the unit refuses {n['value']} while {n['refused_in']}. "
+                   f"The GUI should make that setting first (or grey this control out until it is).")
+    if verdict == 'pass':
+        return out
+    setups = ', '.join(sorted((cert or {}).get('setups') or {}))
+    if verdict == 'fail':
+        if code in COUPLED or 'Settings conflict' in why:
+            out.append('The unit refuses this in its current state: another setting does not allow it '
+                       '(the error text says which). None of the GUI\'s own settings tried one at a time '
+                       'made it work. Edit the test: add the settings to make first, then try it again.'
+                       + (f' Settings this GUI can make: {setups}.' if setups else ''))
+        elif code == -113 or 'Undefined header' in why:
+            out.append('The unit does not know this command. The SDK spelling may be wrong for this model or '
+                       f"firmware ({(cert or {}).get('firmware') or '?'}): check the manual and fix the SDK.")
+        elif code in (-222, -224) or 'out of range' in why.lower():
+            out.append('The value is outside what the unit takes right now. Edit the test and try your own '
+                       'min and max, or a setting first that opens the range up.')
+        elif why.startswith('SDK says it goes'):
+            out.append('The SDK promises a wider range than this unit gives. Fix min/max in the model\'s '
+                       '.api.json, or edit the test to try your own min and max.')
+        elif 'no reply within' in why or 'timed out' in why:
+            out.append('The unit did not answer. Check it is on and connected (its resource above), then try again.')
+        elif 'has no such command' in why:
+            out.append('The GUI drives a command this model\'s SDK does not have: add it to the SDK, or take it off the GUI.')
+        elif 'read back' in why:
+            out.append('The unit did not keep the value. It may depend on another setting — edit the test, add a '
+                       'setting to make first, and try again — or the SDK\'s values may be wrong for this unit.')
+        elif 'role' in why:
+            out.append('A role the family declares has no passing command behind it. Fix the failed tests above and try again.')
+        elif 'setting you asked to make first' in why:
+            out.append('One of your edits was refused by the unit. Check its spelling and value, then try again.')
+        elif 'not the unit this GUI' in why or 'the GUI is bound to' in why:
+            out.append('This is a different unit from the one the panel was bound to. Check the cabling or the address.')
+        else:
+            out.append('Try it again; if it still fails, edit the test or check the SDK entry. A red-flag ticket is open for it.')
+    elif verdict == 'withheld':
+        if 'energise' in why:
+            out.append('Tick "outputs may be switched on — nothing is connected" and try it again.')
+        else:
+            out.append('A certificate never sends this (by design: it could change the unit for good). It cannot be edited in.')
+    elif verdict == 'not exercised':
+        if 'arguments' in why or 'names no value' in why or 'range' in why:
+            out.append('Edit the test and give it the values to try, then try it again.')
+    return out
+
+
+# ── the person's edits: checked before anything is sent ─────────────────────
+def clean_edits(edits, commands, endpoints, allow_outputs=False):
+    """({key: edit}, None) or (None, why). An edit may only use the GUI's own settings, never a
+    command a certificate would not send, never one line holding two commands."""
+    if not edits:
+        return {}, None
+    if not isinstance(edits, dict):
+        return None, 'edits must be {test: {before, values, min, max}}'
+    known = {f'{v}:{c}' for v, c in commands}
+    heads = {}
+    for v, c in commands:
+        if v in ('set', 'rig'):
+            _v, ep = find_endpoint(endpoints, v, c)
+            scpi = str((ep or {}).get('scpi') or '')
+            if ep and '<' in scpi and ';' not in scpi and not NEVER_RUN.search(scpi) and not NEVER_RUN.search(c):
+                heads[header_of(scpi).upper()] = header_of(scpi)
+    bad = re.compile(r'[;\r\n\x00]')
+    out = {}
+    for key, ed in edits.items():
+        if key not in known:
+            return None, f'{key}: not a command this GUI drives'
+        if not isinstance(ed, dict):
+            return None, f'{key}: an edit is {{before, values, min, max}}'
+        clean = {}
+        before = ed.get('before') or []
+        if isinstance(before, str):
+            before = before.splitlines()
+        before = [str(x).strip() for x in before if str(x).strip()]
+        if len(before) > MAX_EDIT_LINES:
+            return None, f'{key}: at most {MAX_EDIT_LINES} settings first'
+        for line in before:
+            head, _, value = line.partition(' ')
+            if bad.search(line) or not value.strip() or len(line) > 120:
+                return None, f'{key}: "{line}" is not one setting (HEADER VALUE)'
+            if head.upper() not in heads:
+                return None, f'{key}: "{head}" is not a setting this GUI makes'
+            if OUTPUT_STATE.search(head) and value.strip().upper() in ON_WORDS and not allow_outputs:
+                return None, f'{key}: "{line}" would energise an output (tick outputs allowed)'
+        if before:
+            clean['before'] = [f"{heads[l.partition(' ')[0].upper()]} {l.partition(' ')[2].strip()}" for l in before]
+        values = ed.get('values') or []
+        if isinstance(values, str):
+            values = [x for x in re.split(r'[,\n]', values)]
+        values = [str(x).strip() for x in values if str(x).strip()]
+        if len(values) > MAX_ENUM_VALUES or any(bad.search(x) or len(x) > 64 or ' ' in x for x in values):
+            return None, f'{key}: values are up to {MAX_ENUM_VALUES} single words or numbers'
+        if values:
+            clean['values'] = values
+        for end in ('min', 'max'):
+            if ed.get(end) not in (None, ''):
+                x = as_number(ed[end])
+                if x is None:
+                    return None, f'{key}: {end} must be a number'
+                clean[end] = x
+        if clean.get('min') is not None and clean.get('max') is not None and clean['min'] > clean['max']:
+            return None, f'{key}: min is above max'
+        if clean:
+            out[key] = clean
+    return out, None
+
+
 # ── talking to the unit (over the VISA plugin, on the bus) ──────────────────
 class BusLink:
     """Publish a command on the unit's /Write and wait for ITS /Reply (matched by `command`)."""
@@ -321,8 +453,12 @@ class Run:
     """One certification of one unit's GUI. `link` has `.ask(command) -> envelope`."""
 
     def __init__(self, slug, device, frames, api, roles, link, allow_outputs=False, clock=time.time,
-                 api_text='', sleep=time.sleep):
+                 api_text='', sleep=time.sleep, only=None, edits=None, previous=None):
         self.slug, self.device, self.api, self.roles, self.link = slug, device, api, roles, link
+        self.only = set(only) if only else None    # {'set:Set_Am_State', …}: try just these again
+        self.edits = edits or {}                   # key -> clean_edits() of the person's changes
+        self.previous = previous                   # the certificate a retry is merged into
+        self.setups = []                           # [(header, values)] the GUI's own enum settings
         self.allow_outputs = bool(allow_outputs)
         self.clock = clock
         self.sleep = sleep
@@ -380,23 +516,30 @@ class Run:
             step['red_flag'] = env['red_flag'].get('kind')
         return step
 
-    def errors_clear(self, test, tolerate=(), note=''):
-        """Ask the error queue; a non-zero code fails the test. Returns True when it is 0.
-        A code in `tolerate` is written on the test as a note (`note`) and the queue asked
-        again, so anything behind it still counts."""
+    def queue(self, test, tolerate=(), note=''):
+        """(clear, why, code) — the error queue, asked until 0. A code in `tolerate` is
+        written on the test as a note (`note`) and the queue asked again, so anything
+        behind it still counts."""
         for _ in range(12):
             step = self.ask(self.error_query)
             test['steps'].append(step)
             code = error_code(step.get('got'))
             if code == 0:
-                return True
+                return True, '', 0
             if code in tolerate:
                 test.setdefault('notes', []).append(f"{step.get('got')} — {note}")
                 test['tolerated'] = True
                 continue
             break
-        self.fail(test, f"error queue: {step.get('got') or step.get('error')}")
-        return False
+        return False, f"error queue: {step.get('got') or step.get('error')}", code
+
+    def errors_clear(self, test, tolerate=(), note=''):
+        """Ask the error queue; a non-zero code fails the test. Returns True when it is 0."""
+        clear, why, code = self.queue(test, tolerate, note)
+        if not clear:
+            self.fail(test, why)
+            test.setdefault('code', code)
+        return clear
 
     def drain(self):
         """Empty the error queue of what a probe (MIN/MAX, a readback) left there."""
@@ -418,9 +561,10 @@ class Run:
     # -- the sweep
     def run(self):
         self.cert['started'] = self.clock()
-        gets = [(v, c) for v, c in self.commands if v in ('get', 'nab')]
-        sets = [(v, c) for v, c in self.commands if v in ('set', 'rig')]
-        dos = [(v, c) for v, c in self.commands if v == 'do']
+        picked = [(v, c) for v, c in self.commands if self.only is None or f'{v}:{c}' in self.only]
+        gets = [(v, c) for v, c in picked if v in ('get', 'nab')]
+        sets = [(v, c) for v, c in picked if v in ('set', 'rig')]
+        dos = [(v, c) for v, c in picked if v == 'do']
         # *RST last among the actions: it is the one that moves everything.
         dos.sort(key=lambda vc: '*RST' in str((find_endpoint(self.endpoints, *vc)[1] or {}).get('scpi', '')).upper())
         self.progress['total'] = 3 + len(gets) + len(sets) + len(dos) + 2
@@ -428,15 +572,18 @@ class Run:
             self.t_identity()
             self.t_error_clearing()
             self.outputs_off()
-            self.snapshot(sets)
+            # every setting the GUI drives is read first, not just the ones tried again:
+            # whatever a test moves is put back to what it was before this run
+            self.snapshot([(v, c) for v, c in self.commands if v in ('set', 'rig')])
             for v, c in gets:
-                self.t_get(v, c)
+                self.edited(v, c, self.t_get)
             for v, c in sets:
-                self.t_set(v, c)
+                self.edited(v, c, self.t_set)
             for v, c in dos:
-                self.t_do(v, c)
+                self.edited(v, c, self.t_do)
         finally:
             self.put_back()
+        self.merge()
         self.t_final()
         self.t_roles()
         self.finish()
@@ -506,7 +653,49 @@ class Run:
             got = self.exchange(f'{head}?').get('raw')
             if got is not None:
                 self.before[head] = unquote(got)
+                kind = str(((ep or {}).get('arg') or {}).get('kind') or '')
+                vals = [str(x) for x in (((ep or {}).get('arg') or {}).get('values') or [])][:MAX_ENUM_VALUES]
+                if kind == 'enum' and vals and not OUTPUT_STATE.search(head):
+                    self.setups.append((head, vals))
+        self.cert['setups'] = {h: vals for h, vals in self.setups}
         self.drain()
+
+    def edited(self, verb, command, test):
+        """One test, with the person's edits around it: their settings made first (and put
+        back after, last first), their values and range used by the test itself."""
+        ed = self.edits.get(f'{verb}:{command}') or {}
+        pre, made = [], []
+        for line in ed.get('before') or []:
+            head = header_of(line)
+            made.append((head, self.before.get(head)))
+            pre.append(self.ask(line))
+        refused = None
+        if pre:
+            step = self.ask(self.error_query)
+            pre.append(step)
+            if error_code(step.get('got')) not in (0, None):
+                refused = step.get('got')
+                self.drain()
+        n = len(self.tests)
+        test(verb, command)
+        t = self.tests[n] if len(self.tests) > n else None
+        for head, was in reversed(made):
+            if was is not None:
+                s = self.ask(f'{head} {was}')
+                if t is not None:
+                    t['steps'].append(s)
+        if made:
+            self.drain()
+        if t is None:
+            return
+        if self.only is not None:
+            t['retried'] = True
+        if ed:
+            t['edits'] = ed
+        if pre:
+            t['steps'] = pre + t['steps']
+        if refused:
+            self.fail(t, f'a setting you asked to make first was refused: {refused}')
 
     def t_get(self, verb, command):
         v, ep = find_endpoint(self.endpoints, verb, command)
@@ -516,7 +705,8 @@ class Run:
             return self.step_done()
         q = str(ep.get('scpi') or '').strip()
         if '<' in q:
-            default = str((ep.get('arg') or {}).get('default') or '')
+            mine = (self.edits.get(f'{verb}:{command}') or {}).get('values') or []
+            default = str(mine[0] if mine else (ep.get('arg') or {}).get('default') or '')
             if not default:
                 t['verdict'], t['why'] = 'not exercised', 'takes arguments the SDK gives no default for'
                 return self.step_done()
@@ -584,31 +774,48 @@ class Run:
                     self.fail(t, f"SDK says it goes down to {sdk_min:g}; the unit stops at {limits['MIN']:g}")
                 if sdk_max is not None and sdk_max > limits['MAX'] + 1e-12:
                     self.fail(t, f"SDK says it goes up to {sdk_max:g}; the unit stops at {limits['MAX']:g}")
-            values = [x for x in (limits['MIN'], limits['MAX']) if x is not None]
+            ends = [limits['MIN'], limits['MAX']]
+            ed = self.edits.get(f'{verb}:{command}') or {}
+            if ed.get('min') is not None or ed.get('max') is not None:
+                ends = [ed['min'] if ed.get('min') is not None else ends[0],
+                        ed['max'] if ed.get('max') is not None else ends[1]]
+                t['range_tried'] = ends
+            values = [x for x in ends if x is not None]
+            values += [x for x in (as_number(v) for v in ed.get('values') or []) if x is not None]
             if not values:
                 t['verdict'], t['why'] = 'not exercised', 'neither the unit nor the SDK gives a range: only written back'
                 values = []
             values = [repr(x) if kind == 'numeric' else str(int(x)) for x in values]
         elif kind in ('enum', 'bool'):
-            values = [str(x) for x in (arg.get('values') or [])][:MAX_ENUM_VALUES]
+            mine = (self.edits.get(f'{verb}:{command}') or {}).get('values')
+            values = [str(x) for x in (mine or arg.get('values') or [])][:MAX_ENUM_VALUES]
         withheld = []
         if OUTPUT_STATE.search(head) and not self.allow_outputs:
             withheld = [x for x in values if x.upper() in ON_WORDS]
             values = [x for x in values if x.upper() not in ON_WORDS]
+        lo, hi = (t.get('range') or [None, None]) if t.get('range_from') == 'unit' else (None, None)
         for value in values:
-            s = self.ask(f'{head} {value}')
-            t['steps'].append(s)
-            if s.get('error'):
-                self.fail(t, f'{head} {value}: {s["error"]}')
+            x = as_number(value) if kind in ('numeric', 'integer') else None
+            if x is not None and lo is not None and hi is not None and not lo - 1e-12 <= x <= hi + 1e-12:
+                self.refusal(t, head, value, kind, lo, hi)
                 continue
-            back = self.ask(f'{head}?')
-            t['steps'].append(back)
-            agreed = same_value(value, back.get('got'), kind)
-            if not agreed:
-                self.fail(t, f"set {value}, read back {back.get('got') or back.get('error')}")
-            at_limit = agreed and kind in ('numeric', 'integer') and t.get('range_from') == 'unit'
-            self.errors_clear(t, COUPLED if at_limit else (),
-                              f'reached {value}; the unit moved a coupled setting to get there')
+            at_limit = kind in ('numeric', 'integer') and t.get('range_from') == 'unit'
+            ok, why, code = self.try_value(t, head, value, kind, at_limit)
+            if not ok and code in COUPLED:
+                self.drain()
+                found = self.find_setup(t, head, value, kind, original)
+                if found:
+                    other, needed, was = found
+                    t.setdefault('needs', []).append({'value': value, 'setting': f'{other} {needed}',
+                                                      'refused_in': f'{other} {was}', 'why': why})
+                    t.setdefault('notes', []).append(
+                        f'{value}: refused while {other} is {was} ({why}); works once {other} is {needed}')
+                    t['tolerated'] = True        # the setup moved: every earlier setting is written again
+                    continue
+            if not ok:
+                self.fail(t, why)
+                if code not in (0, None):
+                    t.setdefault('code', code)
         # Put it back as it was — and, when a coupled setting moved, every setting before it.
         s = self.ask(f'{head} {original}')
         t['steps'].append(s)
@@ -627,6 +834,68 @@ class Run:
                 f"{', '.join(withheld)} withheld: it would energise the output (run with outputs allowed)"
         self.errors_clear(t)
         self.step_done()
+
+    def try_value(self, t, head, value, kind, at_limit=False):
+        """Set one value, read it back, ask the queue: (ok, why, code). Fails nothing itself."""
+        s = self.ask(f'{head} {value}')
+        t['steps'].append(s)
+        if s.get('error'):
+            return False, f'{head} {value}: {s["error"]}', None
+        back = self.ask(f'{head}?')
+        t['steps'].append(back)
+        agreed = same_value(value, back.get('got'), kind)
+        clear, qwhy, code = self.queue(t, COUPLED if agreed and at_limit else (),
+                                       f'reached {value}; the unit moved a coupled setting to get there')
+        if not agreed:
+            why = f"set {value}, read back {back.get('got') or back.get('error')}"
+            return False, why + (f' — {qwhy}' if not clear else ''), code
+        if not clear:
+            return False, qwhy, code
+        return True, '', 0
+
+    def find_setup(self, t, head, value, kind, original):
+        """The unit refused `head value` in its current state. Try it under each of the GUI's
+        own enum settings in turn — the 33220A modulates SIN, not NOIS — putting both back
+        after every try. (other, value it needed, what it was) for the first that works."""
+        tries = 0
+        for other, vals in self.setups:
+            was = self.before.get(other)
+            if other == head or was is None:
+                continue
+            for ov in vals:
+                if same_value(ov, was, 'enum'):
+                    continue
+                if tries >= SETUP_TRIES:
+                    return None
+                tries += 1
+                t['steps'].append(self.ask(f'{other} {ov}'))
+                self.drain()
+                ok, _why, _code = self.try_value(t, head, value, kind)
+                t['steps'].append(self.ask(f'{head} {original}'))
+                t['steps'].append(self.ask(f'{other} {was}'))
+                self.drain()
+                if ok:
+                    return other, ov, was
+        return None
+
+    def refusal(self, t, head, value, kind, lo, hi):
+        """A value the person typed outside the unit's own MIN…MAX: the unit must not take it."""
+        s = self.ask(f'{head} {value}')
+        t['steps'].append(s)
+        back = self.ask(f'{head}?')
+        t['steps'].append(back)
+        got = as_number(back.get('got'))
+        if got is None:
+            self.fail(t, f"{value} (outside {lo:g} … {hi:g}): read back {back.get('got') or back.get('error')}")
+        elif lo - 1e-12 <= got <= hi + 1e-12:
+            t.setdefault('notes', []).append(
+                f'{value} is outside the unit\'s range {lo:g} … {hi:g}: it refused it and kept {got:g}')
+            self.queue(t, REFUSED | COUPLED, 'the refusal expected')
+            self.drain()
+            return
+        else:
+            self.fail(t, f'the unit took {value}, beyond its own range {lo:g} … {hi:g}')
+        self.drain()
 
     def t_do(self, verb, command):
         v, ep = find_endpoint(self.endpoints, verb, command)
@@ -655,6 +924,26 @@ class Run:
             self.exchange(f"{header_of(t['scpi'])} {t['restored']}")
         for head, value in self.restore:
             self.exchange(f'{head} {value}')
+
+    def merge(self):
+        """A retry: its tests take the place of the same tests on the previous certificate."""
+        if not self.previous:
+            return
+        fresh = {(t.get('verb'), t['name']): t for t in self.tests}
+        merged, used = [], set()
+        for old in self.previous.get('tests') or []:
+            key = (old.get('verb'), old['name'])
+            if old['name'] in ('Left clean', 'SDK roles'):
+                continue
+            if key in fresh:
+                merged.append(fresh[key])
+                used.add(key)
+            else:
+                merged.append(old)
+        merged += [t for k, t in fresh.items() if k not in used]
+        self.tests = merged
+        self.cert['retry'] = {'of': self.previous.get('finished'), 'tests': sorted(self.only or []),
+                              'edits': self.edits}
 
     def t_final(self):
         t = self.new_test('Left clean', what='after the sweep the error queue reads 0')
@@ -691,6 +980,10 @@ class Run:
     def finish(self):
         self.cert['finished'] = self.clock()
         self.cert['tests'] = self.tests
+        for t in self.tests:
+            t['help'] = advice(t, self.cert)
+            if not t['help']:
+                t.pop('help')
         counts = {}
         for t in self.tests:
             counts[t['verdict']] = counts.get(t['verdict'], 0) + 1
@@ -863,8 +1156,12 @@ class Book:
             out['why'] = why
         return out
 
-    def start(self, slug, allow_outputs=False):
-        """Begin a certification in the background. Returns (status, error)."""
+    def start(self, slug, allow_outputs=False, retry=None, edits=None):
+        """Begin a certification in the background. Returns (status, error).
+
+        `retry` (['set:Set_Am_State', …]) tries just those tests again, with the person's
+        `edits` ({key: {before, values, min, max}}), merged into the latest certificate —
+        which must still be of this unit, this GUI and this SDK."""
         if slug in self.runs:
             return self.status(slug), None
         try:
@@ -873,6 +1170,23 @@ class Book:
             return None, str(err)
         if declared_of(self.library, device):
             return None, f'{slug} is listen-only, declared on its sheet — it answers nothing, so it is not tested'
+        previous, only = None, None
+        commands = gui_commands(frames)
+        clean, err = clean_edits(edits, commands, (api or {}).get('endpoints') or {}, allow_outputs)
+        if err:
+            return None, err
+        if retry or clean:
+            previous = self.latest(slug)
+            if previous is None or previous.get('verdict') == 'aborted':
+                return None, 'there is no finished certificate to try again: test the whole GUI'
+            if str(previous.get('serial') or '') != str(device.get('serial') or '') \
+                    or previous.get('gui_hash') != gui_hash(commands) \
+                    or previous.get('sdk_hash') != hashlib.sha256(text.encode()).hexdigest()[:16]:
+                return None, 'the unit, the GUI or the SDK changed since that certificate: test the whole GUI'
+            only = set(str(k) for k in (retry or [])) | set(clean)
+            unknown = only - {f'{v}:{c}' for v, c in commands}
+            if unknown:
+                return None, f"not commands this GUI drives: {', '.join(sorted(unknown))}"
 
         def work():
             link = None
@@ -893,7 +1207,7 @@ class Book:
                     link.close()
 
         run = Run(slug, device, frames, api, roles, None, allow_outputs=allow_outputs, clock=self.clock,
-                  api_text=text)
+                  api_text=text, only=only, edits=clean, previous=previous)
         self.runs[slug] = run
         threading.Thread(target=work, name=f'certify-{slug}', daemon=True).start()
         return self.status(slug), None
@@ -915,48 +1229,115 @@ TONE = {'aborted': 'warn', 'pass': 'ok', 'certified': 'ok', 'fail': 'bad', 'fail
         'withheld': 'warn', 'not exercised': 'warn', 'n/a': 'na'}
 
 
+def _edit_form(t, key, e):
+    """The person's edits for one test: settings first, its values, its own min/max."""
+    ed = t.get('edits') or {}
+    kind = t.get('what') if t.get('verb') in ('set', 'rig') else ''
+    rng = t.get('range') or [None, None]
+    suggest = ''.join(
+        f'<button type=button class=use data-line="{e(n["setting"])}">use {e(n["setting"])}</button>'
+        for n in t.get('needs') or [])
+    fields = (f'<label>Settings to make first <small>(one per line: HEADER VALUE — the GUI\'s own settings; '
+              f'put back after)</small><textarea name=before rows=2 placeholder="FUNCtion SIN">'
+              f'{e(chr(10).join(ed.get("before") or []))}</textarea></label>'
+              f'<div class=adder><select name=head><option value="">add a setting…</option></select>'
+              f'<select name=value></select><button type=button class=add>add</button>{suggest}</div>')
+    if kind in ('numeric', 'integer'):
+        fields += (f'<div class=row><label>min <input name=min inputmode=decimal value="{e(ed.get("min", ""))}" '
+                   f'placeholder="{e(rng[0])}"></label><label>max <input name=max inputmode=decimal '
+                   f'value="{e(ed.get("max", ""))}" placeholder="{e(rng[1])}"></label>'
+                   f'<label>more values <input name=values value="{e(", ".join(ed.get("values") or []))}" '
+                   f'placeholder="e.g. 0.5, 2"></label></div>'
+                   f'<div class=note>Blank = the unit\'s own MIN/MAX. A value outside the unit\'s range is a '
+                   f'refusal test: the unit must not take it.</div>')
+    elif kind in ('enum', 'bool'):
+        fields += (f'<label>values to try <input name=values value="{e(", ".join(ed.get("values") or []))}" '
+                   f'placeholder="blank = every value the SDK names"></label>')
+    elif t.get('verb') in ('get', 'nab') and '<' in str(t.get('scpi') or ''):
+        fields += (f'<label>argument <input name=values value="{e(", ".join(ed.get("values") or []))}"></label>')
+    return f'<details class=edit data-key="{e(key)}"><summary>Edit this test</summary>{fields}</details>'
+
+
 def render_html(cert):
     e = lambda x: html.escape(str(x if x is not None else '—'))   # noqa: E731
     when = lambda ts: time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ts)) if ts else '—'  # noqa: E731
-    rows = []
+    live = set(cert.get('gui_commands') or [])
+    rows, helps = [], []
     for t in cert.get('tests') or []:
+        key = f"{t.get('verb')}:{t.get('command')}"
+        mine = key in live and t['name'] == t.get('command')
         steps = ''.join(
             f"<li><code>{e(s.get('send'))}</code> → {e(s.get('got', s.get('error')))}"
             f"<span class=ms>{e(s.get('ms'))} ms</span></li>" for s in t.get('steps') or [])
         extra = ''
         if t.get('range'):
             extra += f"<div class=note>range {e(t['range'][0])} … {e(t['range'][1])} (from the {e(t.get('range_from'))})</div>"
+        if t.get('range_tried'):
+            extra += f"<div class=note>tried {e(t['range_tried'][0])} … {e(t['range_tried'][1])} (edited)</div>"
+        if t.get('edits', {}).get('before'):
+            extra += f"<div class=note>made first: <code>{e('; '.join(t['edits']['before']))}</code> (edited)</div>"
         extra += ''.join(f'<div class=note>{e(n)}</div>' for n in t.get('notes') or [])
         if t.get('roles'):
             extra += ''.join(f'<div class=note><b>{e(k)}</b>: {e(v)}</div>' for k, v in t['roles'].items())
+        help_ = ''.join(f'<div class=help>💡 {e(h)}</div>' for h in t.get('help') or [])
+        if t.get('help') and t['verdict'] != 'pass':
+            helps.append(f"<li><a href='#t{len(rows)}'>{e(t['name'])}</a> — {e(t['help'][0])}</li>")
+        tags = (' <span class=tag>tried again</span>' if t.get('retried') else '') + \
+               (' <span class=tag>edited</span>' if t.get('edits') else '')
+        tick = (f"<label class=tick><input type=checkbox class=pick value='{e(key)}'"
+                f"{' checked' if t['verdict'] == 'fail' else ''}> again</label>") if mine else ''
         rows.append(
-            f"<tr class={TONE.get(t['verdict'], 'na')}><td><span class=pill>{e(t['verdict'])}</span></td>"
-            f"<td><b>{e(t['name'])}</b><div class=sub>{e(t.get('verb'))} · <code>{e(t.get('scpi'))}</code></div>"
+            f"<tr id=t{len(rows)} class={TONE.get(t['verdict'], 'na')}><td><span class=pill>{e(t['verdict'])}</span>{tick}</td>"
+            f"<td><b>{e(t['name'])}</b>{tags}<div class=sub>{e(t.get('verb'))} · <code>{e(t.get('scpi'))}</code></div>"
             f"<div class=sub>{e(t.get('what'))}</div>{extra}"
-            f"{'<div class=why>' + e(t['why']) + '</div>' if t.get('why') else ''}</td>"
+            f"{'<div class=why>' + e(t['why']) + '</div>' if t.get('why') else ''}{help_}"
+            f"{_edit_form(t, key, e) if mine else ''}</td>"
             f"<td><ul>{steps}</ul></td></tr>")
     counts = ' · '.join(f'{v} {k}' for k, v in sorted((cert.get('counts') or {}).items()))
     verdict = cert.get('verdict', '—')
+    data = json.dumps({'slug': cert.get('slug'), 'setups': cert.get('setups') or {},
+                       'allow_outputs': bool(cert.get('allow_outputs'))}).replace('</', '<\\/')
+    retry = cert.get('retry')
+    retried = (f"<dt>Tried again</dt><dd>{e(len(retry.get('tests') or []))} test(s) on {when(cert.get('finished'))}, "
+               f"merged into the run of {when(retry.get('of'))}"
+               f"{' — with your edits' if retry.get('edits') else ''}</dd>") if retry else ''
+    helpbox = (f"<section class=helpbox><h2>Help</h2><ul>{''.join(helps)}</ul>"
+               f"<p class=sub>Tick the tests to try again (the failed ones are ticked), edit any of them — a setting "
+               f"to make first, the values it tries, your own min and max — and press <b>Try again</b>. Only the "
+               f"ticked tests are run; the results replace theirs on this certificate. Every failure is also a "
+               f"red-flag ticket.</p></section>") if helps else ''
     return f"""<!doctype html><html lang=en><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width, initial-scale=1">
 <title>GUI Certificate</title>
 <style>
-:root {{ --bg:#fbfaf7; --ink:#1d1d1b; --mute:#6b6b66; --line:#dedbd2; --ok:#1f7a3f; --bad:#b3261e; --warn:#9a6a00; --card:#fff; }}
-@media (prefers-color-scheme: dark) {{ :root {{ --bg:#141413; --ink:#ecebe6; --mute:#a3a29b; --line:#33332f; --ok:#5cc282; --bad:#f2867e; --warn:#e3b341; --card:#1d1d1b; }} }}
+:root {{ --bg:#fbfaf7; --ink:#1d1d1b; --mute:#6b6b66; --line:#dedbd2; --ok:#1f7a3f; --bad:#b3261e; --warn:#9a6a00; --card:#fff; --tip:#eef4fb; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --bg:#141413; --ink:#ecebe6; --mute:#a3a29b; --line:#33332f; --ok:#5cc282; --bad:#f2867e; --warn:#e3b341; --card:#1d1d1b; --tip:#1d2733; }} }}
 body {{ background:var(--bg); color:var(--ink); font:15px/1.45 system-ui, sans-serif; margin:0; padding:24px 16px; }}
 main {{ max-width:1100px; margin:0 auto; }}
-header {{ border:2px solid var(--line); border-radius:10px; padding:20px; background:var(--card); }}
+header, .helpbox {{ border:2px solid var(--line); border-radius:10px; padding:20px; background:var(--card); }}
+.helpbox {{ margin-top:14px; background:var(--tip); }} .helpbox h2 {{ margin:0 0 6px; font-size:17px; }}
 h1 {{ margin:0 0 4px; font-size:22px; }} .seal {{ float:right; font-size:20px; font-weight:700; padding:6px 14px; border-radius:8px; border:2px solid; }}
 .seal.ok {{ color:var(--ok); }} .seal.bad {{ color:var(--bad); }} .seal.warn {{ color:var(--warn); }}
 dl {{ display:grid; grid-template-columns:max-content 1fr; gap:4px 16px; margin:14px 0 0; }} dt {{ color:var(--mute); }} dd {{ margin:0; overflow-wrap:anywhere; }}
-table {{ width:100%; border-collapse:collapse; margin-top:18px; background:var(--card); }}
+.bar {{ position:sticky; top:0; z-index:2; display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; margin-top:14px; padding:10px 12px; background:var(--card); border:1px solid var(--line); border-radius:8px; }}
+.bar .say {{ color:var(--mute); flex:1 1 220px; }}
+button {{ font:inherit; padding:5px 12px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--ink); cursor:pointer; }}
+button.go {{ background:var(--ink); color:var(--bg); font-weight:600; }} button:disabled {{ opacity:.5; cursor:default; }}
+table {{ width:100%; border-collapse:collapse; margin-top:14px; background:var(--card); }}
 td {{ border-top:1px solid var(--line); padding:8px; vertical-align:top; }} td:first-child {{ width:110px; }}
 ul {{ margin:0; padding-left:16px; }} li {{ overflow-wrap:anywhere; }} code {{ font-size:13px; }}
 .ms {{ color:var(--mute); margin-left:8px; font-size:12px; }} .sub, .note {{ color:var(--mute); font-size:13px; }}
-.why {{ margin-top:4px; font-weight:600; }} .pill {{ font-weight:700; font-size:12px; text-transform:uppercase; }}
+.why {{ margin-top:4px; font-weight:600; }} .pill {{ font-weight:700; font-size:12px; text-transform:uppercase; display:block; }}
+.help {{ margin-top:6px; padding:6px 8px; border-radius:6px; background:var(--tip); font-size:14px; }}
+.tag {{ font-size:11px; border:1px solid var(--line); border-radius:4px; padding:0 5px; color:var(--mute); }}
+.tick {{ display:block; margin-top:6px; font-size:13px; color:var(--mute); }}
+details.edit {{ margin-top:6px; font-size:14px; }} details.edit summary {{ cursor:pointer; color:var(--mute); }}
+details.edit label {{ display:block; margin-top:6px; }} details.edit .row {{ display:flex; flex-wrap:wrap; gap:8px; }}
+details.edit .row label {{ flex:1 1 120px; }} textarea, input:not([type=checkbox]), select {{ font:13px ui-monospace, monospace; width:100%; box-sizing:border-box; padding:4px; border:1px solid var(--line); border-radius:4px; background:var(--bg); color:var(--ink); }}
+.adder {{ display:flex; flex-wrap:wrap; gap:6px; margin-top:4px; }} .adder select {{ width:auto; flex:1 1 140px; }}
 tr.ok .pill {{ color:var(--ok); }} tr.bad .pill, tr.bad .why {{ color:var(--bad); }} tr.warn .pill, tr.warn .why {{ color:var(--warn); }}
 @media (max-width:700px) {{ td {{ display:block; width:auto !important; }} }}
-@media print {{ body {{ background:#fff; color:#000; }} }}
+@media print {{ body {{ background:#fff; color:#000; }} .bar, .tick, details.edit, .helpbox p {{ display:none; }} }}
 </style></head><body><main>
 <header><span class="seal {TONE.get(verdict, 'na')}">{e(verdict).upper()}</span>
 <h1>GUI Certificate — {e(cert.get('model'))} <small>{e(cert.get('family'))}</small></h1>
@@ -966,13 +1347,90 @@ tr.ok .pill {{ color:var(--ok); }} tr.bad .pill, tr.bad .why {{ color:var(--bad)
 <dt>Serial</dt><dd>{e(cert.get('serial'))}</dd><dt>Firmware</dt><dd>{e(cert.get('firmware'))}</dd>
 <dt>Resource</dt><dd>{e(cert.get('resource'))}</dd><dt>Panel</dt><dd>{e(cert.get('slug'))}</dd>
 <dt>Tested</dt><dd>{when(cert.get('started'))} → {when(cert.get('finished'))}</dd>
+{retried}
 <dt>Result</dt><dd>{e(counts)}</dd>
 <dt>GUI commands</dt><dd>{e(len(cert.get('gui_commands') or []))} (gui {e(cert.get('gui_hash'))}, sdk {e(cert.get('sdk_hash'))})</dd>
 <dt>Outputs</dt><dd>{'allowed to switch on' if cert.get('allow_outputs') else 'kept off; switching on withheld'}</dd>
 {'<dt>Aborted</dt><dd>' + e(cert['aborted']) + '</dd>' if cert.get('aborted') else ''}
 </dl></header>
+{helpbox}
+<div class=bar>
+<button type=button class=go id=again>Try again</button>
+<button type=button id=failed>Tick the failed</button>
+<button type=button id=none>Untick all</button>
+<button type=button id=whole>Test the whole GUI again</button>
+<label><input type=checkbox id=outputs{' checked' if cert.get('allow_outputs') else ''}> outputs may be switched on — nothing is connected</label>
+<span class=say id=say></span>
+</div>
 <table>{''.join(rows)}</table>
-</main></body></html>"""
+</main>
+<script type=application/json id=cert-data>{data}</script>
+<script>{_PAGE_JS}</script>
+</body></html>"""
+
+
+_PAGE_JS = r"""
+(() => {
+  const D = JSON.parse(document.getElementById('cert-data').textContent);
+  const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  const say = (t) => { $('#say').textContent = t; };
+  const picks = () => $$('.pick');
+  const count = () => { const n = picks().filter(p => p.checked).length; $('#again').textContent = n ? `Try again (${n})` : 'Try again'; $('#again').disabled = !n; };
+  // the setting adder: the GUI's own enum settings, and their values
+  for (const d of $$('details.edit')) {
+    const head = $('select[name=head]', d), value = $('select[name=value]', d), box = $('textarea[name=before]', d);
+    for (const h of Object.keys(D.setups).sort()) head.add(new Option(h, h));
+    head.onchange = () => { value.innerHTML = ''; for (const v of D.setups[head.value] || []) value.add(new Option(v, v)); };
+    const add = (line) => { box.value = (box.value.trim() ? box.value.trim() + '\n' : '') + line; mark(d); };
+    $('button.add', d).onclick = () => { if (head.value && value.value) add(`${head.value} ${value.value}`); };
+    for (const b of $$('button.use', d)) b.onclick = () => add(b.dataset.line);
+    d.addEventListener('input', () => mark(d));
+  }
+  function mark(d) { const p = $(`.pick[value="${CSS.escape(d.dataset.key)}"]`); if (p) { p.checked = true; count(); } }
+  function edits(keys) {
+    const out = {};
+    for (const d of $$('details.edit')) {
+      if (!keys.includes(d.dataset.key)) continue;
+      const ed = {}, f = (n) => { const el = $(`[name=${n}]`, d); return el ? el.value.trim() : ''; };
+      if (f('before')) ed.before = f('before').split('\n').map(s => s.trim()).filter(Boolean);
+      if (f('values')) ed.values = f('values').split(/[,\n]/).map(s => s.trim()).filter(Boolean);
+      if (f('min') !== '') ed.min = f('min');
+      if (f('max') !== '') ed.max = f('max');
+      if (Object.keys(ed).length) out[d.dataset.key] = ed;
+    }
+    return out;
+  }
+  const buttons = () => $$('.bar button');
+  async function go(body) {
+    buttons().forEach(b => b.disabled = true);
+    say('starting…');
+    try {
+      const res = await fetch('/api/os/certify', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slug: D.slug, allow_outputs: $('#outputs').checked, ...body }) });
+      const st = await res.json();
+      if (!res.ok) { say(st.error || `HTTP ${res.status}`); buttons().forEach(b => b.disabled = false); count(); return; }
+    } catch (err) { say(`the OS API did not answer: ${err.message}`); buttons().forEach(b => b.disabled = false); count(); return; }
+    poll();
+  }
+  async function poll() {
+    let st = {};
+    try { st = await (await fetch(`/api/os/certify?slug=${encodeURIComponent(D.slug)}`, { cache: 'no-store' })).json(); } catch (err) { /* keep polling */ }
+    if (st.running) {
+      const p = st.progress || {};
+      say(`${p.done || 0} / ${p.total || '?'} — ${p.now || ''}${p.held ? ' (waiting: ' + p.held + ')' : ''}`);
+      return setTimeout(poll, 1000);
+    }
+    say(`done — ${st.verdict || 'no certificate'}${st.why ? ': ' + st.why : ''}. Loading the new certificate…`);
+    setTimeout(() => location.reload(), 600);
+  }
+  $('#again').onclick = () => { const keys = picks().filter(p => p.checked).map(p => p.value); go({ retry: keys, edits: edits(keys) }); };
+  $('#failed').onclick = () => { picks().forEach(p => p.checked = !!p.closest('tr.bad')); count(); };
+  $('#none').onclick = () => { picks().forEach(p => p.checked = false); count(); };
+  $('#whole').onclick = () => go({});
+  picks().forEach(p => p.onchange = count);
+  count();
+})();
+"""
 
 
 BOOK = None

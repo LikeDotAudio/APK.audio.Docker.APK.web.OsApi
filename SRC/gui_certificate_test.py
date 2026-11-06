@@ -407,5 +407,102 @@ class CertifyOneCommandTest(unittest.TestCase):
             self.assertEqual(book.tries('MY123', 'Set_Volt'), {'pass': 2, 'fail': 1})
 
 
+class Modulating(FakeUnit):
+    """AM can be switched on only while FUNC is not RES (the 33220A will not modulate NOISE)."""
+
+    def __init__(self, never=False, **kw):
+        super().__init__(**kw)
+        self.state.update({'FUNC': 'RES', 'AM': '0'})
+        self.enums['AM'] = ('0', '1')
+        self.never = never
+
+    def one(self, c):
+        head, _, value = c.partition(' ')
+        if head.upper() == 'AM' and value.upper() in ('ON', '1') and (self.never or self.state['FUNC'] == 'RES'):
+            self.errors.append('-221,"Settings conflict; not able to modulate this function"')
+            return None
+        return super().one(c)
+
+
+MOD_API = json.loads(json.dumps(API))
+MOD_API['endpoints']['set']['Set_Am'] = {'scpi': 'AM <value>', 'arg': {'kind': 'bool', 'values': ['OFF', 'ON']}}
+MOD_GUI = frames(('set', 'Set_Func'), ('set', 'Set_Am'), ('set', 'Set_Volt'))
+
+
+class StateAndHelpTest(unittest.TestCase):
+    def test_a_setting_refused_in_this_state_is_found_a_setting_that_lets_it_work(self):
+        unit = Modulating()
+        cert = run(unit, gui=MOD_GUI, api=MOD_API, roles=())
+        t = named(cert, 'Set_Am')
+        self.assertEqual(t['verdict'], 'pass', t.get('why'))
+        self.assertEqual(t['needs'][0]['setting'], ':FUNC VOLTage')
+        self.assertEqual(t['needs'][0]['refused_in'], ':FUNC RES')
+        self.assertIn('only once :FUNC VOLTage', t['help'][0])
+        self.assertEqual((unit.state['FUNC'], unit.state['AM']), ('RES', '0'))     # every value put back
+
+    def test_refused_in_every_state_fails_with_help(self):
+        cert = run(Modulating(never=True), gui=MOD_GUI, api=MOD_API, roles=())
+        t = named(cert, 'Set_Am')
+        self.assertEqual(t['verdict'], 'fail')
+        self.assertIn('-221', t['why'])
+        self.assertIn('Edit the test', t['help'][0])
+        self.assertIn(':FUNC', t['help'][0])
+
+    def test_a_value_beyond_the_units_range_must_be_refused(self):
+        unit = FakeUnit()
+        cert = run(unit, gui=MOD_GUI, api=MOD_API, roles=(),
+                   edits={'set:Set_Volt': {'min': 2.0, 'max': 25.0, 'values': ['7']}})
+        t = named(cert, 'Set_Volt')
+        self.assertEqual(t['verdict'], 'pass', t.get('why'))
+        self.assertEqual(t['range_tried'], [2.0, 25.0])
+        self.assertIn('VOLT 7.0', unit.sent)
+        self.assertTrue(any('outside' in n for n in t['notes']))
+        self.assertEqual(unit.state['VOLT'], '1.0')
+
+    def test_edits_only_use_the_guis_own_settings(self):
+        cmds = gc.gui_commands(MOD_GUI)
+        ep = MOD_API['endpoints']
+        ok, err = gc.clean_edits({'set:Set_Am': {'before': ':func voltage', 'max': ''}}, cmds, ep)
+        self.assertIsNone(err)
+        self.assertEqual(ok, {'set:Set_Am': {'before': [':FUNC voltage']}})
+        for bad in ({'set:Set_Am': {'before': ':CAL:ALL 1'}}, {'set:Set_Am': {'before': ':FUNC RES;*RST'}},
+                    {'set:Set_Am': {'before': 'OUTP ON'}}, {'do:Sanitize': {}},
+                    {'set:Set_Volt': {'min': 'a lot'}}, {'set:Set_Volt': {'min': 5, 'max': 1}}):
+            self.assertIsNotNone(gc.clean_edits(bad, cmds, ep)[1], bad)
+
+    def test_the_page_offers_try_again_and_edits(self):
+        page = gc.render_html(run(Modulating(never=True), gui=MOD_GUI, api=MOD_API, roles=()))
+        self.assertIn('id=again', page)
+        self.assertIn("value='set:Set_Am' checked", page)
+        self.assertIn('Edit this test', page)
+        self.assertIn('class=helpbox', page)
+
+
+class RetryTest(BookTest):
+    def test_tried_again_with_edits_and_merged_into_the_certificate(self):
+        self.certify(allow_outputs=True)
+        first = self.book.latest('M1_MY123')
+        self.certify(allow_outputs=True, retry=['set:Set_Volt'], edits={'set:Set_Volt': {'min': 1, 'max': 5}})
+        cert = self.book.latest('M1_MY123')
+        self.assertEqual(cert['retry']['tests'], ['set:Set_Volt'])
+        self.assertEqual(cert['retry']['of'], first['finished'])
+        t = named(cert, 'Set_Volt')
+        self.assertTrue(t['retried'])
+        self.assertEqual(t['range_tried'], [1.0, 5.0])
+        self.assertEqual([x['name'] for x in cert['tests']], [x['name'] for x in first['tests']])
+        self.assertFalse(named(cert, 'Get_Volt').get('retried'))
+        self.assertTrue(self.book.status('M1_MY123')['valid'])
+
+    def test_no_retry_without_a_certificate_or_after_the_gui_changed(self):
+        _s, err = self.book.start('M1_MY123', retry=['set:Set_Volt'])
+        self.assertIn('test the whole GUI', err)
+        self.certify(allow_outputs=True)
+        self.panels.gui = GUI + frames(('get', 'Read_IDN'))
+        _s, err = self.book.start('M1_MY123', retry=['set:Set_Volt'])
+        self.assertIn('changed', err)
+        _s, err = self.book.start('M1_MY123', edits={'set:Nope': {}})
+        self.assertIn('not a command', err)
+
+
 if __name__ == '__main__':
     unittest.main()
