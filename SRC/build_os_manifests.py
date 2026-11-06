@@ -218,6 +218,7 @@ def bim_bench():
 # static site shows the library without /api. One file per category keeps a page's
 # first read small. Never hand-edited.
 BIM_LIBRARY_DIR = os.path.join('bim', 'library')
+BIM_LIBRARY_APP = ('library.html', 'apk-bim-library.js', 'apk-bim-library.css')
 
 
 def bim_library_slug(category):
@@ -243,6 +244,13 @@ def bim_library():
                                                             'items': [BP.block(p) for p in parts]}
     tree['snapshot'] = 'OS/system/bim/library/ — written by WEB.OsApi build_os_manifests.py; never hand-edited'
     files[os.path.join(BIM_LIBRARY_DIR, 'tree.json')] = tree
+    # THE APP ITSELF, beside its data (ROAD-3570): the BIM library app lives in the BIM
+    # image (SRC/bim/ui, served on :8160/library). The public site has no 8160, so the
+    # same three files are published here; with no API beside them the page reads the
+    # snapshot files next to it. A copy written by this script, gated by --check.
+    for name in BIM_LIBRARY_APP:
+        with open(os.path.join(BIM_SRC, 'bim', 'ui', name), encoding='utf-8') as fh:
+            files[os.path.join(BIM_LIBRARY_DIR, name)] = fh.read()
     return files
 
 
@@ -304,7 +312,7 @@ def main():
         target = os.path.join(SYSTEM_DIRECTORY, name)
         if not check:
             os.makedirs(os.path.dirname(target), exist_ok=True)
-        text = json.dumps(payload, indent=2, ensure_ascii=False) + '\n'
+        text = payload if isinstance(payload, str) else json.dumps(payload, indent=2, ensure_ascii=False) + '\n'
         if check:
             if differs(target, text):
                 stale.append(os.path.relpath(target, REPO_ROOT))
