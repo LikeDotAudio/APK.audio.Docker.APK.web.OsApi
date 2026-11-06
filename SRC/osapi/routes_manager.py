@@ -9,6 +9,7 @@ with every route's body unchanged; registered in osapi.routing by importing this
 
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -232,6 +233,47 @@ def get_endpoints(self, path, qs):
         upstream = urllib.request.urlopen(url, timeout=ENDPOINTS_TIMEOUT_S)
     except urllib.error.HTTPError as answer:
         upstream = answer                         # DockTor's own error is an answer
+    except (urllib.error.URLError, OSError, ValueError):
+        return self.send_json({'error': 'docktor unreachable'}, 503)
+    with upstream:
+        try:
+            raw = upstream.read(ENDPOINTS_MAX_BYTES + 1)
+        except OSError:
+            return self.send_json({'error': 'docktor unreachable'}, 503)
+        status = upstream.status
+    if len(raw) > ENDPOINTS_MAX_BYTES:
+        return self.send_json({'error': 'docktor answered more than 4 MB'}, 502)
+    try:
+        payload = json.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError):
+        return self.send_json({'error': 'docktor answered something that is not JSON'}, 502)
+    return self.send_json(payload, status)
+
+
+# --------------------------------------------------------------------------
+# One stack's containers, relayed from DockTor — the SECOND read-only route
+# --------------------------------------------------------------------------
+# Owner decision (2026-11-05, root ROAD-3512): a window may see every container
+# of ONE stack, including those that publish no port (the NetBox window's
+# Worker, Postgres and Valkeys). DockTor's labels listener answers
+# `GET /api/stack-containers?stack=<stack>` with trimmed rows; this relays
+# exactly that: the only thing passed through is the one stack name, checked
+# here against the same plain-name rule DockTor applies, and re-encoded.
+STACK_CONTAINERS_PATH = '/api/stack-containers'
+STACK_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$')
+
+
+@GET.route('/api/stack-containers')
+def get_stack_containers(self, path, qs):
+    stacks = (qs or {}).get('stack') or []
+    if len(stacks) != 1 or not STACK_NAME.match(stacks[0] or ''):
+        return self.send_json({'error': 'stack=<one stack name> is required'}, 400)
+    url = (DOCKTOR_URL + STACK_CONTAINERS_PATH + '?'
+           + urllib.parse.urlencode({'stack': stacks[0]}))
+    try:
+        upstream = urllib.request.urlopen(url, timeout=ENDPOINTS_TIMEOUT_S + 8)
+    except urllib.error.HTTPError as answer:
+        upstream = answer
     except (urllib.error.URLError, OSError, ValueError):
         return self.send_json({'error': 'docktor unreachable'}, 503)
     with upstream:

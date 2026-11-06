@@ -26,6 +26,7 @@ os.environ.setdefault('APKOS_QUIET', '1')
 import server                          # noqa: E402
 from osapi import routes_manager       # noqa: E402
 
+STACK = [{'name': 'Netbox-Worker', 'stack': 'DATABASE.server.NETBOX', 'running': True}]
 LABELS = {'endpoints': [{'container': 'NMOS-Registry', 'port': 8010, 'label': 'IS-04 registry'}]}
 
 
@@ -39,6 +40,8 @@ class StubDockTor(BaseHTTPRequestHandler):
         StubDockTor.seen.append(self.path)
         if self.path == '/api/endpoints/labels':
             body, status = json.dumps(LABELS).encode(), 200
+        elif self.path.startswith('/api/stack-containers?'):
+            body, status = json.dumps(STACK).encode(), 200
         else:
             body, status = b'{"error": "not here"}', 404
         self.send_response(status)
@@ -101,6 +104,15 @@ class EndpointsRelay(unittest.TestCase):
         self.assertEqual(self.ask('GET', '/api/endpoints/../stop', self.up())[0], 404)
         self.assertEqual(self.ask('POST', '/api/endpoints', self.up())[0], 404)
         self.assertEqual(StubDockTor.seen, ['/api/endpoints/labels'])
+
+    def test_one_stack_is_relayed_and_only_its_name_passes(self):
+        StubDockTor.seen.clear()
+        self.assertEqual(self.ask('GET', '/api/os/stack-containers?stack=DATABASE.server.NETBOX', self.up()), (200, STACK))
+        for bad in ('', '?stack=', '?stack=a&stack=b', '?stack=../x', '?stack=a%2Fb', '?stack=a%26all%3D1'):
+            self.assertEqual(self.ask('GET', '/api/stack-containers' + bad, self.up())[0], 400, bad)
+        self.assertEqual(self.ask('GET', '/api/stack-containers?stack=X&other=1', self.up())[0], 200)
+        self.assertEqual(StubDockTor.seen, ['/api/stack-containers?stack=DATABASE.server.NETBOX',
+                                            '/api/stack-containers?stack=X'])
 
     def test_docktor_down_is_503(self):
         status, body = self.ask('GET', '/api/endpoints', f'http://127.0.0.1:{free_port()}')
