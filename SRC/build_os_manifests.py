@@ -212,6 +212,40 @@ def bim_bench():
     return doc, via
 
 
+# THE LIBRARY AS LIBRARY EQUIPMENT SHOWS IT (ROAD-3568): every declared and seeded part,
+# as the CAD draws it (bim.part.block), with the category › maker tree. Computed by BIM's
+# own code from the library checkout — the same files the BIM server serves — so the
+# static site shows the library without /api. One file per category keeps a page's
+# first read small. Never hand-edited.
+BIM_LIBRARY_DIR = os.path.join('bim', 'library')
+
+
+def bim_library_slug(category):
+    import re
+    return re.sub(r'[^a-z0-9]+', '-', str(category).lower()).strip('-') or 'other'
+
+
+def bim_library():
+    if BIM_SRC not in sys.path:
+        sys.path.insert(0, BIM_SRC)
+    from bim import part as BP  # noqa: E402
+    from bim.store import Library  # noqa: E402
+    lib = Library(os.path.join(BIM_SRC, 'library'))
+    tree = lib.tree(BP.LIBRARY_STAGES)
+    files = {}
+    by_name = lambda p: ((p.get('manufacturer') or '').lower(), (p.get('model') or '').lower())
+    for cat in tree['categories']:
+        cat['file'] = bim_library_slug(cat['category']) + '.json'
+        parts = sorted((p for p in lib.parts.values()
+                        if p.get('stage') in BP.LIBRARY_STAGES and (p.get('category') or 'Other') == cat['category']),
+                       key=by_name)
+        files[os.path.join(BIM_LIBRARY_DIR, cat['file'])] = {'category': cat['category'],
+                                                            'items': [BP.block(p) for p in parts]}
+    tree['snapshot'] = 'OS/system/bim/library/ — written by WEB.OsApi build_os_manifests.py; never hand-edited'
+    files[os.path.join(BIM_LIBRARY_DIR, 'tree.json')] = tree
+    return files
+
+
 def parse_args(arguments):
     import argparse
     parser = argparse.ArgumentParser(
@@ -262,6 +296,7 @@ def main():
     bench, bench_via = bim_bench()
     snapshots[BIM_SNAPSHOT] = bench
     print(f'    {BIM_SNAPSHOT:<20} from {bench_via}')
+    snapshots.update(bim_library())
 
     stale = []
     print('🔍 Checking APK:OS snapshots...' if check else '📸 Writing APK:OS snapshots...')
