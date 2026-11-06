@@ -53,6 +53,7 @@ import sqlite3
 import threading
 import time
 
+import bim_part
 import bus
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -763,7 +764,10 @@ class Book:
             raise ValueError(f"no SDK for {device.get('type')}/{device.get('model')} in the instrument library")
         with open(path, encoding='utf-8') as fh:
             text = fh.read()
-        return device, frames, json.loads(text), text, roles_of(self.library, device.get('type'))
+        # the roles come from the device's BIM part (device.part, ROAD-3565); the family's
+        # thing.json is the fallback for a panel presented before parts were named
+        roles = bim_part.roles(device.get('part')) or roles_of(self.library, device.get('type'))
+        return device, frames, json.loads(text), text, roles
 
     def status(self, slug):
         """{verdict, valid, why, ts, running?} — what the shell's gate reads."""

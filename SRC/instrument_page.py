@@ -29,6 +29,7 @@ import threading
 import time
 import uuid
 
+import bim_part
 import bus
 import os_topics
 
@@ -178,7 +179,15 @@ def panels(model):
             continue
         if isinstance(doc, dict) and (doc.get('device') or {}).get('model') == model:
             found.append(doc)
-    return {'model': model, 'topic': f'{PANELS_ROOT}/+', 'panels': found}, 200
+    # each panel names its BIM part (device.part); its roles and protocols, fetched from BIM,
+    # ride beside the panels so the Touch Panel Builder need not ask again (ROAD-3565)
+    parts = {}
+    for doc in found:
+        pid = (doc.get('device') or {}).get('part')
+        if pid and pid not in parts:
+            parts[pid] = bim_part.summary(pid)
+    return {'model': model, 'topic': f'{PANELS_ROOT}/+', 'panels': found,
+            'parts': {k: v for k, v in parts.items() if v}}, 200
 
 
 def status(protocol, resource, model='', serial=''):
@@ -195,7 +204,22 @@ def status(protocol, resource, model='', serial=''):
     return {'found': True, 'protocol': protocol, 'resource': resource,
             'topic': prefix, 'write_topic': prefix + '/Write',
             'read_topic': prefix + '/Read', 'verified_age_s': age,
-            'fields': fields, 'at': int(time.time())}
+            'fields': fields, 'part': presented_part(resource, model), 'at': int(time.time())}
+
+
+def presented_part(resource, model=''):
+    """The BIM part the box's presented panel names (device.part), summarised from BIM —
+    its roles and protocols (ROAD-3565). None when no panel names one or BIM is down."""
+    try:
+        import device_panels
+        devices = device_panels.PANELS.boxes()
+    except Exception:  # noqa: BLE001 — no panel mirror in this process
+        return None
+    for dev in devices.values():
+        if dev.get('part') and same_resource(dev.get('resource'), resource) \
+                and (not model or str(dev.get('model') or '') == str(model)):
+            return bim_part.summary(dev['part'])
+    return None
 
 
 # Where a box was found, for a few seconds: a Loop asks the same box many times
