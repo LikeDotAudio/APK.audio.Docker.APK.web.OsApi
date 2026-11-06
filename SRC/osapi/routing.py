@@ -81,10 +81,13 @@ POST = Routes('POST')
 DELETE = Routes('DELETE')
 
 
-def deprecate(handler, successor):
-    """Mark this response as coming from a deprecated alias of `successor`."""
+def deprecate(handler, successor, sunset=SUNSET):
+    """Mark this response as coming from a deprecated alias of `successor`.
+
+    `sunset` is the alias's own date when it is not the shared one (big-picture@1's
+    read-only route stops answering earlier — osapi.big_picture.BIG_PICTURE_V1_SUNSET)."""
     handler.deprecation_headers = (
         ('Deprecation', 'true'),
-        ('Sunset', SUNSET),
+        ('Sunset', sunset),
         ('Link', f'<{successor}>; rel="successor-version"'),
     )

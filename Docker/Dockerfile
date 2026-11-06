@@ -101,8 +101,10 @@ USER apkos
 # the os-artifacts volume beside the artifacts they index: under OS/system they
 # sat in this image's layer and every rebuild erased what had been filed
 # (ROAD-3511). Dotted, so the Artifacts display does not draw them as frames.
+# big-picture.json is big-picture@1's JSON, only read (until 2027-01-01); the record is the .ifc.
 ENV APKOS_LEDGER_FILE=/data/artifacts/.records/documents.ledger.json \
-    APKOS_BIG_PICTURE_FILE=/data/artifacts/.records/big-picture.json
+    APKOS_BIG_PICTURE_FILE=/data/artifacts/.records/big-picture.json \
+    APKOS_BIG_PICTURE_IFC_FILE=/data/artifacts/.records/big-picture.ifc
 
 ENV APKOS_PORTAL_ROOT=/srv/portal \
     APKOS_KOMAND_LIBRARY=/srv/portal/Instruments \

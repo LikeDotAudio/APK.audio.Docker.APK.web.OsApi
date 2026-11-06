@@ -57,7 +57,8 @@ not list:
 | `GET /api/health` | who is answering on this port and out of which checkout — the bind guard in `main()` asks it |
 | `GET /api/config?proto=X` | one protocol crate's `config.ini`, as `{section: {key: value}}` |
 | `GET /api/netbox`, `/api/netbox/config` | NetBox URL and read token for the browser (`NETBOX_URL`, `NETBOX_API_TOKEN`; either is `null` when unset — no default is restated here); never a write token |
-| `GET`/`POST /api/v1/big-picture` | stage 06a's sheet and its digest; a save must quote the digest back — `cad.like.audio/big-picture@1` (the CAD's `contract/big-picture@1`); `/api/big-picture` is the legacy spelling of the same route |
+| `GET`/`POST /api/v2/big-picture` | stage 06a's sheet filed as IFC (IFC4X3_ADD2 STEP text in `ifc`, stored byte for byte as `big-picture.ifc`) and its digest; a save must quote the digest back, is at most 4 MB, and is refused when its IFC group tree gives an occurrence two owners, a group two parents or a cycle — `cad.like.audio/big-picture@2` (the CAD's `contract/big-picture@2`) |
+| `GET /api/v1/big-picture` | **read-only, removed on 2027-01-01** (`BIG_PICTURE_V1_REMOVAL`): big-picture@1's JSON sheet, projected from the IFC record (or the old JSON file before anything was filed as IFC), with `Deprecation` / `Sunset: Fri, 01 Jan 2027` / `Link: </api/v2/big-picture>`; `POST` answers 410; `/api/big-picture` is the legacy spelling of the same route |
 | `GET /api/builder/jobs` | every build job |
 | `GET /api/endpoints` | the bench's endpoint (port) list: a read-only relay of DockTor's `GET /api/endpoints/labels` at `APKOS_DOCKTOR_URL` (default `http://127.0.0.1:8765`; the container uses `http://host.docker.internal:8766`), 2 s timeout, 503 `{"error": "docktor unreachable"}` when it is down — no other DockTor path |
 | `GET /api/bim/parts` | the OS's BIM parts catalogue (`OS/BIM/parts.json`), read-only; 503 when it is missing |
@@ -74,7 +75,7 @@ not list:
 | `os_roots.py` | where the code, the portal trees and the repository are (`APKOS_PORTAL_ROOT`, `APKOS_REPO_ROOT`, `APKOS_KOMAND_LIBRARY`), and an instrument family's folder by `INSTRUMENTS/families.json` |
 | `bus.py` | the one MQTT adapter: broker address, credentials, paho 2.x/1.x client, one-shot `publish_one` / `publish_many` — no other module imports paho |
 | `os_topics.py` | every topic this server reads or writes, built from `apkaudio_contracts` (`families`, `device_incoming`, `segments.sanitize_segment`) |
-| `osapi/` | what `server.py` was: `context`, `displays`, `clock`, `shell_manifests`, `instruments`, `builder`, `bench`, `big_picture`, `documents`, `fs`, `pipeline`, `apps`, `capture_points`, `announce`, `devices`, `protocols`, and the route tables `routing` + `routes_*` |
+| `osapi/` | what `server.py` was: `context`, `displays`, `clock`, `shell_manifests`, `instruments`, `builder`, `bench`, `big_picture` (+ `big_picture_ifc`, `step` — the stdlib STEP reader, a copy of DATABASE.server.BIM's), `documents`, `fs`, `pipeline`, `apps`, `capture_points`, `announce`, `devices`, `protocols`, and the route tables `routing` + `routes_*` |
 | `device_names.py` | a device folder's name → maker, kind, address, glyph, over the walked frame tree |
 | `device_panels.py` | device consoles mirrored off the bus from `APK.audio/System/Gui/Panels/<key>` (retained) |
 | `instrument_page.py` | one discovered instrument's status, bare GUI page and `send`; tunables in `config.ini` |

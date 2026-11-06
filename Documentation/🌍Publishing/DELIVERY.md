@@ -48,6 +48,27 @@ No CI in this repo (no `.github/`), on purpose: `SRC/check.sh` is the one comman
 before a push (the monorepo's checks run the same way). Nothing rebuilds `Portal-OsApi` on a
 push; bare-metal runs are started by hand; the snapshot step runs only inside a deploy or by hand.
 
+## Delivered 2026-11-06: big-picture@2 — the Big Picture filed as IFC (ROAD-3598 answer 12)
+
+- **`/api/v2/big-picture`** (`osapi/big_picture.py`, `routes_documents.py`) — GET answers
+  `{schema: 'cad.like.audio/big-picture@2', ifc, digest, exists, saved_at, bytes}`; POST takes
+  `{schema, ifc, base}`: at most 4 MB (413), the digest compare-and-swap (409), written byte for byte
+  (temp file + rename) and read back. The record is `big-picture.ifc` beside the old JSON file
+  (`APKOS_BIG_PICTURE_IFC_FILE`, on the os-artifacts volume in the image).
+- **`validate_big_picture_ifc`** — the group tree checked ON THE IFC (`osapi/big_picture_ifc.py`): one
+  IfcRelAssignsToGroup / IfcRelAggregates owner per occurrence, one parent per APK_SchematicGroup,
+  no cycles; then the projected sheet is held to `validate_big_picture`. Also refused: not STEP,
+  not IFC4X3_ADD2, not one IfcProject, not the CAD's `APK_CadSession`. Stdlib only: `osapi/step.py`
+  is a copy of DATABASE.server.BIM `bim/ifc_read.py`'s STEP reader, and `big_picture_ifc_test.py`
+  fails when the two differ.
+- **big-picture@1 read-only** — GET `/api/v1/big-picture` (≡ `/api/big-picture`, `/api/os/v1/…`)
+  answers the IFC record projected to the v1 JSON sheet (the work orders read the same projection), or
+  the old JSON file before anything is filed as IFC, with Deprecation / Sunset / Link headers; POST
+  answers 410 and writes nothing. **Removed on 2027-01-01** (`BIG_PICTURE_V1_REMOVAL`).
+- Verified: `SRC/check.sh` (the CAD's `contract/big-picture@2/samples.json` posted, read back byte for
+  byte, 409, 400 on a broken tree and a non-STEP body, 413, v1 410 + headers); the sample's STEP passes
+  IfcOpenShell validate(express_rules) with 0 errors; live after `up-stack.sh WEB.OsApi`.
+
 ## Delivered 2026-11-04: recording setups — name, purpose, settings, units (ROAD-3508)
 
 - A device recording readings is asked, on the Recording display, what to name it, what it is

@@ -20,6 +20,7 @@ import http.client
 import importlib.util
 import json
 import os
+import re
 import sys
 import threading
 from http.server import ThreadingHTTPServer
@@ -267,19 +268,19 @@ def test_netbox_restates_no_address_and_no_token(served):
     assert status == 200 and body == {'address': None, 'token': None, 'status': 'no token configured'}
 
 
-# ------------------------------------------------- cad.like.audio/big-picture@1
+# ------------------------------------------------- cad.like.audio/big-picture@2
 
-CAD_CONTRACT = os.path.join(HERE, '..', '..', 'Softapps', 'EDITORS', 'EDITORS.CAD.Like.audio',
-                            'contract', 'big-picture@1')
+CAD_CONTRACTS = os.path.join(HERE, '..', '..', 'Softapps', 'EDITORS', 'EDITORS.CAD.Like.audio', 'contract')
 
 
-def _contract():
-    path = os.path.join(CAD_CONTRACT, 'samples.json')
+def _contract(version='big-picture@2'):
+    folder = os.path.join(CAD_CONTRACTS, version)
+    path = os.path.join(folder, 'samples.json')
     if not os.path.isfile(path):
         pytest.skip('the CAD contract is not in this checkout')
     with open(path, encoding='utf-8') as fh:
         samples = json.load(fh)
-    with open(os.path.join(CAD_CONTRACT, 'big-picture.schema.json'), encoding='utf-8') as fh:
+    with open(os.path.join(folder, 'big-picture.schema.json'), encoding='utf-8') as fh:
         schema = json.load(fh)
     return samples, schema['$defs']
 
@@ -289,36 +290,48 @@ def _has_required(body, definition):
     assert not missing, f'missing {missing} in {body}'
 
 
-def test_big_picture_samples_validate(served):
+def _records(portal):
+    system = os.path.join(portal, 'OS', 'system')
+    return os.path.join(system, 'big-picture.ifc'), os.path.join(system, 'big-picture.json')
+
+
+def _clear(portal):
+    for target in _records(portal):
+        if os.path.exists(target):
+            os.remove(target)
+
+
+def test_big_picture_v1_samples_still_validate(served):
     from osapi.big_picture import validate_big_picture
-    samples, _defs = _contract()
+    samples, _defs = _contract('big-picture@1')
     for name in ('read', 'readEmpty', 'write'):
         assert validate_big_picture(samples[name]['sheet']) == [], name
 
 
-@pytest.mark.parametrize('route', ['/api/v1/big-picture', '/api/big-picture', '/api/os/v1/big-picture'])
-def test_big_picture_read_save_and_conflict_in_contract_shapes(served, route):
+@pytest.mark.parametrize('route', ['/api/v2/big-picture', '/api/os/v2/big-picture'])
+def test_big_picture_v2_read_save_and_conflict_in_contract_shapes(served, route):
     _server, _port, portal = served
     samples, defs = _contract()
-    target = os.path.join(portal, 'OS', 'system', 'big-picture.json')
-    if os.path.exists(target):
-        os.remove(target)
+    ifc_file, _json_file = _records(portal)
+    _clear(portal)
 
     status, _h, empty = ask(served, 'GET', route)
     assert status == 200
     _has_required(empty, defs['read'])
-    _has_required(empty['sheet'], defs['sheet'])
-    assert empty['sheet']['exists'] is False and empty['digest'] is None
+    assert empty == samples['readEmpty']
 
-    write = dict(samples['write'])
-    write.pop('base', None)                       # a first save quotes no digest
-    status, _h, saved = ask(served, 'POST', route, write)   # carries `schema`: accepted
+    write = dict(samples['write'], base=None)     # a first save quotes no digest
+    status, _h, saved = ask(served, 'POST', route, write)
     assert status == 200, saved
     _has_required(saved, defs['saved'])
-    assert saved['saved'] is True and saved['placements'] == len(write['sheet']['placements'])
+    assert (saved['placements'], saved['connectors'], saved['groups']) == (3, 2, 2)
+    with open(ifc_file, encoding='utf-8', newline='') as fh:
+        assert fh.read() == samples['write']['ifc']   # byte for byte, never re-serialised
 
     status, _h, read = ask(served, 'GET', route)
-    assert status == 200 and read['digest'] == saved['digest'] and read['sheet']['exists'] is True
+    assert status == 200 and read['digest'] == saved['digest'] and read['exists'] is True
+    assert read['ifc'] == samples['write']['ifc'] and read['schema'] == samples['read']['schema']
+    _has_required(read, defs['read'])
 
     stale = dict(samples['write'], base='not-the-digest')
     status, _h, conflict = ask(served, 'POST', route, stale)
@@ -326,10 +339,75 @@ def test_big_picture_read_save_and_conflict_in_contract_shapes(served, route):
     _has_required(conflict, defs['refused'])
     assert conflict['digest'] == saved['digest']
 
-    status, _h, refused = ask(served, 'POST', route, {'sheet': {'placements': 'x'}})
-    assert status == 400
-    _has_required(refused, defs['refused'])
-    os.remove(target)
+    status, _h, again = ask(served, 'POST', route, dict(samples['write'], base=saved['digest']))
+    assert status == 200 and again['digest'] == saved['digest']    # the same sheet is the same bytes
+
+    for body in ({'ifc': 'not step', 'base': saved['digest']},
+                 {'schema': 'cad.like.audio/big-picture@1', 'ifc': samples['write']['ifc']},
+                 {'sheet': {'placements': []}}):
+        status, _h, refused = ask(served, 'POST', route, body)
+        assert status == 400, body
+        _has_required(refused, defs['refused'])
+    _clear(portal)
+
+
+def test_big_picture_v2_refuses_a_broken_group_tree_and_a_runaway(served):
+    _server, _port, portal = served
+    samples, _defs = _contract()
+    _clear(portal)
+    text = samples['write']['ifc']
+    rack = re.search(r"^#(\d+)=IFCELEMENTASSEMBLY\(", text, re.M).group(1)
+    bench = re.search(r"^#(\d+)=IFCGROUP\('[^']*',#\d+,'Bench'", text, re.M).group(1)
+    n = max(int(m) for m in re.findall(r'^#(\d+)=', text, re.M)) + 1
+    looped = text.replace('ENDSEC;\nEND-ISO-10303-21;',
+                          f"#{n}=IFCRELAGGREGATES('3xtraAggregatesGuid000',$,$,$,#{rack},(#{bench}));\n"
+                          'ENDSEC;\nEND-ISO-10303-21;')
+    status, _h, refused = ask(served, 'POST', '/api/v2/big-picture', dict(samples['write'], ifc=looped, base=None))
+    assert status == 400 and any('inside itself' in p for p in refused['problems']), refused
+
+    from osapi.big_picture import MAX_BIG_PICTURE_BYTES
+    huge = text.replace('ENDSEC;\nEND-ISO-10303-21;', '/*' + 'x' * MAX_BIG_PICTURE_BYTES + '*/ENDSEC;\nEND-ISO-10303-21;')
+    status, _h, refused = ask(served, 'POST', '/api/v2/big-picture', dict(samples['write'], ifc=huge, base=None))
+    assert status == 413 and 'larger than 4 MB' in refused['error']
+    assert not os.path.exists(_records(portal)[0])
+
+
+@pytest.mark.parametrize('route', ['/api/v1/big-picture', '/api/big-picture', '/api/os/v1/big-picture'])
+def test_big_picture_v1_is_read_only_and_reads_the_ifc_record(served, route):
+    _server, _port, portal = served
+    samples, _defs = _contract()
+    v1, v1defs = _contract('big-picture@1')
+    ifc_file, json_file = _records(portal)
+    _clear(portal)
+
+    status, headers, empty = ask(served, 'GET', route)
+    assert status == 200 and empty['sheet']['exists'] is False and empty['digest'] is None
+    _has_required(empty, v1defs['read'])
+    assert headers['Deprecation'] == 'true' and headers['Sunset'] == 'Fri, 01 Jan 2027 00:00:00 GMT'
+    assert headers['Link'] == '</api/v2/big-picture>; rel="successor-version"'
+
+    # a sheet filed as JSON before IFC still opens, so the CAD can file it as IFC
+    with open(json_file, 'w', encoding='utf-8') as fh:
+        json.dump(v1['write']['sheet'], fh)
+    status, _h, legacy = ask(served, 'GET', route)
+    assert status == 200 and legacy['sheet']['exists'] is True
+    assert legacy['sheet']['placements'] == v1['write']['sheet']['placements']
+
+    status, _h, saved = ask(served, 'POST', '/api/v2/big-picture', dict(samples['write'], base=None))
+    assert status == 200, saved
+    status, _h, read = ask(served, 'GET', route)
+    assert status == 200 and read['digest'] == saved['digest']
+    _has_required(read, v1defs['read'])
+    _has_required(read['sheet'], v1defs['sheet'])
+    sheet = {k: v for k, v in read['sheet'].items() if k not in ('saved_at', 'exists')}
+    assert sheet == samples['$sheet']
+
+    status, headers, gone = ask(served, 'POST', route, v1['write'])
+    assert status == 410 and 'read-only' in gone['error'] and gone['successor'] == '/api/v2/big-picture'
+    assert headers['Sunset'] == 'Fri, 01 Jan 2027 00:00:00 GMT'
+    with open(ifc_file, encoding='utf-8', newline='') as fh:
+        assert fh.read() == samples['write']['ifc']     # the v1 write touched nothing
+    _clear(portal)
 
 
 # ------------------------------------------------------------------ the writes
@@ -395,7 +473,7 @@ def test_every_documented_route_is_registered(served):
     for path in ('/api/builder/run', '/api/bench/program', '/api/poke', '/api/document', '/api/capture',
                  '/api/machine/command', '/api/instrument/send', '/api/discovery/sweep', '/api/chime',
                  '/api/device/group/command', '/api/device/command', '/api/big-picture',
-                 '/api/intake/receive', '/api/missions/plan'):
+                 '/api/v2/big-picture', '/api/intake/receive', '/api/missions/plan'):
         assert POST.find(path) is not None, path
     assert GET.find('/api/netgear/switches') is not None and GET.find('/manager/api/x') is not None
 

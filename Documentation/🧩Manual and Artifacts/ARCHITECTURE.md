@@ -40,7 +40,7 @@ browser ─▶ Traffic-Router ─▶ ApkOsHandler (SRC/server.py)
              │                      /api/engine/scripts, the frame host,
              │                      (/api/bim/* is DATABASE.server.BIM's since 2026-11-04 — not served here)
              │                      POST /api/name-devices
-             ├─ routes_documents    /api/documents, /api/document, /api/v1/big-picture (≡ /api/big-picture), /api/capture,
+             ├─ routes_documents    /api/documents, /api/document, /api/v2/big-picture (IFC), /api/v1/big-picture (≡ /api/big-picture, read-only to 2027-01-01), /api/capture,
              │                      /api/bench/program
              ├─ routes_builder      /api/builder/{tasks,job,jobs,run}, /api/mission/cycles
              ├─ routes_fs           /api/fs, /api/file
@@ -142,7 +142,7 @@ Recording rig table shows a unit the device did not say from the setup. Tests:
 | `/api/device/groups`, `/api/device/group/command`, `/api/device/command` | — | canonical; their own routes, not instrument-API aliases |
 | `/api/netbox/config` | `/api/netbox` | both kept (one handler; NetBox clients use either) |
 | `/chime.wav` | `/api/chime.wav` | both kept (an audio asset served beside the shell and under the API) |
-| `/api/v1/big-picture` (`cad.like.audio/big-picture@1`) | `/api/big-picture` | legacy spelling kept while the CAD falls back to it (one release) |
+| `/api/v2/big-picture` (`cad.like.audio/big-picture@2`, IFC) | `/api/v1/big-picture`, `/api/big-picture` (`big-picture@1`, JSON) | **read-only, deprecated** — GET answers the IFC record projected to v1 JSON with `Sunset: Fri, 01 Jan 2027 00:00:00 GMT`, `Link: </api/v2/big-picture>`; POST answers 410; removed on 2027-01-01 (`osapi.big_picture.BIG_PICTURE_V1_REMOVAL`) |
 
 ## Kept by design
 

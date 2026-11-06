@@ -2,15 +2,19 @@
 # MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
 """The Big Picture model — 06a's document of record, read and saved with a digest.
 
-Cut out of server.py (2026-10-30 audit, IMPROVEMENTS #4) without changing a
-route or a byte of behaviour; server.py re-exports what other scripts read.
+Cut out of server.py (2026-10-30 audit, IMPROVEMENTS #4); server.py re-exports
+what other scripts read. Since 2026-11-06 the record is IFC (big-picture@2,
+IFC-CORE-DELTAS cad-6): `big-picture.ifc`, the CAD's schematic IFC as STEP text,
+on `/api/v2/big-picture`. big-picture@1 — the JSON sheet on `/api/v1/big-picture`
+— is READ-ONLY for one release and removed on BIG_PICTURE_V1_REMOVAL below.
 """
 
-import json
 import os
+import tempfile
 from datetime import datetime
 
 from osapi.announce import announce_write
+from osapi.big_picture_ifc import read_ifc
 from osapi.context import OS_ROOT, file_digest, load_json_file
 
 
@@ -48,13 +52,31 @@ from osapi.context import OS_ROOT, file_digest, load_json_file
 
 # APKOS_BIG_PICTURE_FILE puts the sheet on the os-artifacts volume in the image:
 # under system/ it sat in the image layer and a rebuild erased the drawing
-# (ROAD-3511, the same fault as the documents ledger).
+# (ROAD-3511, the same fault as the documents ledger). That name is the v1 JSON
+# file, now only ever read; the IFC record sits beside it unless
+# APKOS_BIG_PICTURE_IFC_FILE names it.
 BIG_PICTURE_FILE = (os.environ.get('APKOS_BIG_PICTURE_FILE')
                     or os.path.join(OS_ROOT, 'system', 'big-picture.json'))
+BIG_PICTURE_IFC_FILE = (os.environ.get('APKOS_BIG_PICTURE_IFC_FILE')
+                        or os.path.splitext(BIG_PICTURE_FILE)[0] + '.ifc')
 
-#: A sheet larger than this is a runaway rather than a drawing. 4 MB of JSON is
-#: roughly forty thousand placements; the bench has ninety-four devices.
+#: A sheet larger than this is a runaway rather than a drawing. 4 MB of STEP is
+#: roughly ten thousand placements; the bench has ninety-four devices.
 MAX_BIG_PICTURE_BYTES = 4 * 1024 * 1024
+
+BIG_PICTURE_SCHEMA = 'cad.like.audio/big-picture@2'
+BIG_PICTURE_V2 = '/api/v2/big-picture'
+
+# --- big-picture@1: read-only for one release, then removed -------------------
+#
+# From 2026-11-06 (big-picture@2) v1 GET answers the IFC record projected back to
+# the v1 JSON sheet (or, before anything is filed as IFC, the old JSON file, so
+# the CAD can open it and file it as IFC), with Deprecation / Sunset / Link
+# headers; v1 POST answers 410. ON BIG_PICTURE_V1_REMOVAL delete the v1 routes in
+# routes_documents.py, save_big_picture_v1, the legacy-file branch of
+# read_big_picture, the CAD's V1_ENDPOINT read, and contract/big-picture@1.
+BIG_PICTURE_V1_REMOVAL = '2027-01-01'
+BIG_PICTURE_V1_SUNSET = 'Fri, 01 Jan 2027 00:00:00 GMT'
 
 
 def validate_big_picture(sheet):
@@ -165,82 +187,163 @@ def validate_big_picture(sheet):
     return problems
 
 
-def read_big_picture():
-    """The sheet as it sits on disk, or an empty one that is still a sheet.
+def _mtime(path):
+    try:
+        return datetime.fromtimestamp(os.path.getmtime(path)).isoformat(timespec='seconds')
+    except OSError:
+        return None
 
-    An absent file is NOT an error: the first person to open 06a has not drawn
-    anything yet, and answering 404 would make the app choose between
-    'the server is broken' and 'the drawing is empty' with no way to tell.
+
+def _read_text(path):
+    try:
+        with open(path, 'r', encoding='utf-8', newline='') as fh:
+            return fh.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _empty_sheet():
+    return {'placements': [], 'connectors': [], 'groups': [],
+            'nextPlacementId': 1, 'nextConnectorId': 1, 'nextGroupId': 1,
+            'saved_at': None, 'exists': False}
+
+
+def validate_big_picture_ifc(text):
+    """(sheet, problems) for a filed sheet's STEP text.
+
+    The group tree is checked on the IFC itself (big_picture_ifc: one
+    IfcRelAssignsToGroup / IfcRelAggregates owner per occurrence, one parent per
+    group, no cycles); only when that holds is its projection held to the sheet
+    rules above (ids, definitions, connector ends) — a tree already known broken
+    would only be reported twice in other words."""
+    sheet, problems = read_ifc(text)
+    if sheet is None or problems:
+        return sheet, problems
+    return sheet, validate_big_picture(sheet)
+
+
+def read_big_picture():
+    """The sheet in big-picture@1's JSON shape — v1's read-only route and the work orders.
+
+    The IFC record when there is one, projected (big_picture_ifc.sheet_from_ifc);
+    before anything was filed as IFC, the old JSON file; else an empty sheet that
+    is still a sheet. An absent file is NOT an error: the first person to open
+    06a has not drawn anything yet, and answering 404 would make the app choose
+    between 'the server is broken' and 'the drawing is empty' with no way to tell.
     """
+    text = _read_text(BIG_PICTURE_IFC_FILE)
+    if text is not None:
+        sheet, _problems = read_ifc(text)
+        if sheet is None:
+            sheet = _empty_sheet()
+            sheet['unreadable'] = (_problems or ['the IFC record cannot be read'])[0]
+        sheet['saved_at'] = _mtime(BIG_PICTURE_IFC_FILE)
+        sheet['exists'] = True
+        return sheet
     sheet = load_json_file(BIG_PICTURE_FILE, None)
     if not isinstance(sheet, dict):
-        return {'placements': [], 'connectors': [], 'groups': [],
-                'nextPlacementId': 1, 'nextConnectorId': 1, 'nextGroupId': 1,
-                'saved_at': None, 'exists': False}
+        return _empty_sheet()
     sheet['exists'] = True
     return sheet
 
 
-def save_big_picture(payload):
-    """Write the whole sheet, refusing a save that would land on somebody else's.
+def big_picture_digest():
+    """The digest v1's read quotes: the IFC record's, else the old JSON file's."""
+    return file_digest(BIG_PICTURE_IFC_FILE) or file_digest(BIG_PICTURE_FILE)
 
-    Returns (body, status). The sheet is written WHOLE rather than merged: a
-    drawing is one statement about one bench, and a server that merged two
-    people's group trees would be inventing a third drawing neither of them
-    made. The compare-and-swap below is what makes writing it whole safe.
+
+def read_big_picture_v2():
+    """The big-picture@2 `read` body: the filed STEP text as it sits on disk, and its digest."""
+    text = _read_text(BIG_PICTURE_IFC_FILE)
+    if text is None:
+        return {'schema': BIG_PICTURE_SCHEMA, 'ifc': None, 'digest': None,
+                'exists': False, 'saved_at': None}
+    return {'schema': BIG_PICTURE_SCHEMA, 'ifc': text, 'digest': file_digest(BIG_PICTURE_IFC_FILE),
+            'exists': True, 'saved_at': _mtime(BIG_PICTURE_IFC_FILE),
+            'bytes': len(text.encode('utf-8'))}
+
+
+def save_big_picture_v1(payload):
+    """big-picture@1 is read-only: every v1 write is refused, nothing is touched."""
+    return {'error': 'big-picture@1 is read-only since 2026-11-06 and is removed on '
+                     f'{BIG_PICTURE_V1_REMOVAL}: the Big Picture is filed as IFC — '
+                     f'POST {BIG_PICTURE_V2} with schema {BIG_PICTURE_SCHEMA} '
+                     '(the CAD does this from File ▸ Save to Big Picture). Nothing was written.',
+            'successor': BIG_PICTURE_V2}, 410
+
+
+def save_big_picture(payload):
+    """Write the whole sheet's IFC, refusing a save that would land on somebody else's.
+
+    Returns (body, status). The STEP text is written WHOLE and byte for byte as
+    the CAD wrote it — never merged, never re-serialised: a drawing is one
+    statement about one bench, a server that merged two people's group trees
+    would be inventing a third drawing neither of them made, and the bytes are
+    what the digest is of. The compare-and-swap below is what makes writing it
+    whole safe.
     """
     if not isinstance(payload, dict):
-        return {'error': 'a big picture must be an object'}, 400
+        return {'error': 'a big picture write must be an object'}, 400
+    schema = payload.get('schema')
+    if schema is not None and schema != BIG_PICTURE_SCHEMA:
+        return {'error': f'{BIG_PICTURE_V2} takes {BIG_PICTURE_SCHEMA}, not {schema}'}, 400
 
-    sheet = payload.get('sheet')
-    problems = validate_big_picture(sheet)
-    if problems:
-        return {'error': problems[0], 'problems': problems}, 400
-
-    body = json.dumps(sheet, indent=2, ensure_ascii=False)
-    if len(body.encode('utf-8')) > MAX_BIG_PICTURE_BYTES:
+    text = payload.get('ifc')
+    if isinstance(text, str) and len(text.encode('utf-8')) > MAX_BIG_PICTURE_BYTES:
         return {'error': f'that sheet is larger than '
                          f'{MAX_BIG_PICTURE_BYTES // (1024 * 1024)} MB'}, 413
+    sheet, problems = validate_big_picture_ifc(text)
+    if problems:
+        return {'error': problems[0], 'problems': problems}, 400
 
     # --- compare-and-swap ---------------------------------------------------
     #
     # `base` is the digest the client read. Absent means "I did not read one",
     # which is only honest for a first save, so it is accepted only when there
     # is no file. Every other save states what it is replacing.
-    before = file_digest(BIG_PICTURE_FILE)
+    before = file_digest(BIG_PICTURE_IFC_FILE)
     base = payload.get('base')
     if before is not None and base != before:
-        return {'error': 'big-picture.json changed while this sheet was being '
+        return {'error': 'big-picture.ifc changed while this sheet was being '
                          'edited — another window saved first. Nothing was '
                          'written, so their drawing is intact. Re-open the '
                          'sheet, put your groups back on top of theirs, and '
                          'save again.',
                 'digest': before}, 409
 
-    sheet = dict(sheet)
-    sheet['saved_at'] = datetime.now().isoformat(timespec='seconds')
-    sheet['saved_by'] = str(payload.get('by') or 'CAD.LIKE.AUDIO · 06a')
-    sheet.pop('exists', None)
-
-    os.makedirs(os.path.dirname(BIG_PICTURE_FILE), exist_ok=True)
-    with open(BIG_PICTURE_FILE, 'w', encoding='utf-8') as fh:
-        fh.write(json.dumps(sheet, indent=2, ensure_ascii=False) + '\n')
+    data = text.encode('utf-8')
+    folder = os.path.dirname(BIG_PICTURE_IFC_FILE)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix='.big-picture.', suffix='.ifc', dir=folder)
+    try:
+        with os.fdopen(fd, 'wb') as fh:
+            fh.write(data)
+        os.replace(tmp, BIG_PICTURE_IFC_FILE)
+    except OSError as err:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return {'error': f'big-picture.ifc could not be written: {err}'}, 500
 
     # --- read-back ----------------------------------------------------------
-    landed = load_json_file(BIG_PICTURE_FILE, None)
-    if not isinstance(landed, dict) or \
-            len(landed.get('groups', [])) != len(sheet['groups']) or \
-            len(landed.get('placements', [])) != len(sheet['placements']):
-        return {'error': 'big-picture.json does not read back as what was just '
+    try:
+        with open(BIG_PICTURE_IFC_FILE, 'rb') as fh:
+            landed = fh.read()
+    except OSError:
+        landed = None
+    if landed != data:
+        return {'error': 'big-picture.ifc does not read back as what was just '
                          'written — something replaced the file between the '
                          'write and the read-back. Check it before saving '
                          'again.'}, 500
 
-    announce_write(BIG_PICTURE_FILE, 'big_picture')
+    announce_write(BIG_PICTURE_IFC_FILE, 'big_picture')
 
     return {'saved': True,
-            'digest': file_digest(BIG_PICTURE_FILE),
-            'saved_at': sheet['saved_at'],
+            'digest': file_digest(BIG_PICTURE_IFC_FILE),
+            'saved_at': _mtime(BIG_PICTURE_IFC_FILE) or datetime.now().isoformat(timespec='seconds'),
             'placements': len(sheet['placements']),
             'connectors': len(sheet['connectors']),
-            'groups': len(sheet['groups'])}, 200
+            'groups': len(sheet['groups']),
+            'bytes': len(data)}, 200

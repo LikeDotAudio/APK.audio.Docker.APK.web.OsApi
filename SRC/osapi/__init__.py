@@ -12,7 +12,9 @@ Domain modules (no HTTP in them; server.py re-exports what other scripts read):
   instruments      komand skills and every instrument's API surface
   builder          builder tasks, jobs, the mission's cycle plan
   bench            bench programs (tapes)
-  big_picture      the Big Picture model
+  big_picture      the Big Picture model (big-picture@2: filed as IFC)
+  big_picture_ifc  the Big Picture's IFC: its group tree checked, its sheet projected
+  step             the stdlib STEP reader (a copy of DATABASE.server.BIM's)
   documents        documents and bench captures
   fs               safe_join and directory listings
   pipeline         the pipeline stage vocabulary
