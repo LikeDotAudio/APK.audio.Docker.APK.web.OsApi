@@ -1279,9 +1279,10 @@ def render_html(cert):
         extra += ''.join(f'<div class=note>{e(n)}</div>' for n in t.get('notes') or [])
         if t.get('roles'):
             extra += ''.join(f'<div class=note><b>{e(k)}</b>: {e(v)}</div>' for k, v in t['roles'].items())
-        help_ = ''.join(f'<div class=help>💡 {e(h)}</div>' for h in t.get('help') or [])
-        if t.get('help') and t['verdict'] != 'pass':
-            helps.append(f"<li><a href='#t{len(rows)}'>{e(t['name'])}</a> — {e(t['help'][0])}</li>")
+        tips = t.get('help') or advice(t, cert)          # a certificate kept before help was written
+        help_ = ''.join(f'<div class=help>💡 {e(h)}</div>' for h in tips)
+        if tips and t['verdict'] != 'pass':
+            helps.append(f"<li><a href='#t{len(rows)}'>{e(t['name'])}</a> — {e(tips[0])}</li>")
         tags = (' <span class=tag>tried again</span>' if t.get('retried') else '') + \
                (' <span class=tag>edited</span>' if t.get('edits') else '')
         tick = (f"<label class=tick><input type=checkbox class=pick value='{e(key)}'"
