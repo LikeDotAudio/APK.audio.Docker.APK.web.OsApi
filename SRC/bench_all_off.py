@@ -13,10 +13,14 @@ set (OUTP, OUTP:STAT, INP — `gui_certificate.OUTPUT_STATE`) is sent that endpo
 OFF: each module of the 66000A frame, every supply, generator and load. A model whose
 library file has no such endpoint is listed as skipped, with why — nothing is guessed.
 
-FAST, NOT GATED. An off is the safe direction and must not wait: it is published at
-once, to every unit, without the one-in-flight gate the pollers keep (the plugin runs
-it on the unit's link after whatever is already in flight, and it supersedes any
-pending set). One press, no confirmation.
+FIRST IN LINE, BEHIND THE ONE GATE (ROAD-3553). An off is the safe direction and must
+not wait in a queue: every unit's OFF is published at once, as a request to the
+recorder agent's relay (capture_store.write_to), which sends it the moment the one
+exchange already in flight on that unit ends — ahead of every poller's next round —
+so it never lands as a second exchange on a unit (the GPIB golden rule: a second
+command behind one in flight overflowed a 34401A's buffer). With the agent not
+running nothing else is talking to the bench, and the OFF goes straight to the unit's
+`…/Write`. One press, no confirmation.
 """
 
 import re
@@ -67,7 +71,10 @@ def units(recorder=None, panels=None):
     return sorted(keys)
 
 
-def all_off(publish, library, recorder=None, panels=None, clock=time.time, say=print):
+ALL_OFF_TTL_S = 60.0       # past the longest asker timeout (30 s): an OFF still waiting this long is dropped
+
+
+def all_off(publish, library, recorder=None, panels=None, clock=time.time, say=print, write_to=None):
     """Send every unit its own OFF, now. Returns {sent, skipped, ts}."""
     sent, skipped = [], []
     for device in units(recorder, panels):
@@ -78,7 +85,11 @@ def all_off(publish, library, recorder=None, panels=None, clock=time.time, say=p
         # The first is enough: OUTP and OUTP:STAT are one switch, and a second set would
         # only supersede the first in the plugin's queue.
         name, command = commands[0]
-        publish(write_topic(device), command, False)
+        if write_to is None:
+            import capture_store
+            write_to = capture_store.write_to
+        topic, payload = write_to(device, command, 'all-off', ALL_OFF_TTL_S)
+        publish(topic, payload, False)
         sent.append({'device': device, 'endpoint': name, 'command': command})
     say(f'⏻ [ALL OFF] pressed: {len(sent)} off commands to '
         f"{len({s['device'] for s in sent})} units; {len(skipped)} without an output")

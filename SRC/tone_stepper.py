@@ -84,6 +84,9 @@ STEP_GAP_S = float(_setting('step_gap_s', '1'))
 STEP_TIMEOUT_S = float(_setting('step_timeout_s', '10'))
 STEP_SET = _setting('step_set', 'Set_Frequency').strip()
 CATCH_UP_TIMEOUT_S = float(_setting('catch_up_timeout_s', '10'))
+# A catch-up the recorder's gate cannot send within this is dropped, never sent late
+# (the unit was busy with another asker: the reading would no longer be "after the landing").
+CATCH_UP_TTL_S = float(_setting('catch_up_ttl_s', '1'))
 CATCH_UP_READ = re.compile(_setting('catch_up_read', r'^:?READ\?$'), re.I)
 CATCH_UP_DEVICES = {k.strip(): v.strip() for k, v in
                     (p.split('=', 1) for p in _setting('catch_up_devices', '').split(';') if '=' in p)}
@@ -91,6 +94,11 @@ KEEP_DAYS = float(_setting('keep_days', '7'))
 FILE_NAME = 'stepper.sqlite'
 
 DEVICE_ROOT = f'{os_topics.PROTOCOLS_ROOT}/visa/Device/'
+
+
+def _write_to(device, command, by, ttl_s):
+    import capture_store
+    return capture_store.write_to(device, command, by, ttl_s)
 
 
 def device_topic(device, leaf):
@@ -183,7 +191,7 @@ class Stepper:
     """Sets the tone (armed only) and lets everything else catch up. `on_message` + `tick` are the behaviour."""
 
     def __init__(self, store=None, publish=None, recording=None, library=None, clock=time.time,
-                 ladder=None, rnd=random.random):
+                 ladder=None, rnd=random.random, write_to=None):
         self.store = store
         self.publish = publish                 # (topic, payload, retain) -> None
         self.recording = recording or (lambda: [])
@@ -200,6 +208,7 @@ class Stepper:
         self.asked = 0
         self.answered = 0
         self.queries = {}                      # device -> query ('' = none)
+        self.write_to = write_to or _write_to  # (device, command, by, ttl_s) -> (topic, payload)
 
     # -- arming
     def start(self, device, fmin=None, fmax=None):
@@ -243,7 +252,7 @@ class Stepper:
                     a['freq_hz'] = log_uniform(a['fmin'], a['fmax'], self.rnd)
                     a['inflight'] = fill(a['template'], a['freq_hz'])
                     a['sent'] = now
-                    self.publish(device_topic(a['device'], 'Write'), a['inflight'], False)
+                    self._write(a['device'], a['inflight'], STEP_TIMEOUT_S)
             for dev, b in list(self.busy.items()):
                 if now - b['sent'] > CATCH_UP_TIMEOUT_S:
                     self._answer(dev, b, now, None, 'no answer')
@@ -268,7 +277,12 @@ class Stepper:
             self.busy[dev] = {'command': q, 'sent': now, 'landing': landing['id'], 'rung': rung,
                               'generator': landing['device'], 'freq_hz': landing.get('freq_hz')}
             self.asked += 1
-            self.publish(device_topic(dev, 'Write'), q, False)
+            self._write(dev, q, CATCH_UP_TTL_S)
+
+    def _write(self, dev, command, ttl_s):
+        """A write to a unit — through the recorder agent's one-exchange-per-unit gate (ROAD-3553)."""
+        topic, payload = self.write_to(dev, command, 'tone-stepper', ttl_s)
+        self.publish(topic, payload, False)
 
     def _answer(self, dev, b, now, value, error):
         self.busy.pop(dev, None)

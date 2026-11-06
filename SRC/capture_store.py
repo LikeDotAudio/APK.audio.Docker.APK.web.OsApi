@@ -35,6 +35,8 @@ import threading
 import time
 import zlib
 
+import os_topics
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _CONFIG = configparser.ConfigParser()
 _CONFIG.read(os.path.join(_HERE, 'config.ini'))
@@ -53,6 +55,9 @@ FALLBACK_DATABASE = os.path.join(os.path.expanduser('~'), '.cache', 'apkaudio', 
 RECENT_S = float(_setting('recent_s', '300'))
 # The agent's status row older than this says the agent is not running.
 STALE_S = float(_setting('stale_s', '60'))
+# THE GATE (ROAD-3553): a write to a VISA unit from this server is a REQUEST to the
+# recorder agent, which sends it behind its one-exchange-per-unit gate (askers/relay.rs).
+RELAY_TOPIC = f'{os_topics.PROTOCOLS_ROOT}/capture-recorder/outgoing/write'
 
 
 # ---------------------------------------------------------------- the snapshot
@@ -258,3 +263,30 @@ class Store:
 
 
 STORE = Store()
+
+_RUNNING = {'at': 0.0, 'running': False}
+
+
+def agent_running(now=None):
+    """Whether the recorder agent wrote its status lately (asked at most every 10 s)."""
+    now = time.time() if now is None else now
+    if now - _RUNNING['at'] > 10:
+        _RUNNING.update(at=now, running=bool(STORE.status(now).get('running')))
+    return _RUNNING['running']
+
+
+def write_to(device, command, by, ttl_s=None, running=None):
+    """(topic, payload) for a write to a VISA unit, through the GPIB golden rule's one gate.
+
+    The agent running: a request on RELAY_TOPIC, which it queues behind every exchange
+    already in flight on that unit, sends first in line, and drops when not sendable
+    within `ttl_s` (a catch-up after its moment is a wrong reading). The agent not
+    running: the unit's own `…/Write` — no asker is talking to it then, so there is no
+    exchange to collide with, and ⏻ ALL OFF must still reach the bench."""
+    running = agent_running() if running is None else running
+    if running:
+        doc = {'device': device, 'command': command, 'by': by}
+        if ttl_s is not None:
+            doc['ttl_s'] = float(ttl_s)
+        return RELAY_TOPIC, json.dumps(doc)
+    return f"{os_topics.PROTOCOLS_ROOT}/visa/Device/{device.split('/', 1)[1]}/Write", command

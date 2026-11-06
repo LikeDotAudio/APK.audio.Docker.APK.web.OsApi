@@ -9,6 +9,7 @@ import threading
 import unittest
 
 import bench_all_off as b
+import capture_store as cs
 
 P = b.os_topics.PROTOCOLS_ROOT
 
@@ -42,11 +43,26 @@ class Panels:
 
 
 class AllOffTest(unittest.TestCase):
+    def test_with_the_recorder_agent_running_every_off_is_a_request_to_its_gate(self):
+        sent = []
+        rec = Rec(['visa/Power/66102A/Dev730-1'])
+        gated = lambda d, c, by, ttl: cs.write_to(d, c, by, ttl, running=True)  # noqa: E731
+        b.all_off(lambda t, c, r: sent.append((t, c, r)), library(), recorder=rec, panels=None, say=lambda *_: None,
+                  write_to=gated)
+        self.assertEqual(len(sent), 1)
+        topic, payload, retain = sent[0]
+        self.assertEqual(topic, cs.RELAY_TOPIC)
+        self.assertEqual(json.loads(payload), {'device': 'visa/Power/66102A/Dev730-1', 'command': 'OUTP OFF',
+                                               'by': 'all-off', 'ttl_s': b.ALL_OFF_TTL_S})
+        self.assertIs(retain, False)
+
     def test_every_module_of_the_frame_and_every_source_gets_its_own_off(self):
         sent = []
         rec = Rec(['visa/Power/66102A/Dev730-1', 'visa/Power/66102A/Dev730-2', 'visa/DMM/34401A/DevttyUSB0'])
         panels = Panels([f'{P}/visa/Device/Load/6060B/Dev723/Write', f'{P}/chromecast/Device/X/Write'])
-        out = b.all_off(lambda t, c, r: sent.append((t, c, r)), library(), recorder=rec, panels=panels, say=lambda *_: None)
+        direct = lambda d, c, by, ttl: cs.write_to(d, c, by, ttl, running=False)  # noqa: E731 — no agent: straight to the unit
+        out = b.all_off(lambda t, c, r: sent.append((t, c, r)), library(), recorder=rec, panels=panels, say=lambda *_: None,
+                        write_to=direct)
         self.assertEqual(sorted((t.split('/Device/')[1], c) for t, c, _r in sent), [
             ('Load/6060B/Dev723/Write', 'INP 0'),
             ('Power/66102A/Dev730-1/Write', 'OUTP OFF'),

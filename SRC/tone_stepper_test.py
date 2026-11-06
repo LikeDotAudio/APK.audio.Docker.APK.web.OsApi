@@ -4,6 +4,7 @@
 
 import json
 
+import capture_store as cs  # noqa: E402
 import tone_stepper as t
 
 GEN = 'visa/Generator/33210A/DevMY48000299'
@@ -33,8 +34,28 @@ def rig(monkeypatch, recording=(DMM, SCOPE, GEN)):
     sent, clock = [], Clock()
     store = t.Store(':memory:').open()
     s = t.Stepper(store, lambda topic, payload, retain: sent.append((topic, payload, retain)),
-                  lambda: list(recording), library='lib', clock=clock, ladder=[0.1, 0.3, 1, 3, 10], rnd=lambda: 0.5)
+                  lambda: list(recording), library='lib', clock=clock, ladder=[0.1, 0.3, 1, 3, 10], rnd=lambda: 0.5,
+                  write_to=lambda d, c, by, ttl: cs.write_to(d, c, by, ttl, running=gated))
     return s, sent, clock
+
+
+gated = False     # the recorder agent's gate (ROAD-3553); most tests read the direct form
+
+
+def test_with_the_recorder_agent_running_a_catch_up_is_a_request_to_its_gate(monkeypatch):
+    global gated
+    gated = True
+    try:
+        s, sent, clock = rig(monkeypatch)
+        s._heard_landing(json.dumps({'device': GEN, 'freq_hz': 1000.0, 'at': clock.now, 'by': 'someone'}), clock.now)
+        clock.now += 0.15
+        s.tick()
+        assert sent, 'a catch-up was asked'
+        topic, payload, retain = sent[0]
+        assert topic == cs.RELAY_TOPIC and retain is False
+        assert json.loads(payload) == {'device': DMM, 'command': ':READ?', 'by': 'tone-stepper', 'ttl_s': t.CATCH_UP_TTL_S}
+    finally:
+        gated = False
 
 
 def reply(s, dev, command, clock, raw=None, error=None, done=None):
