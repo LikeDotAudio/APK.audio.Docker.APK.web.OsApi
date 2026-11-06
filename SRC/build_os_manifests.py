@@ -175,6 +175,43 @@ def write_frame_host(server, check=False):
     return []
 
 
+# THE BENCH AS BIM HOLDS IT (ROAD-3547). The Simulation's bench sheet takes its
+# boxes, pins and links from /api/bim/bench (DATABASE.server.BIM), which the
+# static site does not have, so the answer is written here like every other
+# snapshot: from the running BIM when it answers (through Storage-Portal's
+# read route, APK_BIM_BENCH_URL), else computed by BIM's own code from its seed.
+# `live` is dropped — whether a device answered at deploy time is not a fact
+# the published site can keep true. Never hand-edited.
+BIM_SRC = os.path.join(REPO_ROOT, 'PODS', 'POD.database', 'DATABASE.server.BIM', 'SRC')
+BIM_BENCH_URL = os.environ.get('APK_BIM_BENCH_URL', 'http://127.0.0.1:8080/api/bim/bench?parts=1')
+BIM_SNAPSHOT = os.path.join('bim', 'bench.json')
+
+
+def bim_bench():
+    import urllib.request
+    doc = None
+    try:
+        with urllib.request.urlopen(BIM_BENCH_URL, timeout=8) as reply:
+            doc = json.loads(reply.read())
+        via = BIM_BENCH_URL
+    except Exception:  # noqa: BLE001 — BIM not running here: its own code, from its seed
+        if BIM_SRC not in sys.path:
+            sys.path.insert(0, BIM_SRC)
+        from bim.bench import Bench  # noqa: E402
+        from bim.store import Library  # noqa: E402
+        import tempfile
+        with tempfile.TemporaryDirectory() as state:
+            doc = Bench(Library(os.path.join(BIM_SRC, 'library')), state,
+                        os.path.join(BIM_SRC, 'bench', 'seed.bench.json')).view(with_parts=True)
+        via = 'the BIM seed'
+    for inst in doc.get('instances', []):
+        inst.pop('live', None)
+    for part in (doc.get('parts') or {}).values():
+        part.pop('updated_at', None)
+    doc['snapshot'] = 'OS/system/bim/bench.json — written by WEB.OsApi build_os_manifests.py; never hand-edited'
+    return doc, via
+
+
 def parse_args(arguments):
     import argparse
     parser = argparse.ArgumentParser(
@@ -222,11 +259,16 @@ def main():
                                 'available': os.path.isdir(server.ENGINE_ROOT)},
         'pi.node.json': server.pi_node(),
     }
+    bench, bench_via = bim_bench()
+    snapshots[BIM_SNAPSHOT] = bench
+    print(f'    {BIM_SNAPSHOT:<20} from {bench_via}')
 
     stale = []
     print('🔍 Checking APK:OS snapshots...' if check else '📸 Writing APK:OS snapshots...')
     for name, payload in snapshots.items():
         target = os.path.join(SYSTEM_DIRECTORY, name)
+        if not check:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
         text = json.dumps(payload, indent=2, ensure_ascii=False) + '\n'
         if check:
             if differs(target, text):
