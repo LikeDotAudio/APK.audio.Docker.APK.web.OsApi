@@ -101,6 +101,26 @@ OUTPUT_STATE = re.compile(_setting('output_state', r'(^|:)(OUTP(UT)?|INP(UT)?)(:
 BOGUS = _setting('bogus_command', ':APKCERTIFY:NOSUCHCOMMAND')
 HOLD_WAIT_S = float(_setting('hold_wait_s', '600'))
 HELD = re.compile(r'^(held|bounced):', re.I)
+# THE HOUR is the only hold a sweep waits out (the VISA router's `held: the hour — …`): the
+# bench is shut down and reconnecting, and a `bounced:` while it reconnects is part of it.
+# A `held:` for one resource that answers nothing (the write worker's) is the unit hung.
+HOUR = re.compile(r'^held:\s*the hour', re.I)
+
+
+def _instrument(key, fallback):
+    """The instrument page's Certify tunables ([instrument] certify_*), shared by the sweep."""
+    env = os.environ.get(f'APKOS_INSTRUMENT_{key.upper()}')
+    return env if env is not None else _CONFIG.get('instrument', key, fallback=fallback)
+
+
+# THE SWEEP HAS THE SAME DEADLINE AS ONE CERTIFY (ROAD-3606): each ask waits certify_reply_s,
+# each test (and each put-back write, and each setup tried) gets certify_try_s — the slow
+# commands their slow pair — and no reply is hung: the run ends `aborted`, naming the command.
+SWEEP_REPLY_S = float(_instrument('certify_reply_s', '15'))
+SWEEP_TRY_S = float(_instrument('certify_try_s', '45'))
+SWEEP_SLOW = tuple(k.strip() for k in _instrument('certify_slow_keywords', '').split(',') if k.strip())
+SWEEP_SLOW_REPLY_S = float(_instrument('certify_slow_reply_s', str(SWEEP_REPLY_S)))
+SWEEP_SLOW_TRY_S = float(_instrument('certify_slow_try_s', str(SWEEP_TRY_S)))
 # A -2xx a unit raises while still doing what it was told is not the command's fault.
 # COUPLED: at the MIN/MAX the unit itself named, it moved a coupled setting to get there
 # (the 33220A's offset at ±4.995 V takes the amplitude down: -221 "Settings conflict") —
@@ -540,9 +560,22 @@ class Run:
         unit, so it is waited out and asked again; an answer lost on the way is asked once more.
         Neither is the unit's fault, and neither may land on its certificate as a failure."""
         waited, retried = 0.0, False
+        sweep = getattr(self.link, 'per_test', False)
         while True:
             env = self.link.ask(command)
             why = str(env.get('error') or '')
+            if sweep and HELD.match(why):
+                # Under the sweep's deadline only THE HOUR is waited out (and the bounce of its
+                # reconnect): each wait is no time of the unit's, so its clock starts again.
+                if (HOUR.match(why) or (waited and why.lower().startswith('bounced'))) and waited < HOLD_WAIT_S:
+                    self.progress['held'] = why[:160]
+                    self.sleep(5)
+                    waited += 5
+                    self.link.extend(self.link.last_try_s)
+                    continue
+                self.progress.pop('held', None)
+                raise TryTimeout(f'{command}: {why}' if not HOUR.match(why) else
+                                 f'the bench never came back to this unit: {why}')
             if HELD.match(why) and waited < HOLD_WAIT_S:
                 self.progress['held'] = why[:160]
                 self.sleep(5)
@@ -620,7 +653,13 @@ class Run:
              'steps': [], 'verdict': 'pass'}
         self.tests.append(t)
         self.progress['now'] = name
+        self.fresh_try(scpi or command)
         return t
+
+    def fresh_try(self, what=''):
+        """Under a sweep's Deadline each test is a try of its own, with its own clock."""
+        if getattr(self.link, 'per_test', False):
+            self.link.extend(self.link.try_for(what))
 
     # -- the sweep
     def run(self):
@@ -632,6 +671,7 @@ class Run:
         # *RST last among the actions: it is the one that moves everything.
         dos.sort(key=lambda vc: '*RST' in str((find_endpoint(self.endpoints, *vc)[1] or {}).get('scpi', '')).upper())
         self.progress['total'] = 3 + len(gets) + len(sets) + len(dos) + 2
+        hung = None
         try:
             self.t_identity()
             self.t_error_clearing()
@@ -645,8 +685,20 @@ class Run:
                 self.edited(v, c, self.t_set)
             for v, c in dos:
                 self.edited(v, c, self.t_do)
+        except TryTimeout as err:
+            # NO REPLY IS HUNG: the sweep stops asking at once and says where it stuck.
+            t = self.tests[-1] if self.tests else self.new_test('Identity', 'get', 'Read_IDN', '*IDN?')
+            t['verdict'], t['why'] = 'timeout', str(err)
+            hung = f"{t['name']} hung — {err}"
+            self.cert['hung'] = {'test': t['name'], 'command': getattr(self.link, 'last', None), 'why': str(err)}
         finally:
-            self.put_back()
+            try:
+                self.put_back()
+            except TryTimeout as err:
+                self.cert['put_back'] = f'not finished — {err}'
+                hung = hung or f'the put-back hung — {err}'
+        if hung:
+            raise TryTimeout(hung)
         self.merge()
         self.t_final()
         self.t_roles()
@@ -1026,6 +1078,7 @@ class Run:
                 if tries >= SETUP_TRIES:
                     return None
                 tries += 1
+                self.fresh_try(head)
                 t['steps'].append(self.ask(f'{other} {ov}'))
                 self.drain()
                 ok, _why, _code = self.try_value(t, head, value, kind)
@@ -1079,8 +1132,10 @@ class Run:
         """After a *RST or a failed test: every value this run read first, written again, outputs last."""
         sets = [t for t in self.tests if t.get('restored') is not None]
         for t in sets:
+            self.fresh_try(t['scpi'])
             self.exchange(self.quoted(f"{header_of(t['scpi'])} {t['restored']}"))
         for head, value in self.restore:
+            self.fresh_try(head)
             self.exchange(self.quoted(f'{head} {value}'))
 
     def merge(self):
@@ -1166,7 +1221,8 @@ class Deadline:
     waited out for 10 min — and the page showed `…` with nothing to say. `extend()` gives the
     put-back its own fresh `try_s`: a timed-out try still writes back what it moved."""
 
-    def __init__(self, link, reply_s, try_s, clock=time.time, slow=(), slow_reply_s=None):
+    def __init__(self, link, reply_s, try_s, clock=time.time, slow=(), slow_reply_s=None,
+                 per_test=False, slow_try_s=None):
         self.link, self.reply_s, self.try_s, self.clock = link, reply_s, try_s, clock
         self.end = clock() + try_s
         self.last = None
@@ -1174,14 +1230,30 @@ class Deadline:
         # answers — the VISA agent gives these its bulk timeout — so they get `slow_reply_s`.
         self.slow = tuple(k.strip().upper() for k in slow if k.strip())
         self.slow_reply_s = slow_reply_s or reply_s
+        # PER TEST (the whole-GUI sweep): every test, setup tried and put-back write is a try
+        # of its own (Run.fresh_try), so the deadline is per step, not for the whole run.
+        self.per_test = bool(per_test)
+        self.base_try_s, self.slow_try_s = try_s, slow_try_s or try_s
+        self.last_try_s = try_s
+
+    def try_for(self, what):
+        """The try budget for a test of `what` (its SCPI): the slow one for a slow command."""
+        up = str(what or '').upper()
+        return self.slow_try_s if any(k in up for k in self.slow) else self.base_try_s
 
     def limit(self, command):
         """How long an answer to `command` may take before it is hung."""
         up = str(command).upper()
         return self.slow_reply_s if any(k in up for k in self.slow) else self.reply_s
 
-    def extend(self):
+    def extend(self, try_s=None):
+        if try_s is not None:
+            self.try_s = self.last_try_s = try_s
         self.end = self.clock() + self.try_s
+
+    def close(self):
+        if hasattr(self.link, 'close'):
+            self.link.close()
 
     def ask(self, command, timeout=None):
         left = self.end - self.clock()
@@ -1389,13 +1461,20 @@ CREATE INDEX IF NOT EXISTS certify_runs_unit ON certify_runs (serial, started);
 
 
 class Book:
-    def __init__(self, database=None, panels=None, library=None, link_factory=None, clock=time.time, flags=None):
+    def __init__(self, database=None, panels=None, library=None, link_factory=None, clock=time.time, flags=None,
+                 reply_s=None, try_s=None, slow=None, slow_reply_s=None, slow_try_s=None):
         self.database = database or DATABASE
         self.panels = panels                     # device_panels.PANELS
         self.library = library                   # INSTRUMENTS root
         self.link_factory = link_factory or (lambda topic: BusLink(topic).open())
         self.clock = clock
         self.flags = flags                       # red_flags.TICKETS, or None
+        # the sweep's Deadline: the per-command Certify's own tunables (ROAD-3606)
+        self.reply_s = reply_s or SWEEP_REPLY_S
+        self.try_s = try_s or SWEEP_TRY_S
+        self.slow = SWEEP_SLOW if slow is None else tuple(slow)
+        self.slow_reply_s = slow_reply_s or SWEEP_SLOW_REPLY_S
+        self.slow_try_s = slow_try_s or SWEEP_SLOW_TRY_S
         self.lock = threading.Lock()
         self.db = None
         self.runs = {}                           # slug -> Run in progress
@@ -1588,7 +1667,10 @@ class Book:
             link = None
             try:
                 link = self.link_factory(device['write_topic'])
-                run.link = link
+                # NO REPLY IS HUNG, as for one Certify: a unit that stops answering ends the
+                # run `aborted` within one reply limit, not 80 s per command left to ask.
+                run.link = Deadline(link, self.reply_s, self.try_s, self.clock, slow=self.slow,
+                                    slow_reply_s=self.slow_reply_s, per_test=True, slow_try_s=self.slow_try_s)
                 cert = run.run()
                 self.save(cert)
                 self.flag(cert)

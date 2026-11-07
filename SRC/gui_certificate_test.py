@@ -390,6 +390,113 @@ class BookTest(unittest.TestCase):
         self.assertIn('listen-only', err)
 
 
+class SweepDeadlineTest(BookTest):
+    """ROAD-3606: the whole-GUI sweep has the per-command Certify's Deadline."""
+
+    def hang_on(self, hung, forever=False):
+        real, seen = self.unit.ask, {'timeouts': [], 'after': []}
+
+        def ask(command, timeout=None):
+            seen['timeouts'].append(timeout)
+            if seen.get('hung') and not forever:
+                seen['after'].append(command)
+            if command == hung and (forever or not seen.get('hung')) or (forever and seen.get('hung')):
+                seen['hung'] = True
+                return {'command': command, 'error': f'no reply within {timeout:g} s'}
+            return real(command, timeout)
+        self.unit.ask = ask
+        return seen
+
+    def test_a_unit_that_stops_answering_aborts_the_run_naming_the_command_and_is_put_back(self):
+        self.book.reply_s = 8
+        seen = self.hang_on('VOLT? MAX')
+        self.certify(allow_outputs=True)
+        cert = self.book.latest('M1_MY123')
+        self.assertEqual(cert['verdict'], 'aborted')
+        self.assertIn('Set_Volt', cert['aborted'])
+        self.assertIn('VOLT? MAX', cert['aborted'])
+        self.assertEqual(cert['hung']['command'], 'VOLT? MAX')
+        self.assertEqual(named(cert, 'Set_Volt')['verdict'], 'timeout')
+        # asked ONCE (no re-ask of a silent command), then only the put-back: nothing else tested
+        self.assertEqual(self.unit.sent.count('VOLT? MAX'), 0)
+        self.assertTrue(seen['after'])
+        self.assertTrue(all(c.split(' ')[0].upper() in ('VOLT', ':FUNC', 'OUTP', 'BEEP') for c in seen['after']),
+                        seen['after'])
+        self.assertNotIn('*RST', seen['after'])
+        self.assertEqual(self.unit.state['VOLT'], '1.0')
+        self.assertEqual(self.unit.state['OUTP'], '0')
+        self.assertEqual(set(seen['timeouts']), {8})
+        self.assertFalse(self.book.status('M1_MY123')['valid'])
+
+    def test_a_put_back_to_a_unit_still_hung_stops_and_says_so(self):
+        self.hang_on('VOLT? MAX', forever=True)
+        self.certify(allow_outputs=True)
+        cert = self.book.latest('M1_MY123')
+        self.assertEqual(cert['verdict'], 'aborted')
+        self.assertIn('VOLT? MAX', cert['aborted'])
+        self.assertIn('not finished', cert['put_back'])
+
+    def test_a_slow_command_gets_its_slow_reply_limit(self):
+        self.book.reply_s, self.book.slow, self.book.slow_reply_s = 8, ('VOLT?',), 35
+        seen = self.hang_on('nothing hangs')
+        self.certify(allow_outputs=True)
+        self.assertEqual(self.book.latest('M1_MY123')['verdict'], 'certified')
+        self.assertEqual(set(seen['timeouts']), {8, 35})
+
+
+class SweepHoldTest(unittest.TestCase):
+    """Under the sweep's Deadline only the hour is waited out; any other hold is the unit hung."""
+
+    def sweep(self, why, n=3):
+        unit, now, held = FakeUnit(), [0.0], {'n': 0}
+        real = unit.ask
+
+        def ask(command, timeout=None):
+            if command == 'VOLT? MAX' and held['n'] < n:
+                held['n'] += 1
+                return {'command': command, 'error': why}
+            return real(command)
+        unit.ask = ask
+        link = gc.Deadline(unit, 8, 45, lambda: now[0], per_test=True)
+        r = gc.Run('M1_MY123', DEVICE, GUI, API, ['metering', 'source'], link,
+                   sleep=lambda s: now.__setitem__(0, now[0] + s), allow_outputs=True)
+        return r, held, unit
+
+    def test_the_hour_is_waited_out_past_the_try_budget(self):
+        r, held, _u = self.sweep('held: the hour — every instrument is shut down and reconnecting', n=20)
+        cert = r.run()                           # 20 × 5 s = 100 s, more than one 45 s try
+        self.assertEqual(held['n'], 20)
+        self.assertEqual(cert['verdict'], 'certified')
+
+    def test_the_bounce_of_the_hours_reconnect_is_part_of_the_hour(self):
+        r, held, unit = self.sweep('held: the hour — every instrument is shut down', n=1)
+        real = unit.ask
+        bounced = {'n': 0}
+
+        def ask(command, timeout=None):
+            if command == 'VOLT? MAX' and held['n'] >= 1 and bounced['n'] < 2:
+                bounced['n'] += 1
+                return {'command': command, 'error': 'bounced: no connected resource for this device right now'}
+            return real(command, timeout)
+        r.link.link.ask = ask
+        self.assertEqual(r.run()['verdict'], 'certified')
+        self.assertEqual(bounced['n'], 2)
+
+    def test_a_resource_held_for_answering_nothing_is_hung_not_waited(self):
+        r, held, unit = self.sweep('held: TCPIP::10.0.0.5::gpib0,16::INSTR is not answering anything')
+        with self.assertRaises(gc.TryTimeout) as caught:
+            r.run()
+        self.assertEqual(held['n'], 1)
+        self.assertIn('VOLT? MAX', str(caught.exception))
+        self.assertEqual(unit.state['VOLT'], '1.0')
+
+    def test_a_bounce_with_no_hour_is_not_waited(self):
+        r, held, _u = self.sweep('bounced: no connected resource for this device right now')
+        with self.assertRaises(gc.TryTimeout):
+            r.run()
+        self.assertEqual(held['n'], 1)
+
+
 class CertifyOneCommandTest(unittest.TestCase):
     """The instrument page's Certify button: one command, one try, again and again."""
 
