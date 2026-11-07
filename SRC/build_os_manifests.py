@@ -255,9 +255,10 @@ def bim_library():
                         if p.get('stage') in BP.LIBRARY_STAGES and (p.get('category') or 'Other') == cat['category']),
                        key=by_name)
         files[os.path.join(BIM_LIBRARY_DIR, cat['file'])] = {'category': cat['category'],
-                                                            # each row with its BIM reference (ROAD-3575): the file that holds it
-                                                            'items': [dict(BL.snapshot_record(lib, p, hay), ref={'part': p['id'], 'url': f"{cat['file']}#{p['id']}",
-                                                                                             'rev': BP.rev(p)}) for p in parts]}
+                                                            # each row with its BIM reference (ROAD-3575) — part.ref, GlobalId and all
+                                                            # (ROAD-3576) — but its url the file that holds it
+                                                            'items': [dict(BL.snapshot_record(lib, p, hay), ref=dict(BP.ref(p), url=f"{cat['file']}#{p['id']}"))
+                                                                      for p in parts]}
         files[os.path.join(BIM_LIBRARY_DIR, cat['hay'])] = hay
     tree['snapshot'] = 'OS/system/bim/library/ — written by WEB.OsApi build_os_manifests.py; never hand-edited'
     files[os.path.join(BIM_LIBRARY_DIR, 'tree.json')] = tree
