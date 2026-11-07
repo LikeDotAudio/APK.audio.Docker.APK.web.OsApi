@@ -615,5 +615,93 @@ class RetryTest(BookTest):
         self.assertIn('not a command', err)
 
 
+class TirelessTest(unittest.TestCase):
+    """CERTIFY ALL keeps going: a mode found for one command, a few values, the answer
+    back, the range kept, and the unit reset as needed (2026-11-06)."""
+
+    def test_one_command_refused_in_this_mode_finds_the_mode_itself(self):
+        unit = Modulating()
+        r = gc.certify_command(unit, DEVICE, MOD_API, 'set', 'Set_Am')
+        self.assertEqual(r['verdict'], 'pass', r)
+        self.assertTrue(any('FUNC' in n['setting'] for n in r['needs']), r['needs'])
+        self.assertEqual(unit.state['FUNC'], 'RES')          # the mode put back after
+        self.assertEqual(unit.state['AM'], '0')
+
+    def test_a_set_with_a_value_is_sent_a_few_values_between_its_ends(self):
+        unit = FakeUnit()
+        r = gc.certify_command(unit, DEVICE, API, 'set', 'Set_Volt')
+        sent = [x['sent'] for x in r['tried']]
+        self.assertEqual(sent, ['0.0', '5.0', '10.0', '15.0', '20.0'])
+        self.assertTrue(all(x['agreed'] for x in r['tried']))
+        self.assertEqual(r['range'], [0.0, 20.0])
+
+    def test_test_points_span_decades_by_ratio(self):
+        self.assertEqual(gc.test_points(1e-3, 1e7, n=3), [0.316, 100.0, 3.16e4])
+        self.assertEqual(gc.test_points(0, 255, integer=True, n=3), [64, 128, 191])
+        self.assertEqual(gc.test_points(5, 5), [])
+
+    def test_a_488_2_register_with_no_range_is_given_the_standards(self):
+        unit = FakeUnit()
+        unit.state['*SRE'] = '0'
+        api = json.loads(json.dumps(API))
+        api['endpoints']['set']['Set_Sre'] = {'scpi': '*SRE <value>', 'arg': {'kind': 'integer'}}
+        r = gc.certify_command(unit, DEVICE, api, 'set', 'Set_Sre')
+        self.assertEqual(r['range_from'], 'ieee 488.2')
+        self.assertEqual([x['sent'] for x in r['tried']], ['0', '191', '16', '32', '128'])
+        self.assertNotIn('*SRE? MIN', unit.sent)
+
+    def test_a_get_gives_its_answer_back(self):
+        r = gc.certify_command(FakeUnit(), DEVICE, API, 'get', 'Get_Volt')
+        self.assertEqual(r['answer'], '1.0')
+
+    def test_the_book_keeps_min_max_and_the_answer(self):
+        with tempfile.TemporaryDirectory() as d:
+            book = gc.Book(database=os.path.join(d, 'c.sqlite')).open()
+            unit = FakeUnit()
+            book.save_try(gc.certify_command(unit, DEVICE, API, 'set', 'Set_Volt'))
+            book.save_try(gc.certify_command(unit, DEVICE, API, 'get', 'Get_Volt'))
+            rec = book.record('MY123')
+            self.assertEqual((rec['Set_Volt']['min'], rec['Set_Volt']['max']), (0.0, 20.0))
+            self.assertEqual(rec['Set_Volt']['range_from'], 'unit')
+            self.assertEqual(rec['Get_Volt']['answer'], '1.0')
+
+    def test_the_shmoo_log_is_saved_as_it_goes_and_kept_whole(self):
+        with tempfile.TemporaryDirectory() as d:
+            book = gc.Book(database=os.path.join(d, 'c.sqlite')).open()
+            run = {'serial': 'MY123', 'model': 'M1', 'started': 1.0, 'entries': [{'command': 'Set_Volt'}]}
+            rid = book.save_run(run)
+            run['entries'].append({'reset': 1, 'ok': True})
+            run.update(finished=2.0, summary='all settled')
+            self.assertEqual(book.save_run(run, rid), rid)
+            self.assertEqual([r['id'] for r in book.shmoo_runs('MY123')], [rid])
+            self.assertEqual(len(book.run_log(rid)['entries']), 2)
+            self.assertEqual(book.shmoo_runs('MY123')[0]['summary'], 'all settled')
+
+    def test_recover_resets_clears_and_proves_the_unit_in_step(self):
+        unit = FakeUnit()
+        unit.state['VOLT'] = '7.0'
+        unit.errors.append('-113,"Undefined header"')
+        r = gc.recover(unit, DEVICE)
+        self.assertTrue(r['ok'], r)
+        self.assertEqual(unit.sent[:4], ['*CLS', '*RST', '*OPC?', '*CLS'])
+        self.assertEqual(unit.state['VOLT'], '0.0')
+        self.assertEqual(unit.errors, [])
+
+    def test_recover_says_so_when_the_unit_answers_as_someone_else(self):
+        r = gc.recover(FakeUnit(serial='OTHER'), DEVICE)
+        self.assertFalse(r['ok'])
+        self.assertIn('MY123', r['why'])
+
+    def test_recover_never_sends_a_step_off_the_allowlist(self):
+        old = gc.RECOVER_SEQUENCE
+        gc.RECOVER_SEQUENCE = ('*CLS', ':SYSTem:SECurity:IMMediate', '*RST')
+        try:
+            unit = FakeUnit()
+            gc.recover(unit, DEVICE)
+            self.assertNotIn(':SYSTem:SECurity:IMMediate', unit.sent)
+        finally:
+            gc.RECOVER_SEQUENCE = old
+
+
 if __name__ == '__main__':
     unittest.main()

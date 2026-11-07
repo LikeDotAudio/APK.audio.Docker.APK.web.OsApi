@@ -88,6 +88,33 @@ def post_instrument_certify(self, path, payload):
     return self.send_json(body, status)
 
 
+@POST.route('/api/instrument/certify/log')
+def post_instrument_certify_log(self, path, payload):
+    """The page's CERTIFY ALL log, saved as it goes."""
+    if not instrument_page:
+        return self.send_json({'error': 'the instrument page module is not available'}, 501)
+    body, status = instrument_page.certify_log_save(payload or {})
+    return self.send_json(body, status)
+
+
+@GET.route('/api/instrument/certify/log')
+def get_instrument_certify_log(self, path, qs):
+    """This unit's CERTIFY ALL logs, or one of them whole."""
+    if not instrument_page:
+        return self.send_json({'error': 'the instrument page module is not available'}, 501)
+    body, status = instrument_page.certify_logs(*((qs.get(k) or [''])[0] for k in ('protocol', 'resource', 'model', 'id')))
+    return self.send_json(body, status)
+
+
+@POST.route('/api/instrument/recover')
+def post_instrument_recover(self, path, payload):
+    """One round of putting a stuck unit back (the page's CERTIFY ALL, reset as needed)."""
+    if not instrument_page:
+        return self.send_json({'error': 'the instrument page module is not available'}, 501)
+    body, status = instrument_page.recover(payload or {})
+    return self.send_json(body, status)
+
+
 @GET.route('/api/instrument/certify')
 def get_instrument_certified(self, path, qs):
     """The unit's record of Certify tries — the instrument page's status column."""

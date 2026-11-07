@@ -13,7 +13,13 @@ are the ONE box in the rack, named the way its container is labelled:
     POST /api/instrument/certify {protocol, resource, model, family, verb, command}
                                 -> one try of the GUI certificate's test of that command
     GET  /api/instrument/certify?protocol=…&resource=…&model=…
-                                -> the unit's record: every command's latest verdict and counts
+                                -> the unit's record: every command's latest verdict and counts,
+                                   its last answer and the MIN … MAX it was found to take
+    POST /api/instrument/certify/log {protocol, resource, model, id?, entries, summary…}
+    GET  /api/instrument/certify/log?protocol=…&resource=…&model=…[&id=]
+                                -> CERTIFY ALL's shmoo logs: the list, or one run whole
+    POST /api/instrument/recover {protocol, resource, model}
+                                -> one round of *CLS, *RST, *OPC?, *CLS and an in-step *IDN?
 
 GENERIC ON PURPOSE. Nothing here knows a model. The box is found by the one
 retained document under `APK.audio/System/Protocols/<protocol>/Device/#` that
@@ -317,6 +323,12 @@ def certify(payload, api_of):
         result['tries_error'] = str(err)
     t = result['test']
     said = [result['verdict']]
+    # THE RESPONSE BACK, first after the verdict: what the unit said, or each value sent → read.
+    if result.get('answer') is not None:
+        said.append(f"answered {str(result['answer'])[:200]}")
+    if result.get('tried'):
+        said.append('sent ' + ', '.join(f"{x['sent']} → {x['read']}" + ('' if x.get('agreed') else ' ✗')
+                                        for x in result['tried']))
     if t.get('range') and any(x is not None for x in t['range']):
         # an end neither the unit nor the SDK names is None (*ESE has no MIN|MAX and no SDK range)
         lo, hi = (('?' if x is None else f'{x:g}') for x in t['range'])
@@ -326,7 +338,8 @@ def certify(payload, api_of):
         said.append(result['why'])
     result['steps'] = [f"{s.get('send')} → {s.get('got', s.get('error'))}" for s in t['steps']]
     if result['verdict'] in ('fail', 'timeout', 'desync'):
-        return {**result, 'error': result['verdict'] + ' · ' + str(result.get('why') or '')}, 422
+        return {**result, 'error': ' · '.join([result['verdict'] + ' · ' + str(result.get('why') or '')]
+                                              + said[1:-1 if result.get('why') else None])}, 422
     return {**result, 'reply': ' · '.join(said)}, 200
 
 
@@ -341,6 +354,77 @@ def certified(protocol, resource, model=''):
     except Exception as err:                         # noqa: BLE001
         return {'error': f'GUI certificates are not available: {err}'}, 501
     return {'serial': fields.get('serial'), 'model': fields.get('model') or model, 'commands': record}, 200
+
+
+def certify_log_save(payload):
+    """{id} — the page's CERTIFY ALL log (every try, value and reset), saved in the
+    certificate book; sent again with its `id` as the run goes, and once more at the end."""
+    protocol = str(payload.get('protocol') or '').strip()
+    resource = str(payload.get('resource') or '').strip()
+    model = str(payload.get('model') or '').strip()
+    prefix, fields = find(protocol, resource, model)
+    if prefix is None:
+        return {'error': fields}, 404
+    entries = payload.get('entries')
+    if not isinstance(entries, list):
+        return {'error': 'entries (a list) is needed'}, 400
+    run = {'serial': fields.get('serial'), 'model': fields.get('model') or model,
+           'resource': resource, 'protocol': protocol,
+           'label': str(payload.get('label') or '')[:80], 'summary': str(payload.get('summary') or '')[:2000],
+           'started': payload.get('started'), 'finished': payload.get('finished'), 'entries': entries[:20000]}
+    try:
+        import gui_certificate
+        rid = payload.get('id')
+        rid = gui_certificate.book().save_run(run, int(rid) if str(rid or '').isdigit() else None)
+    except Exception as err:                         # noqa: BLE001
+        return {'error': f'GUI certificates are not available: {err}'}, 501
+    return {'id': rid}, 200
+
+
+def certify_logs(protocol, resource, model='', run_id=''):
+    """One log (`id`), or this unit's list of them, newest first."""
+    try:
+        import gui_certificate
+        book = gui_certificate.book()
+    except Exception as err:                         # noqa: BLE001
+        return {'error': f'GUI certificates are not available: {err}'}, 501
+    if str(run_id).isdigit():
+        run = book.run_log(int(run_id))
+        return (run, 200) if run else ({'error': f'no log {run_id}'}, 404)
+    prefix, fields = find(protocol, resource, model)
+    if prefix is None:
+        return {'error': fields}, 404
+    return {'serial': fields.get('serial'), 'runs': book.shmoo_runs(fields.get('serial'))}, 200
+
+
+def recover(payload):
+    """{ok, why, steps} — one round of putting a stuck unit back (gui_certificate.recover):
+    *CLS, *RST, *OPC?, *CLS, then *IDN? until it answers as itself. The page's CERTIFY ALL
+    asks it between tries — RESET AS NEEDED — and asks again, waiting longer, until ok."""
+    protocol = str(payload.get('protocol') or '').strip()
+    resource = str(payload.get('resource') or '').strip()
+    model = str(payload.get('model') or '').strip()
+    try:
+        import gui_certificate
+    except Exception as err:                         # noqa: BLE001
+        return {'error': f'GUI certificates are not available: {err}'}, 501
+    _devices.pop((protocol, resource, model), None)  # found afresh: it may have reconnected
+    prefix, fields = find(protocol, resource, model)
+    if prefix is None:
+        return {'ok': False, 'error': fields}, 404
+    device = {**fields, 'resource': fields.get('resource') or resource, 'model': fields.get('model') or model}
+    try:
+        link = gui_certificate.BusLink(prefix + '/Write').open()
+    except Exception as err:                         # noqa: BLE001
+        return {'ok': False, 'error': f'broker: {err}'}, 502
+    try:
+        out = gui_certificate.recover(link, device, reply_s=_tunable('certify_reply_s'),
+                                      try_s=_tunable('certify_try_s'))
+    except Exception as err:                         # noqa: BLE001
+        return {'ok': False, 'error': f'aborted: {type(err).__name__}: {err}'}, 500
+    finally:
+        link.close()
+    return out, 200
 
 
 # The VISA agent says every outcome of every command on `<device>/Reply`:
@@ -479,6 +563,7 @@ td.buttons { white-space: nowrap; }
 /* A command wider than 300 characters wraps rather than widening the table;
    the break falls after a `;` (see commandRow) where it can. */
 td.cmd { max-width: 300ch; overflow-wrap: anywhere; }
+pre.shmoo { max-height: 40em; overflow: auto; font-size: 12px; background: #f6f6f6; padding: 6px; white-space: pre-wrap; }
 td.cmd span { white-space: pre-wrap; }
 td.cmd span.again { font-style: italic; color: #666; }
 /* The breakout: hovering the long command shows every piece of it, the
@@ -512,6 +597,7 @@ output.cert { white-space: nowrap; font-weight: bold; }
 
 <h2>Commands</h2>
 <p id="cert-summary"></p>
+<p id="cert-logs"></p>
 <div id="commands">…</div>
 
 <script>
@@ -672,8 +758,13 @@ function paint(tr) {
   if (!rec) { el.className = 'cert never'; el.textContent = 'never certified'; el.title = ''; return; }
   el.className = 'cert ' + rec.last.replace(/ /g, '-');
   const n = Object.values(rec.counts || {}).reduce((a, b) => a + b, 0);
-  el.textContent = (MARK[rec.last] || rec.last) + ' · ' + (rec.counts.pass || 0) + '/' + n;
-  el.title = (rec.why ? rec.why + '\\n' : '') + 'last tried ' + new Date(rec.ts * 1000).toLocaleString()
+  el.textContent = (MARK[rec.last] || rec.last) + ' · ' + (rec.counts.pass || 0) + '/' + n
+    + (rec.min != null || rec.max != null
+       ? ' · ' + (rec.min ?? '?') + ' … ' + (rec.max ?? '?') + (rec.range_from && rec.range_from !== 'unit' ? ' (' + rec.range_from + ')' : '')
+       : '');
+  el.title = (rec.answer != null ? 'answered ' + rec.answer + '\\n' : '')
+    + (rec.tried ? 'sent ' + rec.tried.map(x => x.sent + ' → ' + x.read + (x.agreed ? '' : ' ✗')).join(', ') + '\\n' : '')
+    + (rec.why ? rec.why + '\\n' : '') + 'last tried ' + new Date(rec.ts * 1000).toLocaleString()
     + '\\n' + Object.entries(rec.counts).map(([k, v]) => v + ' ' + k).join(', ');
 }
 function summarise() {
@@ -684,7 +775,12 @@ function summarise() {
 }
 function learn(name, body) {
   if (!body.verdict || body.verdict === 'aborted') return;
+  const was = CERT[name] || {};
+  const rng = body.range && body.range.some(x => x != null) ? body.range : null;
   CERT[name] = {last: body.verdict, why: body.why, ts: body.finished || Date.now() / 1000,
+                min: rng ? rng[0] : was.min, max: rng ? rng[1] : was.max,
+                range_from: rng ? body.range_from : was.range_from,
+                answer: body.answer ?? was.answer, tried: body.tried || was.tried,
                 counts: body.tries || Object.assign({}, (CERT[name] || {}).counts, {[body.verdict]: ((CERT[name] || {}).counts || {})[body.verdict] + 1 || 1})};
   for (const tr of ROWS) if (tr.certName === name) paint(tr);
   refreshSummary();
@@ -701,41 +797,186 @@ function refreshSummary() {
     + ' — of ' + ROWS.length + ' commands ';
   line.textContent = text;
 }
-/* CERTIFY ALL: one try of each command, ONE AT A TIME, skipping the ones whose
-   latest try already passed (Shift-click tries them all again). Every try has
-   its own deadline, so one silent command costs at most that and the run goes
-   on to the next. Pressing it again stops after the try in flight. */
+/* CERTIFY ALL — TIRELESS. Pass after pass, ONE COMMAND AT A TIME, over every
+   command whose latest try did not pass (Shift-click: the certified ones too, on
+   the first pass). A try that fails, times out, comes back out of step or hangs
+   the unit is followed by RESET AS NEEDED — /api/instrument/recover: *CLS, *RST,
+   *OPC?, *CLS and an *IDN? that answers as this unit — asked again, each wait
+   longer (RECOVER_WAITS_S, then the last one for ever), until the unit is back;
+   then the command is tried again, up to RETRIES times a pass. A verdict no
+   retry can change (withheld, failing as declared, not exercised) is settled.
+   The run ends when everything is settled or certified, or after IDLE_PASSES
+   passes in a row that won nothing; pressing it again stops after the try in
+   flight, or cuts a wait short. */
+const SETTLED = new Set(['pass', 'withheld', 'expected', 'not exercised']);
+const RETRIES = 3;
+const IDLE_PASSES = 2;
+const RECOVER_WAITS_S = [0, 5, 15, 30, 60, 120];
+async function recoverUnit(me, say) {
+  for (let round = 0; !me.stop; round++) {
+    const wait = RECOVER_WAITS_S[Math.min(round, RECOVER_WAITS_S.length - 1)];
+    for (let s = wait; s > 0 && !me.stop; s--) {
+      say('resetting the unit — round ' + (round + 1) + ' in ' + s + ' s…');
+      await new Promise(r => { me.wake = r; setTimeout(r, 1000); });
+    }
+    if (me.stop) return false;
+    say('resetting the unit — round ' + (round + 1) + ' (*CLS, *RST, *OPC?, *CLS, *IDN?)…');
+    let body;
+    try {
+      const r = await fetch('/api/instrument/recover', {method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({protocol: Q.protocol, resource: Q.resource, model: Q.model, family: Q.family})});
+      body = await r.json();
+    } catch (e) { body = {ok: false, why: String(e)}; }
+    me.resets++;
+    me.log.push({at: Date.now() / 1000, pass: me.pass, reset: round + 1, ok: !!body.ok,
+                 why: body.why || body.error || '', steps: body.steps || [], flushed: body.flushed || []});
+    if (body.ok) return true;
+    me.lastReset = body.why || body.error || 'no answer';
+  }
+  return false;
+}
 function certifyAll(rows, label, what) {
   const wrap = document.createElement('span'); wrap.className = 'certify-all';
   const button = document.createElement('button'); button.textContent = label;
-  button.title = 'one try each of ' + what + ' — Shift-click to try the certified ones again too';
+  button.title = 'certify ' + what + ' tirelessly — retried, the unit reset as needed, pass after pass'
+    + ' until nothing is left to win · Shift-click to try the certified ones again too';
   const progress = document.createElement('output');
   wrap.append(button, ' ', progress);
   let run = null;
   button.onclick = async e => {
-    if (run) { run.stop = true; return; }
-    const me = run = {stop: false};
-    const todo = rows.filter(tr => e.shiftKey || (CERT[tr.certName] || {}).last !== 'pass');
+    if (run) { run.stop = true; if (run.wake) run.wake(); return; }
+    const me = run = {stop: false, resets: 0, log: [], pass: 0, started: Date.now() / 1000, label};
+    logBox.textContent = '';
     button.textContent = 'Stop'; button.classList.add('stop');
     const t0 = performance.now();
-    let n = 0, passed = 0;
-    for (const tr of todo) {
-      if (me.stop) break;
-      progress.textContent = (n + 1) + ' of ' + todo.length + ' — ' + tr.certName + '…';
-      tr.scrollIntoView({block: 'nearest'});
-      const body = await tr.certifyTry();
-      if (body.verdict === 'pass') passed++;
-      n++;
-      if (body.disconnected) { me.stop = true; me.hung = tr.certName; }
+    const secs = () => ((performance.now() - t0) / 1000).toFixed(0) + ' s';
+    let tried = 0, passed = 0, pass = 0, idle = 0, everyone = e.shiftKey;
+    const open = () => rows.filter(tr => everyone || !SETTLED.has((CERT[tr.certName] || {}).last));
+    while (!me.stop) {
+      const todo = open();
+      everyone = false;
+      if (!todo.length) break;
+      pass++; me.pass = pass;
+      let won = 0, n = 0;
+      for (const tr of todo) {
+        if (me.stop) break;
+        n++;
+        for (let k = 1; k <= RETRIES && !me.stop; k++) {
+          const say = msg => progress.textContent = 'pass ' + pass + ' · ' + n + ' of ' + todo.length
+            + ' — ' + tr.certName + (k > 1 ? ' (try ' + k + ')' : '') + ' · ' + msg;
+          say('certifying…');
+          tr.scrollIntoView({block: 'nearest'});
+          const body = await tr.certifyTry();
+          tried++;
+          me.log.push({at: Date.now() / 1000, pass, n, of: todo.length, command: tr.certName, try: k,
+                       verdict: body.verdict || 'error', why: body.why || (body.verdict ? '' : body.error || ''),
+                       answer: body.answer, tried: body.tried, range: body.range, range_from: body.range_from,
+                       needs: body.needs, ms: body.ms, steps: body.steps});
+          if (me.log.length %% 10 === 0) saveLog(me);
+          if (body.verdict === 'pass') { passed++; won++; break; }
+          if (SETTLED.has(body.verdict)) break;
+          // Anything else — fail, timeout, desync, hung, aborted, no answer: reset, try again.
+          if (!await recoverUnit(me, say)) break;
+        }
+      }
+      idle = won ? 0 : idle + 1;
+      if (idle >= IDLE_PASSES) break;
     }
-    progress.textContent = (me.hung ? '⏏ disconnected at ' + me.hung + ' — the unit hung; ' : '')
-      + (me.stop ? 'stopped after ' : 'tried ') + n + ' of ' + todo.length
-      + ' · ' + passed + ' passed · ' + ((performance.now() - t0) / 1000).toFixed(0) + ' s'
-      + (todo.length < rows.length ? ' · ' + (rows.length - todo.length) + ' already certified, skipped' : '');
+    const left = open();
+    progress.textContent = (me.stop ? 'stopped' : left.length ? 'nothing more to win' : 'all settled')
+      + ' after ' + pass + ' pass' + (pass === 1 ? '' : 'es') + ' · ' + tried + ' tries · ' + passed
+      + ' certified · ' + me.resets + ' reset' + (me.resets === 1 ? '' : 's') + ' · ' + secs()
+      + (left.length ? ' · ' + left.length + ' left: ' + left.slice(0, 8).map(tr => tr.certName).join(', ')
+         + (left.length > 8 ? '…' : '') : '')
+      + (me.lastReset ? ' · last reset: ' + me.lastReset : '');
+    me.finished = Date.now() / 1000;
+    me.summary = progress.textContent;
+    await saveLog(me);
+    showLog(logBox, me);
     button.textContent = label; button.classList.remove('stop');
     run = null;
   };
+  const logBox = document.createElement('div');
+  wrap.append(logBox);
   return wrap;
+}
+/* THE SHMOO LOG. Every try of a CERTIFY ALL — which pass, which command, which try,
+   the verdict, what the unit answered, every value sent and what came back, the
+   MIN … MAX, the mode it needed — and every reset, in order. Saved in the
+   certificate book as the run goes (every 10 entries, and at the end), shown under
+   the button when it ends, and downloadable as text; earlier runs are listed by
+   the summary at the top (GET /api/instrument/certify/log). */
+async function saveLog(me) {
+  try {
+    const r = await fetch('/api/instrument/certify/log', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({protocol: Q.protocol, resource: Q.resource, model: Q.model, id: me.id,
+                            label: me.label, summary: me.summary || '', started: me.started,
+                            finished: me.finished || null, entries: me.log})});
+    const b = await r.json();
+    if (b.id) me.id = b.id;
+  } catch (_) { /* the run goes on; the next save carries everything */ }
+}
+const clock = t => new Date(t * 1000).toLocaleTimeString();
+function logText(run) {
+  const L = [(run.label || 'CERTIFY ALL') + ' · ' + Q.model + ' · ' + Q.resource,
+             'started ' + new Date(run.started * 1000).toLocaleString()
+             + (run.finished ? ' · finished ' + new Date(run.finished * 1000).toLocaleString() : ' · (still running or cut short)'),
+             run.summary || '', ''];
+  for (const e of run.entries || run.log || []) {
+    if (e.reset) {
+      L.push(clock(e.at) + '  pass ' + e.pass + '  ⟲ RESET round ' + e.reset + ' — ' + (e.ok ? 'back in step' : 'not back: ' + e.why)
+             + (e.steps.length ? '  [' + e.steps.join(' · ') + ']' : '')
+             + (e.flushed && e.flushed.length ? '  flushed ' + e.flushed.join(', ') : ''));
+      continue;
+    }
+    const bits = [MARK[e.verdict] || e.verdict];
+    if (e.answer != null) bits.push('answered ' + e.answer);
+    if (e.range && e.range.some(x => x != null)) bits.push('range ' + (e.range[0] ?? '?') + ' … ' + (e.range[1] ?? '?') + ' (' + e.range_from + ')');
+    if (e.tried) bits.push('sent ' + e.tried.map(x => x.sent + ' → ' + x.read + (x.agreed ? '' : ' ✗')).join(', '));
+    if (e.needs) bits.push('needs ' + e.needs.map(x => x.value + ' under ' + x.setting).join(', '));
+    if (e.why) bits.push(e.why);
+    if (e.ms != null) bits.push((e.ms / 1000).toFixed(1) + ' s');
+    L.push(clock(e.at) + '  pass ' + e.pass + '  ' + e.n + '/' + e.of + '  ' + e.command
+           + (e.try > 1 ? ' (try ' + e.try + ')' : '') + '  ' + bits.join(' · '));
+  }
+  return L.join('\\n');
+}
+function showLog(box, run) {
+  box.textContent = '';
+  const d = document.createElement('details'); d.open = true;
+  const sum = document.createElement('summary');
+  const n = (run.entries || run.log || []).length;
+  sum.textContent = 'log of this run — ' + n + ' entr' + (n === 1 ? 'y' : 'ies') + (run.id ? ' · saved as #' + run.id : '') + ' ';
+  const text = logText(run);
+  const dl = document.createElement('a'); dl.textContent = 'download .txt';
+  dl.href = URL.createObjectURL(new Blob([text], {type: 'text/plain'}));
+  dl.download = 'certify-' + Q.model + '-' + (run.id || 'run') + '.txt';
+  sum.append(dl);
+  const pre = document.createElement('pre'); pre.className = 'shmoo'; pre.textContent = text;
+  d.append(sum, pre); box.append(d);
+}
+async function pastLogs() {
+  const box = document.getElementById('cert-logs');
+  if (!box) return;
+  let b;
+  try { b = await (await fetch('/api/instrument/certify/log?' + qs)).json(); } catch (_) { return; }
+  box.textContent = '';
+  if (!b.runs || !b.runs.length) return;
+  box.append('Earlier runs on this unit: ');
+  for (const r of b.runs) {
+    const a = document.createElement('a'); a.href = '#';
+    a.textContent = '#' + r.id + ' ' + new Date(r.started * 1000).toLocaleString();
+    a.title = r.summary || '';
+    const view = document.createElement('div');
+    a.onclick = async ev => {
+      ev.preventDefault();
+      const run = await (await fetch('/api/instrument/certify/log?id=' + r.id)).json();
+      run.id = r.id; showLog(view, run);
+    };
+    box.append(a, ' ', view);
+  }
 }
 /* THE BREAKOUT of one command, as text: what it is, both spellings, then
    statement by statement — each mnemonic's long form beside its short form
@@ -969,6 +1210,7 @@ async function commands() {
     box.append(bar, table);
   }
   summarise();
+  pastLogs();
 }
 refresh(); setInterval(refresh, %(refresh_ms)d); commands();
 </script>

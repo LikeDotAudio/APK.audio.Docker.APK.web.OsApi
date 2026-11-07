@@ -115,6 +115,32 @@ SETUP_TRIES = int(_setting('setup_tries', '40'))
 # A value the person typed outside the unit's own MIN…MAX: the unit must refuse it.
 REFUSED = {int(c) for c in re.findall(r'[+-]?\d+', _setting('refused_codes', '-222, -224'))}
 MAX_EDIT_LINES = 8
+# IEEE 488.2 common registers, which answer no MIN|MAX: (min, max, test values) — wire
+# constants of the standard, not a device list. *SRE ignores bit 6 (the summary bit,
+# 488.2 §11.3.2.3), so its test values leave it clear: 191 is every other bit.
+COMMON_RANGES = {'*ESE': (0, 255, (1, 32, 128)), '*SRE': (0, 191, (16, 32, 128)), '*PSC': (0, 1, ())}
+# How many interior values a numeric set is taken to between its MIN and MAX.
+TEST_POINTS = int(_setting('test_points', '3'))
+
+
+def test_points(lo, hi, integer=False, n=None):
+    """`n` values strictly between lo and hi: evenly spaced, or spaced by ratio when the
+    range spans decades (frequency 1 mHz … 10 MHz: 1 Hz, 1 kHz…, not 2.5 MHz, 5 MHz…).
+    Rounded to 3 significant figures, so the unit is not asked to take 3.3333333e6 — and
+    because the 33210A keeps three below 1 Hz (0.3162 read back 0.316, 2026-11-06)."""
+    n = TEST_POINTS if n is None else n
+    if lo is None or hi is None or hi <= lo or n <= 0:
+        return []
+    if lo > 0 and hi / lo >= 1000:
+        pts = [lo * (hi / lo) ** (i / (n + 1)) for i in range(1, n + 1)]
+    else:
+        pts = [lo + (hi - lo) * i / (n + 1) for i in range(1, n + 1)]
+    out = []
+    for x in pts:
+        x = round(x) if integer else float(f'{x:.3g}')
+        if lo < x < hi and x not in out:
+            out.append(x)
+    return out
 
 VERBS = ('get', 'nab', 'set', 'do', 'rig')
 ON_WORDS = ('ON', '1')
@@ -660,6 +686,25 @@ class Run:
         self.cert['setups'] = {h: vals for h, vals in self.setups}
         self.drain()
 
+    SHAPE = re.compile(r'(^|:)FUNC(tion)?(:SHAP(e)?)?$', re.I)
+
+    def load_setups(self):
+        """The modes a refused setting may need, when no GUI sweep read them first.
+
+        ONE COMMAND HAS NO SWEEP: the page's Certify builds its Run with no GUI frames, so
+        `setups` stayed empty and a set the unit refuses only in this mode (the 33210A's PWM
+        outside FUNC PULS, its AM/FM/sweep/burst under PULS, NOIS or DC — -221 "Settings
+        conflict") failed with no mode ever tried. So, on the first such refusal, every enum
+        setting the SDK names is read once and offered — the shape first, the mode most
+        settings hang off. Each is put back after it is tried (find_setup)."""
+        if getattr(self, 'setups_loaded', False):
+            return
+        self.setups_loaded = True
+        sets = sorted(('set', c) for c, ep in (self.endpoints.get('set') or {}).items()
+                      if str(((ep or {}).get('arg') or {}).get('kind') or '') == 'enum')
+        self.snapshot(sets)
+        self.setups.sort(key=lambda hv: 0 if self.SHAPE.search(hv[0]) else 1)
+
     def edited(self, verb, command, test):
         """One test, with the person's edits around it: their settings made first (and put
         back after, last first), their values and range used by the test itself."""
@@ -713,6 +758,7 @@ class Run:
             q = re.sub(r'<[^>]+>', default, q)
         s = self.ask(q)
         t['steps'].append(s)
+        t['answer'] = s.get('got', s.get('error'))     # what the unit said, shown on the page
         if s.get('error'):
             self.fail(t, s['error'])
         else:
@@ -768,10 +814,15 @@ class Run:
                 if limits[end] is None:
                     break
             if limits['MIN'] is None or limits['MAX'] is None:
-                # The unit will not say; the SDK's own range is what is tried.
+                # The unit will not say; the SDK's own range is what is tried — and for an
+                # IEEE 488.2 common command with none, the standard's own (COMMON_RANGES).
                 self.drain()
                 limits = {'MIN': as_number(arg.get('min')), 'MAX': as_number(arg.get('max'))}
                 t['range_from'] = 'sdk'
+                common = COMMON_RANGES.get(head.upper())
+                if common and (limits['MIN'] is None or limits['MAX'] is None):
+                    limits = {'MIN': common[0], 'MAX': common[1]}
+                    t['range_from'] = 'ieee 488.2'
             else:
                 t['range_from'] = 'unit'
             t['range'] = [limits['MIN'], limits['MAX']]
@@ -788,7 +839,17 @@ class Run:
                         ed['max'] if ed.get('max') is not None else ends[1]]
                 t['range_tried'] = ends
             values = [x for x in ends if x is not None]
+            # A FEW VALUES, NOT TWO: the ends and points between them (test_points), or the
+            # standard's own for a 488.2 register — a set that only ever met MIN and MAX
+            # never showed it takes an ordinary value.
+            common = COMMON_RANGES.get(head.upper())
+            if common and t.get('range_from') == 'ieee 488.2':
+                values += list(common[2])
+            elif len(values) == 2:
+                values[1:1] = test_points(values[0], values[1], kind == 'integer')
             values += [x for x in (as_number(v) for v in ed.get('values') or []) if x is not None]
+            seen = set()
+            values = [x for x in values if not (x in seen or seen.add(x))]
             if not values:
                 t['verdict'], t['why'] = 'not exercised', 'neither the unit nor the SDK gives a range: only written back'
                 values = []
@@ -810,6 +871,7 @@ class Run:
             ok, why, code = self.try_value(t, head, value, kind, at_limit)
             if not ok and code in COUPLED:
                 self.drain()
+                self.load_setups()
                 found = self.find_setup(t, head, value, kind, original)
                 if found:
                     other, needed, was = found
@@ -851,6 +913,8 @@ class Run:
         back = self.ask(f'{head}?')
         t['steps'].append(back)
         agreed = same_value(value, back.get('got'), kind)
+        t.setdefault('tried', []).append({'sent': value, 'read': back.get('got', back.get('error')),
+                                          'agreed': agreed})
         clear, qwhy, code = self.queue(t, COUPLED if agreed and at_limit else (),
                                        f'reached {value}; the unit moved a coupled setting to get there')
         if not agreed:
@@ -1153,11 +1217,54 @@ def certify_command(link, device, api, verb, command, allow_outputs=False, clock
     out = {'verdict': t['verdict'], 'why': t.get('why'), 'test': t, 'started': started,
            'finished': clock(), 'serial': device.get('serial'), 'model': device.get('model'),
            'resource': device.get('resource'), 'verb': verb, 'command': command}
+    # THE RESPONSE BACK: what the unit answered (a get), every value sent and what it read
+    # back (a set), and the MIN … MAX it was taken between — kept with the try in the book.
+    for k in ('answer', 'tried', 'range', 'range_from', 'needs'):
+        if t.get(k) is not None:
+            out[k] = t[k]
     if declared and out['verdict'] in ('fail', 'timeout'):
         out.update(verdict='expected', failed_as=t['verdict'],
                    why=f"{DECLARED_WHY} ({t['verdict']}: {t.get('why') or '—'})")
     elif out['verdict'] == 'timeout':
         out['disconnected'] = True
+    return out
+
+
+# RESET AS NEEDED: a CERTIFY ALL that meets a hung, out-of-step or failing unit puts it back
+# with this — status cleared, reset, waited on, cleared again — and goes on. Only steps a
+# certificate may itself take (RUN_ACTIONS, *OPC?, *IDN?): a config line cannot slip
+# anything else in.
+RECOVER_SEQUENCE = tuple(c.strip() for c in _setting('recover_sequence', '*CLS, *RST, *OPC?, *CLS').split(',')
+                         if c.strip())
+RECOVER_SAFE = re.compile(r'^\s*\*(OPC|IDN)\?\s*$', re.I)
+
+
+def recover(link, device, reply_s=None, try_s=None, clock=time.time):
+    """ONE round of putting a stuck unit back: RECOVER_SEQUENCE, then *IDN? until it answers
+    as THIS unit (late answers flushed, in_step). {ok, why, steps, flushed}. The caller —
+    the page's CERTIFY ALL — waits and asks for another round while `ok` is false.
+
+    *RST IS SAFE HERE: it is on the allowlist a certificate already runs (output OFF, every
+    setting at its default), and every try writes back what it read before it moved it."""
+    seq = [c for c in RECOVER_SEQUENCE if RUN_ACTIONS.match(c) or RECOVER_SAFE.match(c)]
+    if try_s:
+        link = Deadline(link, reply_s or try_s, try_s, clock)
+    run = Run(str(device.get('slug') or ''), device, [], {}, [], link, clock=clock)
+    steps, started = [], clock()
+    out = {'serial': device.get('serial'), 'resource': device.get('resource'), 'started': started}
+    try:
+        for c in seq:
+            steps.append(run.ask(c))
+        ok, stale = in_step(run, str(device.get('serial') or ''))
+        if ok:
+            run.drain()
+        why = '' if ok else f"*IDN? never came back as {device.get('serial')}: {', '.join(stale[:3])}"
+    except TryTimeout as err:
+        ok, stale, why = False, [], str(err)
+    except RuntimeError as err:                  # the bench held it past HOLD_WAIT_S
+        ok, stale, why = False, [], str(err)
+    out.update(ok=ok, why=why, flushed=stale, finished=clock(),
+               steps=[f"{s.get('send')} → {s.get('got', s.get('error', 'done'))}" for s in steps])
     return out
 
 
@@ -1171,6 +1278,10 @@ CREATE TABLE IF NOT EXISTS command_tries (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, serial TEXT, model TEXT, resource TEXT,
   verb TEXT, command TEXT NOT NULL, verdict TEXT NOT NULL, why TEXT, doc TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS command_tries_unit ON command_tries (serial, command, ts);
+CREATE TABLE IF NOT EXISTS certify_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, started REAL NOT NULL, finished REAL, serial TEXT, model TEXT,
+  resource TEXT, label TEXT, summary TEXT, doc TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS certify_runs_unit ON certify_runs (serial, started);
 """
 
 
@@ -1223,6 +1334,34 @@ class Book:
                              json.dumps(result)))
             self.db.commit()
 
+    def save_run(self, run, run_id=None):
+        """THE SHMOO LOG: one CERTIFY ALL from the instrument page — every try, every value
+        sent and read back, every reset — kept under its id. Saved as it goes (the page
+        sends it again with the same id), so a closed tab still leaves what it did."""
+        row = (run.get('started') or time.time(), run.get('finished'), run.get('serial'), run.get('model'),
+               run.get('resource'), run.get('label'), run.get('summary'), json.dumps(run))
+        with self.lock:
+            if run_id is not None and self.db.execute('SELECT 1 FROM certify_runs WHERE id=?', (run_id,)).fetchone():
+                self.db.execute('UPDATE certify_runs SET started=?, finished=?, serial=?, model=?, resource=?, '
+                                'label=?, summary=?, doc=? WHERE id=?', row + (run_id,))
+            else:
+                run_id = self.db.execute('INSERT INTO certify_runs (started, finished, serial, model, resource, '
+                                         'label, summary, doc) VALUES (?,?,?,?,?,?,?,?)', row).lastrowid
+            self.db.commit()
+        return run_id
+
+    def shmoo_runs(self, serial, limit=20):
+        """[{id, started, finished, label, summary}] — this unit's CERTIFY ALL logs, newest first."""
+        with self.lock:
+            rows = self.db.execute('SELECT id, started, finished, label, summary FROM certify_runs WHERE serial IS ? '
+                                   'ORDER BY started DESC LIMIT ?', (serial, limit)).fetchall()
+        return [dict(zip(('id', 'started', 'finished', 'label', 'summary'), r)) for r in rows]
+
+    def run_log(self, run_id):
+        with self.lock:
+            row = self.db.execute('SELECT doc FROM certify_runs WHERE id=?', (run_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
     def tries(self, serial, command):
         """{verdict: n} of every try this unit has had of this command."""
         with self.lock:
@@ -1235,13 +1374,27 @@ class Book:
         its latest verdict first: what the instrument page's status column shows."""
         with self.lock:
             rows = self.db.execute(
-                'SELECT command, verdict, why, ts FROM command_tries WHERE serial IS ? AND (? IS NULL OR model=?) '
+                'SELECT command, verdict, why, ts, doc FROM command_tries WHERE serial IS ? AND (? IS NULL OR model=?) '
                 'ORDER BY ts', (serial, model, model)).fetchall()
         out = {}
-        for command, verdict, why, ts in rows:
+        for command, verdict, why, ts, doc in rows:
             r = out.setdefault(command, {'counts': {}})
             r['counts'][verdict] = r['counts'].get(verdict, 0) + 1
             r.update(last=verdict, why=why, ts=ts)
+            try:
+                d = json.loads(doc)
+            except (TypeError, ValueError):
+                continue
+            # MIN AND MAX STORED: the unit's range is the latest try that found one — a
+            # timed-out try that never asked does not erase what an earlier one learned.
+            rng = d.get('range') or (d.get('test') or {}).get('range')
+            if rng and any(x is not None for x in rng):
+                r['min'], r['max'] = rng[0], rng[1]
+                r['range_from'] = d.get('range_from') or (d.get('test') or {}).get('range_from')
+            if d.get('answer') is not None or (d.get('test') or {}).get('answer') is not None:
+                r['answer'] = d.get('answer', (d.get('test') or {}).get('answer'))
+            if d.get('tried'):
+                r['tried'] = d['tried']
         return out
 
     def inputs(self, slug):
