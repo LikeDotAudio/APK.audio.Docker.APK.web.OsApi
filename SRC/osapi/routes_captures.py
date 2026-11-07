@@ -10,6 +10,9 @@ these routes read its SQLite file, read-only, through capture_store.py.
     GET /api/captures/rig?device=&ts=          the whole rig as it was at ts (the last one at or before it)
     GET /api/captures/reads?device=&since=&leaf=   the live reads themselves
     GET /api/captures/attention?since=         attention items, newest first
+    GET /api/captures/selftests?device=&full=1  the unit's hourly self-tests and calibration, newest
+                                                 first — never pruned (owner, 2026-11-07); no device: the
+                                                 newest of every unit
     GET /api/captures/observations?since=&bucket=   capture counts per time bucket, for the TimeLine
     GET /api/captures/timeline?since=&match=&readings=1   every device's rig times, for the Recording display
     GET /api/captures/screens?device=&since=&until=   a device's screen shots
@@ -116,6 +119,32 @@ def get_capture_reads(self, path, qs):
         args.append(leaf)
     rows = rec.query(sql + ' ORDER BY ts DESC LIMIT ?', (*args, _limit(qs)))
     return self.send_json({'device': device, 'reads': [{'ts': t, 'leaf': lf, 'value': v} for t, lf, v in reversed(rows)]})
+
+
+@GET.route('/api/os/captures/selftests', '/api/captures/selftests')
+def get_capture_selftests(self, path, qs):
+    """Every hour's self-test verdict and calibration (last calibrated, days since, count)."""
+    rec = _recorder(self)
+    if rec is None:
+        return None
+    device, full = _arg(qs, 'device'), _arg(qs, 'full') in ('1', 'true')
+    cols = 'hour, device, verdict, calibrated, since_days, cal_count' + (', doc' if full else '')
+    if device:
+        rows = rec.query(f'SELECT {cols} FROM selftests WHERE device=? ORDER BY hour DESC LIMIT ?',
+                         (device, _limit(qs)))
+    else:  # the newest of every unit
+        rows = rec.query(f'SELECT {cols} FROM selftests s WHERE hour = (SELECT MAX(hour) FROM selftests '
+                         f'WHERE device = s.device) ORDER BY device')
+    out = []
+    for r in rows:
+        row = {'hour': r[0], 'device': r[1], 'verdict': r[2], 'calibrated': r[3], 'since_days': r[4], 'count': r[5]}
+        if full:
+            try:
+                row['report'] = json.loads(r[6])
+            except ValueError:
+                row['report'] = r[6]
+        out.append(row)
+    return self.send_json({'device': device or None, 'selftests': out})
 
 
 @GET.route('/api/os/captures/attention', '/api/captures/attention')
