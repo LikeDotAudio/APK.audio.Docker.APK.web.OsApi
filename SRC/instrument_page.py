@@ -773,7 +773,9 @@ function paint(tr) {
 function summarise() {
   const box = document.getElementById('cert-summary');
   box.textContent = '';
-  box.append(document.createElement('span'), certifyAll(ROWS, 'CERTIFY ALL LEFT', 'every command on the page not yet certified'));
+  box.append(document.createElement('span'),
+             certifyAll(ROWS, 'CERTIFY ALL LEFT', 'every command on the page never tried', 'left'), ' ',
+             certifyAll(ROWS, 'RETRY FAILED', 'every command on the page whose last try failed', 'failed'));
   refreshSummary();
 }
 function learn(name, body) {
@@ -842,7 +844,14 @@ async function recoverUnit(me, say) {
   }
   return false;
 }
-function certifyAll(rows, label, what) {
+/* TWO RUNS, NOT ONE (owner, 2026-11-07). CERTIFY ALL (LEFT) takes only what was NEVER
+   TRIED — a failed command is skipped, not ground through again on every press; RETRY
+   FAILED takes only what last failed (fail, timeout, desync, error, aborted), tirelessly,
+   with the resets. Shift-click either: every command, certified ones too, on its first pass. */
+const UNTRIED = tr => !(CERT[tr.certName] || {}).last;
+const FAILED = tr => { const v = (CERT[tr.certName] || {}).last; return !!v && !SETTLED.has(v); };
+function certifyAll(rows, label, what, mode) {
+  const wanted = mode === 'failed' ? FAILED : UNTRIED;
   const wrap = document.createElement('span'); wrap.className = 'certify-all';
   const button = document.createElement('button'); button.textContent = label;
   button.title = 'certify ' + what + ' tirelessly — retried, the unit reset as needed, pass after pass'
@@ -858,7 +867,9 @@ function certifyAll(rows, label, what) {
     const t0 = performance.now();
     const secs = () => ((performance.now() - t0) / 1000).toFixed(0) + ' s';
     let tried = 0, passed = 0, pass = 0, idle = 0, everyone = e.shiftKey;
-    const open = () => rows.filter(tr => everyone || !SETTLED.has((CERT[tr.certName] || {}).last));
+    // A never-tried command that fails in this run is FAILED now: it drops out of a
+    // CERTIFY ALL on the next pass, and waits for RETRY FAILED.
+    const open = () => rows.filter(tr => everyone || wanted(tr));
     while (!me.stop) {
       const todo = open();
       everyone = false;
@@ -1212,7 +1223,8 @@ async function commands() {
     table.certRows = [];
     for (const [name, def] of Object.entries(api.endpoints[verb])) commandRow(table, verb, name, def);
     const bar = sendAll(table);
-    bar.append(' ', certifyAll(table.certRows, 'CERTIFY ALL', 'this group not yet certified'));
+    bar.append(' ', certifyAll(table.certRows, 'CERTIFY ALL', 'this group never tried', 'left'),
+               ' ', certifyAll(table.certRows, 'RETRY FAILED', 'this group whose last try failed', 'failed'));
     box.append(bar, table);
   }
   summarise();
