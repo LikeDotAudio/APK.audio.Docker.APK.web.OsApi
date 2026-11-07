@@ -657,6 +657,30 @@ class CertifyOneCommandTest(unittest.TestCase):
             rec = book.record('MY123')['Set_Volt']
             self.assertEqual((rec['last'], rec['counts']), ('fail', {'pass': 2, 'fail': 1}))
 
+    def test_serial_0_is_no_identity_the_units_are_kept_apart(self):
+        # 2026-11-07: a 66104A, a 66102A and two 34401As all answer serial 0, and the
+        # 66104A's *ESR? showed "2 fail, 3 pass" — the 34401A's fails among them
+        with tempfile.TemporaryDirectory() as tmp:
+            book = gc.Book(database=os.path.join(tmp, 'c.sqlite')).open()
+            row = {'finished': 1.0, 'verb': 'get', 'command': 'Get_Esr', 'serial': '0'}
+            book.save_try({**row, 'model': '34401A', 'resource': 'ASRL/dev/ttyUSB1::INSTR', 'verdict': 'fail'})
+            book.save_try({**row, 'model': '66102A', 'resource': 'TCPIP::h::gpib7,30,1::INSTR', 'verdict': 'pass'})
+            book.save_try({**row, 'model': '66104A', 'resource': 'TCPIP::h::gpib7,30,5::INSTR', 'verdict': 'pass'})
+            self.assertEqual(book.tries('0', 'Get_Esr', '66104A', 'TCPIP::h::gpib7,30,5::INSTR'), {'pass': 1})
+            rec = book.record('0', '34401A', 'ASRL/dev/ttyUSB1::INSTR')
+            self.assertEqual(rec['Get_Esr']['counts'], {'fail': 1})
+            self.assertEqual(book.tries('MY123', 'Get_Esr'), {})       # a real serial is still the key
+
+    def test_serial_0_needs_the_model_to_be_in_step(self):
+        unit = FakeUnit()
+        real = unit.ask
+        unit.ask = lambda c, timeout=None: ({'command': c, 'raw': 'HEWLETT-PACKARD,66102A,0,A.00.07'}
+                                            if c == '*IDN?' else real(c, timeout))
+        r = gc.certify_command(unit, {**DEVICE, 'serial': '0', 'model': '66104A'}, API, 'get', 'Get_Volt')
+        self.assertEqual(r['verdict'], 'desync')
+        r = gc.certify_command(unit, {**DEVICE, 'serial': '0', 'model': '66102A'}, API, 'get', 'Get_Volt')
+        self.assertEqual(r['verdict'], 'pass', r)
+
     def test_the_record_says_whether_the_latest_try_had_outputs_allowed(self):
         # after a reload the page's hover reads this from the book, not from its own tries
         with tempfile.TemporaryDirectory() as tmp:

@@ -320,7 +320,7 @@ def certify(payload, api_of):
         book = gui_certificate.book()
         if not result.get('not_sent'):                # the unit never heard it: not the command's try
             book.save_try(result)
-        result['tries'] = book.tries(device.get('serial'), command)
+        result['tries'] = book.tries(device.get('serial'), command, device.get('model'), device.get('resource'))
     except Exception as err:                         # noqa: BLE001 — the try stands; only the record failed
         result['tries_error'] = str(err)
     t = result['test']
@@ -352,7 +352,8 @@ def certified(protocol, resource, model=''):
         return {'error': fields}, 404
     try:
         import gui_certificate
-        record = gui_certificate.book().record(fields.get('serial'), fields.get('model') or model or None)
+        record = gui_certificate.book().record(fields.get('serial'), fields.get('model') or model or None,
+                                               fields.get('resource') or resource)
     except Exception as err:                         # noqa: BLE001
         return {'error': f'GUI certificates are not available: {err}'}, 501
     return {'serial': fields.get('serial'), 'model': fields.get('model') or model, 'commands': record}, 200
@@ -371,7 +372,7 @@ def certify_log_save(payload):
     if not isinstance(entries, list):
         return {'error': 'entries (a list) is needed'}, 400
     run = {'serial': fields.get('serial'), 'model': fields.get('model') or model,
-           'resource': resource, 'protocol': protocol,
+           'resource': fields.get('resource') or resource, 'protocol': protocol,
            'label': str(payload.get('label') or '')[:80], 'summary': str(payload.get('summary') or '')[:2000],
            'started': payload.get('started'), 'finished': payload.get('finished'), 'entries': entries[:20000]}
     try:
@@ -396,7 +397,9 @@ def certify_logs(protocol, resource, model='', run_id=''):
     prefix, fields = find(protocol, resource, model)
     if prefix is None:
         return {'error': fields}, 404
-    return {'serial': fields.get('serial'), 'runs': book.shmoo_runs(fields.get('serial'))}, 200
+    return {'serial': fields.get('serial'),
+            'runs': book.shmoo_runs(fields.get('serial'), model=fields.get('model') or model or None,
+                                    resource=fields.get('resource') or resource)}, 200
 
 
 def recover(payload):

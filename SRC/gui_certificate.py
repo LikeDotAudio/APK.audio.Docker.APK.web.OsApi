@@ -135,6 +135,22 @@ SETUP_TRIES = int(_setting('setup_tries', '40'))
 # A value the person typed outside the unit's own MIN…MAX: the unit must refuse it.
 REFUSED = {int(c) for c in re.findall(r'[+-]?\d+', _setting('refused_codes', '-222, -224'))}
 MAX_EDIT_LINES = 8
+# A serial that names no unit (see config.ini): such a unit is known by model + resource.
+ANONYMOUS_SERIALS = {v.strip().upper() for v in _setting('anonymous_serials', '0, 00000000, N/A, NONE').split(',')}
+ANONYMOUS_SERIALS.add('')
+
+
+def anonymous(serial):
+    """True when `serial` identifies no unit (blank, `0`, …)."""
+    return str(serial or '').strip().upper() in ANONYMOUS_SERIALS
+
+
+def unit_where(serial, model=None, resource=None):
+    """(sql, args) picking ONE unit's rows: by serial, or — a serial naming no unit — by
+    model and resource too, so the 66104A's tries are not the 34401A's."""
+    if not anonymous(serial):
+        return 'serial IS ?', (serial,)
+    return 'serial IS ? AND model IS ? AND resource IS ?', (serial, model, resource)
 # IEEE 488.2 common registers, which answer no MIN|MAX: (min, max, test values) — wire
 # constants of the standard, not a device list. *SRE ignores bit 6 (the summary bit,
 # 488.2 §11.3.2.3), so its test values leave it clear: 191 is every other bit.
@@ -1293,10 +1309,13 @@ def in_step(run, serial):
     (2026-11-06: `*IDN?` → `+0`, then `1`, then the identity — ROAD-3610) would let a try pass
     on someone else's answer. So a try only starts on a link proven in step."""
     stale = []
+    # serial 0 is every module of a 66000A: then the model must agree as well
+    model = str(((getattr(run, 'device', None) or {}).get('model')) or '').strip().upper()
     for _ in range(SYNC_TRIES):
         got = str(run.exchange('*IDN?').get('raw') or '')
         fields = [f.strip() for f in got.split(',')]
-        if len(fields) >= 3 and (not serial or fields[2] == serial):
+        if len(fields) >= 3 and (not serial or fields[2] == serial) and (
+                not anonymous(serial) or not model or fields[1].upper() == model):
             return True, stale
         stale.append(got or '(nothing)')
     return False, stale
@@ -1532,11 +1551,12 @@ class Book:
             self.db.commit()
         return run_id
 
-    def shmoo_runs(self, serial, limit=20):
+    def shmoo_runs(self, serial, limit=20, model=None, resource=None):
         """[{id, started, finished, label, summary}] — this unit's CERTIFY ALL logs, newest first."""
+        where, args = unit_where(serial, model, resource)
         with self.lock:
-            rows = self.db.execute('SELECT id, started, finished, label, summary FROM certify_runs WHERE serial IS ? '
-                                   'ORDER BY started DESC LIMIT ?', (serial, limit)).fetchall()
+            rows = self.db.execute(f'SELECT id, started, finished, label, summary FROM certify_runs WHERE {where} '
+                                   'ORDER BY started DESC LIMIT ?', args + (limit,)).fetchall()
         return [dict(zip(('id', 'started', 'finished', 'label', 'summary'), r)) for r in rows]
 
     def run_log(self, run_id):
@@ -1544,20 +1564,25 @@ class Book:
             row = self.db.execute('SELECT doc FROM certify_runs WHERE id=?', (run_id,)).fetchone()
         return json.loads(row[0]) if row else None
 
-    def tries(self, serial, command):
+    def tries(self, serial, command, model=None, resource=None):
         """{verdict: n} of every try this unit has had of this command."""
+        where, args = unit_where(serial, model, resource)
         with self.lock:
-            rows = self.db.execute('SELECT verdict, COUNT(*) FROM command_tries WHERE serial IS ? AND command=? '
-                                   'GROUP BY verdict', (serial, command)).fetchall()
+            rows = self.db.execute(f'SELECT verdict, COUNT(*) FROM command_tries WHERE {where} AND command=? '
+                                   'GROUP BY verdict', args + (command,)).fetchall()
         return dict(rows)
 
-    def record(self, serial, model=None):
+    def record(self, serial, model=None, resource=None):
         """{command: {last, why, ts, counts, allow_outputs}} — every command this unit has been tried on,
         its latest verdict first: what the instrument page's status column shows."""
+        if anonymous(serial):
+            where, args = unit_where(serial, model, resource)
+        else:
+            where, args = 'serial IS ? AND (? IS NULL OR model=?)', (serial, model, model)
         with self.lock:
             rows = self.db.execute(
-                'SELECT command, verdict, why, ts, doc FROM command_tries WHERE serial IS ? AND (? IS NULL OR model=?) '
-                'ORDER BY ts', (serial, model, model)).fetchall()
+                f'SELECT command, verdict, why, ts, doc FROM command_tries WHERE {where} '
+                'ORDER BY ts', args).fetchall()
         out = {}
         for command, verdict, why, ts, doc in rows:
             r = out.setdefault(command, {'counts': {}})
