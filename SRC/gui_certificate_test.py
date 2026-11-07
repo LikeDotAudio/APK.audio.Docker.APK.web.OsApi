@@ -711,5 +711,43 @@ class TirelessTest(unittest.TestCase):
             gc.RECOVER_SEQUENCE = old
 
 
+class StringSettingTest(unittest.TestCase):
+    """DISP:TEXT on the 33210A, 2026-11-06: the old text "" was written back as `DISP:TEXT `,
+    the agent trimmed it and answered `DISP:TEXT`, and the try waited 15 s for a reply it
+    already had — hung, disconnected."""
+
+    class Unit(FakeUnit):
+        def __init__(self):
+            super().__init__()
+            self.state['DISP:TEXT'] = '""'
+
+        def ask(self, command, timeout=None):
+            command = command.strip()                 # what the VISA agent does (router.rs)
+            head, _, value = command.partition(' ')
+            if head.upper() == 'DISP:TEXT' and not value:
+                self.sent.append(command)
+                self.errors.append('-109,"Missing parameter"')
+                return {'command': command, 'done': True, 'elapsed_ms': 3}
+            return super().ask(command, timeout)
+
+    API = {**API, 'endpoints': {**API['endpoints'], 'set': {
+        **API['endpoints']['set'], 'Set_Display_Text': {'scpi': 'DISP:TEXT <value>', 'arg': {'kind': 'string'}}}}}
+
+    def test_a_string_is_set_read_back_and_its_old_text_put_back_quoted(self):
+        unit = self.Unit()
+        r = gc.certify_command(unit, DEVICE, self.API, 'set', 'Set_Display_Text')
+        self.assertEqual(r['verdict'], 'pass', r)
+        self.assertIn(f'DISP:TEXT "{gc.STRING_PROBE}"', unit.sent)
+        self.assertIn('DISP:TEXT ""', unit.sent)
+        self.assertNotIn('DISP:TEXT', unit.sent)            # never a value-less write
+        self.assertEqual(unit.state['DISP:TEXT'], '""')
+
+    def test_a_reply_under_the_trimmed_command_is_matched(self):
+        class Client:                                 # the agent: trims, answers under what it ran
+            def publish(_c, _topic, payload, **_kw):
+                link.feed(json.dumps({'command': payload.strip(), 'done': True}))
+        link = gc.BusLink('not/a/visa/unit/Write', client=Client())
+        self.assertTrue(link.ask('DISP:TEXT ', timeout=0.5).get('done'))
+
 if __name__ == '__main__':
     unittest.main()

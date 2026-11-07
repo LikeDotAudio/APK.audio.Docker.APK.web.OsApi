@@ -121,6 +121,7 @@ MAX_EDIT_LINES = 8
 COMMON_RANGES = {'*ESE': (0, 255, (1, 32, 128)), '*SRE': (0, 191, (16, 32, 128)), '*PSC': (0, 1, ())}
 # How many interior values a numeric set is taken to between its MIN and MAX.
 TEST_POINTS = int(_setting('test_points', '3'))
+STRING_PROBE = _setting('string_probe', 'APK CERTIFY')    # what a string setting is set to, then put back
 
 
 def test_points(lo, hi, integer=False, n=None):
@@ -451,8 +452,12 @@ class BusLink:
 
     def ask(self, command, timeout=REPLY_TIMEOUT_S):
         """The /Reply envelope for this command, or {'error': 'no reply …'}."""
+        # TRIMMED BOTH WAYS: the VISA agent trims what it is sent (router.rs) and answers
+        # under that, so `DISP:TEXT ` (an empty value written back) was never matched and
+        # its try read as hung after 15 s (33210A, 2026-11-06).
+        command = str(command).strip()
         with self.lock:
-            self.replies = [r for r in self.replies if r.get('command') != command]
+            self.replies = [r for r in self.replies if str(r.get('command') or '').strip() != command]
         started = time.time()
         # Through the recorder agent's one-exchange-per-unit gate (ROAD-3558): never sent
         # after this ask has given up waiting.
@@ -463,7 +468,7 @@ class BusLink:
         with self.lock:
             while True:
                 for i, r in enumerate(self.replies):
-                    if r.get('command') == command:
+                    if str(r.get('command') or '').strip() == command:
                         self.replies.pop(i)
                         r.setdefault('elapsed_ms', int((time.time() - started) * 1000))
                         return r
@@ -495,6 +500,11 @@ class Run:
         self.tests = []
         self.restore = []                       # (header, value) to put back, in order
         self.before = {}                        # header -> its value before any set was swept
+        # A string setting's value is written quoted, always — the readback is unquoted, so
+        # `DISP:TEXT ""` put back as `DISP:TEXT ` is a missing parameter, not the old text.
+        self.strings = {header_of(ep.get('scpi')).upper()
+                        for ep in (self.endpoints.get('set') or {}).values()
+                        if isinstance(ep, dict) and str((ep.get('arg') or {}).get('kind') or '') == 'string'}
         self.progress = {'done': 0, 'total': 0, 'now': ''}
         self.cert = {
             'slug': slug, 'device': device, 'model': device.get('model'), 'family': device.get('type'),
@@ -527,7 +537,15 @@ class Run:
                 raise RuntimeError(f'the bench never came back to this unit: {why}')
             return env
 
+    def quoted(self, command):
+        """`DISP:TEXT hello` -> `DISP:TEXT "hello"` for a string setting; anything else as it is."""
+        head, _, value = str(command).strip().partition(' ')
+        if head.upper() not in self.strings or (len(value) >= 2 and value[0] == value[-1] == '"'):
+            return str(command).strip()
+        return f'{head} "' + value.replace('"', '""') + '"'
+
     def ask(self, command):
+        command = self.quoted(command)
         env = self.exchange(command)
         step = {'send': command, 'ms': env.get('elapsed_ms')}
         if env.get('error'):
@@ -857,6 +875,10 @@ class Run:
         elif kind in ('enum', 'bool'):
             mine = (self.edits.get(f'{verb}:{command}') or {}).get('values')
             values = [str(x) for x in (mine or arg.get('values') or [])][:MAX_ENUM_VALUES]
+        elif kind == 'string':
+            # One plain text, written and read back — or the person's own — then the old one again.
+            mine = (self.edits.get(f'{verb}:{command}') or {}).get('values')
+            values = [str(x) for x in (mine or [STRING_PROBE])][:MAX_ENUM_VALUES]
         withheld = []
         if OUTPUT_STATE.search(head) and not self.allow_outputs:
             withheld = [x for x in values if x.upper() in ON_WORDS]
@@ -992,9 +1014,9 @@ class Run:
         """After a *RST or a failed test: every value this run read first, written again, outputs last."""
         sets = [t for t in self.tests if t.get('restored') is not None]
         for t in sets:
-            self.exchange(f"{header_of(t['scpi'])} {t['restored']}")
+            self.exchange(self.quoted(f"{header_of(t['scpi'])} {t['restored']}"))
         for head, value in self.restore:
-            self.exchange(f'{head} {value}')
+            self.exchange(self.quoted(f'{head} {value}'))
 
     def merge(self):
         """A retry: its tests take the place of the same tests on the previous certificate."""
