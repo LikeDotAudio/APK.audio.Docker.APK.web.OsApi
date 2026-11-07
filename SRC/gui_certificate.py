@@ -1236,22 +1236,28 @@ def certify_command(link, device, api, verb, command, allow_outputs=False, clock
 # anything else in.
 RECOVER_SEQUENCE = tuple(c.strip() for c in _setting('recover_sequence', '*CLS, *RST, *OPC?, *CLS').split(',')
                          if c.strip())
+# GENTLE FIRST: a unit that only sat behind other askers (a scope on a busy GPIB gateway,
+# 2026-11-06) needs no *RST — that would wipe the setup others are reading. So round one
+# only clears and proves it in step; the full sequence is for a unit that stays stuck.
+RECOVER_GENTLE = tuple(c.strip() for c in _setting('recover_gentle', '*CLS').split(',') if c.strip())
 RECOVER_SAFE = re.compile(r'^\s*\*(OPC|IDN)\?\s*$', re.I)
 
 
-def recover(link, device, reply_s=None, try_s=None, clock=time.time):
+def recover(link, device, reply_s=None, try_s=None, clock=time.time, gentle=False):
     """ONE round of putting a stuck unit back: RECOVER_SEQUENCE, then *IDN? until it answers
     as THIS unit (late answers flushed, in_step). {ok, why, steps, flushed}. The caller —
     the page's CERTIFY ALL — waits and asks for another round while `ok` is false.
 
     *RST IS SAFE HERE: it is on the allowlist a certificate already runs (output OFF, every
     setting at its default), and every try writes back what it read before it moved it."""
-    seq = [c for c in RECOVER_SEQUENCE if RUN_ACTIONS.match(c) or RECOVER_SAFE.match(c)]
+    seq = [c for c in (RECOVER_GENTLE if gentle else RECOVER_SEQUENCE)
+           if RUN_ACTIONS.match(c) or RECOVER_SAFE.match(c)]
     if try_s:
         link = Deadline(link, reply_s or try_s, try_s, clock)
     run = Run(str(device.get('slug') or ''), device, [], {}, [], link, clock=clock)
     steps, started = [], clock()
-    out = {'serial': device.get('serial'), 'resource': device.get('resource'), 'started': started}
+    out = {'serial': device.get('serial'), 'resource': device.get('resource'), 'started': started,
+           'gentle': bool(gentle)}
     try:
         for c in seq:
             steps.append(run.ask(c))

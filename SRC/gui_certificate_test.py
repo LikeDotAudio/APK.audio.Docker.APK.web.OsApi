@@ -687,6 +687,14 @@ class TirelessTest(unittest.TestCase):
         self.assertEqual(unit.state['VOLT'], '0.0')
         self.assertEqual(unit.errors, [])
 
+    def test_a_gentle_recover_clears_but_never_resets(self):
+        unit = FakeUnit()
+        unit.state['VOLT'] = '7.0'
+        r = gc.recover(unit, DEVICE, gentle=True)
+        self.assertTrue(r['ok'], r)
+        self.assertNotIn('*RST', unit.sent)
+        self.assertEqual(unit.state['VOLT'], '7.0')
+
     def test_recover_says_so_when_the_unit_answers_as_someone_else(self):
         r = gc.recover(FakeUnit(serial='OTHER'), DEVICE)
         self.assertFalse(r['ok'])

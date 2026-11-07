@@ -419,7 +419,7 @@ def recover(payload):
         return {'ok': False, 'error': f'broker: {err}'}, 502
     try:
         out = gui_certificate.recover(link, device, reply_s=_tunable('certify_reply_s'),
-                                      try_s=_tunable('certify_try_s'))
+                                      try_s=_tunable('certify_try_s'), gentle=bool(payload.get('gentle')))
     except Exception as err:                         # noqa: BLE001
         return {'ok': False, 'error': f'aborted: {type(err).__name__}: {err}'}, 500
     finally:
@@ -820,16 +820,19 @@ async function recoverUnit(me, say) {
       await new Promise(r => { me.wake = r; setTimeout(r, 1000); });
     }
     if (me.stop) return false;
-    say('resetting the unit — round ' + (round + 1) + ' (*CLS, *RST, *OPC?, *CLS, *IDN?)…');
+    // Gentle first (*CLS, *IDN?): a unit that only waited behind other askers keeps its setup.
+    const gentle = round < 2;
+    say((gentle ? 'clearing the unit' : 'resetting the unit') + ' — round ' + (round + 1)
+        + (gentle ? ' (*CLS, *IDN?)…' : ' (*CLS, *RST, *OPC?, *CLS, *IDN?)…'));
     let body;
     try {
       const r = await fetch('/api/instrument/recover', {method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({protocol: Q.protocol, resource: Q.resource, model: Q.model, family: Q.family})});
+        body: JSON.stringify({protocol: Q.protocol, resource: Q.resource, model: Q.model, family: Q.family, gentle})});
       body = await r.json();
     } catch (e) { body = {ok: false, why: String(e)}; }
     me.resets++;
-    me.log.push({at: Date.now() / 1000, pass: me.pass, reset: round + 1, ok: !!body.ok,
+    me.log.push({at: Date.now() / 1000, pass: me.pass, reset: round + 1, gentle, ok: !!body.ok,
                  why: body.why || body.error || '', steps: body.steps || [], flushed: body.flushed || []});
     if (body.ok) return true;
     me.lastReset = body.why || body.error || 'no answer';
@@ -926,7 +929,7 @@ function logText(run) {
              run.summary || '', ''];
   for (const e of run.entries || run.log || []) {
     if (e.reset) {
-      L.push(clock(e.at) + '  pass ' + e.pass + '  ⟲ RESET round ' + e.reset + ' — ' + (e.ok ? 'back in step' : 'not back: ' + e.why)
+      L.push(clock(e.at) + '  pass ' + e.pass + '  ⟲ ' + (e.gentle ? 'CLEAR' : 'RESET') + ' round ' + e.reset + ' — ' + (e.ok ? 'back in step' : 'not back: ' + e.why)
              + (e.steps.length ? '  [' + e.steps.join(' · ') + ']' : '')
              + (e.flushed && e.flushed.length ? '  flushed ' + e.flushed.join(', ') : ''));
       continue;
