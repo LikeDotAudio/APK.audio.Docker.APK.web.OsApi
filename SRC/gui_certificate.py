@@ -44,7 +44,8 @@ SAFETY. An output/input STATE (OUTP, INP) is switched OFF for the sweep and put
 back after. Switching one ON is withheld unless the run says `allow_outputs`
 (the person confirmed nothing is connected).
 
-VERDICT. `certified` — every test passed. `partial` — nothing failed, but some
+VERDICT. `certified` — every test passed (a test the unit answered -241 "Hardware
+missing" is `absent`: an option not fitted, settled, not counted against it). `partial` — nothing failed, but some
 command could not be exercised or was withheld (said which, and why). `failed`
 — a test failed; each failure is also a red-flag ticket (red_flags.py). A
 certificate is VALID while the unit's serial, the GUI's command list
@@ -134,6 +135,18 @@ IGNORED = {int(c) for c in re.findall(r'[+-]?\d+', _setting('ignored_codes', '-2
 SETUP_TRIES = int(_setting('setup_tries', '40'))
 # A value the person typed outside the unit's own MIN…MAX: the unit must refuse it.
 REFUSED = {int(c) for c in re.findall(r'[+-]?\d+', _setting('refused_codes', '-222, -224'))}
+# AN OPTION NOT FITTED (-241 "Hardware missing": a 6610xA module without the relay
+# connector, asked OUTP:REL?). The command is right and this unit has no such part:
+# the test is `absent` — settled, not a failure, and no red flag.
+ABSENT = {int(c) for c in re.findall(r'[+-]?\d+', _setting('absent_codes', '-241'))}
+
+
+def absent_code(why):
+    """The ABSENT code an error text carries (`-241,"Hardware missing"`), else None."""
+    for m in re.finditer(r'(?<![\w.])([+-]\d+)\s*,\s*"', str(why or '')):
+        if int(m.group(1)) in ABSENT:
+            return int(m.group(1))
+    return None
 MAX_EDIT_LINES = 8
 # A serial that names no unit (see config.ini): such a unit is known by model + resource.
 ANONYMOUS_SERIALS = {v.strip().upper() for v in _setting('anonymous_serials', '0, 00000000, N/A, NONE').split(',')}
@@ -387,6 +400,9 @@ def advice(t, cert=None):
             out.append('This is a different unit from the one the panel was bound to. Check the cabling or the address.')
         else:
             out.append('Try it again; if it still fails, edit the test or check the SDK entry. A red-flag ticket is open for it.')
+    elif verdict == 'absent':
+        out.append('This unit does not carry the hardware this command needs (an option not fitted — '
+                   'the unit said so itself). Nothing to fix: the command is settled for this unit.')
     elif verdict == 'withheld':
         if 'energise' in why:
             out.append('Tick "outputs may be switched on — nothing is connected" and try it again.')
@@ -664,6 +680,16 @@ class Run:
                 return
 
     def fail(self, test, why):
+        # NOT FITTED IS NOT FAILED: the unit named a part it does not carry. Only while
+        # nothing else has failed this test — a real failure is never softened.
+        if test.get('verdict') != 'fail' and absent_code(why) is not None:
+            test['verdict'] = 'absent'
+            test.setdefault('why', f'not fitted on this unit — {why}')
+            test.setdefault('code', absent_code(why))
+            return
+        if test.get('verdict') == 'absent':     # a later real failure replaces "not fitted"
+            test.pop('why', None)
+            test.pop('code', None)
         test['verdict'] = 'fail'
         test.setdefault('why', why)
 
@@ -1761,7 +1787,7 @@ class Book:
 
 # ── the certificate, as a page ──────────────────────────────────────────────
 TONE = {'aborted': 'warn', 'pass': 'ok', 'certified': 'ok', 'fail': 'bad', 'failed': 'bad', 'partial': 'warn',
-        'withheld': 'warn', 'not exercised': 'warn', 'n/a': 'na'}
+        'withheld': 'warn', 'not exercised': 'warn', 'n/a': 'na', 'absent': 'na'}
 
 
 def _edit_form(t, key, e):

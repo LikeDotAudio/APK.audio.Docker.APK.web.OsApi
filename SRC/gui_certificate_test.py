@@ -519,6 +519,30 @@ class CertifyOneCommandTest(unittest.TestCase):
         unit.errors.append('-113,"Undefined header"')
         self.assertEqual(gc.certify_command(unit, DEVICE, API, 'get', 'Get_Volt')['verdict'], 'pass')
 
+    def test_hardware_missing_is_an_option_not_fitted_not_a_failure(self):
+        # The 66102A at gpib7,30,1 asked OUTP:REL? (no relay connector), 2026-11-07.
+        class NoRelay(FakeUnit):
+            def one(self, c):
+                if c.upper() == 'VOLT?':
+                    return {'error': 'read error 15 — instrument says: -241,"Hardware missing" | -420,"Query UNTERMINATED"'}
+                return super().one(c)
+        r = gc.certify_command(NoRelay(), DEVICE, API, 'get', 'Get_Volt')
+        self.assertEqual(r['verdict'], 'absent', r)
+        self.assertNotIn('disconnected', r)
+        self.assertIn('not fitted', r['why'])
+        self.assertIn('-241', r['why'])
+
+    def test_a_real_failure_is_never_softened_to_not_fitted(self):
+        run = gc.Run('x', DEVICE, [], API, [], FakeUnit())
+        t = run.new_test('Get_Volt', 'get', 'Get_Volt')
+        run.fail(t, 'does not parse as NR3')
+        run.fail(t, '-241,"Hardware missing"')
+        self.assertEqual((t['verdict'], t['why']), ('fail', 'does not parse as NR3'))
+        t2 = run.new_test('Get_Volt', 'get', 'Get_Volt')
+        run.fail(t2, '-241,"Hardware missing"')
+        run.fail(t2, 'error queue: -113,"Undefined header"')
+        self.assertEqual((t2['verdict'], t2['why']), ('fail', 'error queue: -113,"Undefined header"'))
+
     def test_outputs_are_switched_off_for_a_set_and_put_back(self):
         unit = FakeUnit()
         unit.state['OUTP'] = '1'

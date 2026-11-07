@@ -588,7 +588,7 @@ button.stop { background: #d00; color: #fff; border-color: #900; }
 /* The certificate status of each command on THIS unit, from its Certify tries. */
 output.cert { white-space: nowrap; font-weight: bold; }
 .cert.pass { color: #080; } .cert.fail { color: #c00; } .cert.timeout, .cert.desync { color: #b60; }
-.cert.withheld, .cert.not-exercised, .cert.never, .cert.expected { color: #777; font-weight: normal; }
+.cert.withheld, .cert.not-exercised, .cert.never, .cert.expected, .cert.absent { color: #777; font-weight: normal; }
 .cert.inherited { font-style: italic; }   /* the same model's result, not tried on this unit yet */
 #cert-summary { margin: 4px 0 10px; }
 #cert-summary label.outputs { margin-left: 8px; }
@@ -775,7 +775,8 @@ const FROM = rec => rec.inherited ? ' (on ' + (rec.inherited.resource || rec.inh
 let CERT = {};
 const ROWS = [];
 const MARK = {pass: '✓ certified', fail: '✗ failed', timeout: '⏱ timed out', withheld: '— withheld',
-              'not exercised': '— not exercised', expected: '◌ fails, as declared', desync: '⇄ out of step'};
+              'not exercised': '— not exercised', expected: '◌ fails, as declared', desync: '⇄ out of step',
+              absent: '⊘ not fitted'};
 function paint(tr) {
   const rec = CERT[tr.certName];
   const el = tr.certState;
@@ -828,10 +829,10 @@ function refreshSummary() {
   if (!line) return;
   const tally = {};
   for (const tr of ROWS) { const k = (CERT[tr.certName] || {}).last || 'never'; tally[k] = (tally[k] || 0) + 1; }
-  const order = ['pass', 'fail', 'timeout', 'desync', 'expected', 'withheld', 'not exercised', 'never'];
+  const order = ['pass', 'fail', 'timeout', 'desync', 'expected', 'absent', 'withheld', 'not exercised', 'never'];
   const text = 'Certificate on this unit: ' + order.filter(k => tally[k])
     .map(k => tally[k] + ' ' + (k === 'pass' ? 'certified' : k === 'never' ? 'never tried'
-        : k === 'expected' ? 'failing as declared' : k)).join(' · ')
+        : k === 'expected' ? 'failing as declared' : k === 'absent' ? 'not fitted' : k)).join(' · ')
     + ' — of ' + ROWS.length + ' commands ';
   line.textContent = text;
 }
@@ -842,11 +843,11 @@ function refreshSummary() {
    *OPC?, *CLS and an *IDN? that answers as this unit — asked again, each wait
    longer (RECOVER_WAITS_S, then the last one for ever), until the unit is back;
    then the command is tried again, up to RETRIES times a pass. A verdict no
-   retry can change (withheld, failing as declared, not exercised) is settled.
+   retry can change (withheld, failing as declared, not exercised, not fitted) is settled.
    The run ends when everything is settled or certified, or after IDLE_PASSES
    passes in a row that won nothing; pressing it again stops after the try in
    flight, or cuts a wait short. */
-const SETTLED = new Set(['pass', 'withheld', 'expected', 'not exercised']);
+const SETTLED = new Set(['pass', 'withheld', 'expected', 'not exercised', 'absent']);
 const RETRIES = 3;
 const IDLE_PASSES = 2;
 const RECOVER_WAITS_S = [0, 5, 15, 30, 60, 120];
