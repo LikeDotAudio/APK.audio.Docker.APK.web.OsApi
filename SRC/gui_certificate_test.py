@@ -468,6 +468,26 @@ class CertifyOneCommandTest(unittest.TestCase):
         self.assertTrue(r['disconnected'])
         self.assertIn('hung', r['why'])
 
+    def test_silent_before_the_command_is_not_sent_and_not_its_fault(self):
+        unit = FakeUnit()
+        real = unit.ask
+        unit.ask = lambda c, timeout=None: ({'command': c, 'error': f'no reply within {timeout:g} s'}
+                                            if c == '*IDN?' else real(c, timeout))
+        r = gc.certify_command(unit, DEVICE, API, 'get', 'Get_Volt', reply_s=8, try_s=45)
+        self.assertEqual(r['verdict'], 'timeout')
+        self.assertTrue(r['not_sent'] and r['disconnected'])
+        self.assertIn('before Get_Volt was sent', r['why'])
+        self.assertNotIn('VOLT?', unit.sent)
+
+    def test_a_command_that_hangs_once_sent_is_its_own_timeout(self):
+        unit = FakeUnit()
+        real = unit.ask
+        unit.ask = lambda c, timeout=None: ({'command': c, 'error': f'no reply within {timeout:g} s'}
+                                            if c == 'VOLT?' else real(c, timeout))
+        r = gc.certify_command(unit, DEVICE, API, 'get', 'Get_Volt', reply_s=8, try_s=45)
+        self.assertEqual(r['verdict'], 'timeout')
+        self.assertNotIn('not_sent', r)
+
     def test_a_self_test_may_take_30_s_and_is_not_hung(self):
         api = {'endpoints': {**API['endpoints'], 'get': {**API['endpoints']['get'],
                'Get_Tst': {'scpi': '*TST?', 'returns': {'type': 'NR1'}}}}}

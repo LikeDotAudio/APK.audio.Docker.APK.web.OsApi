@@ -1255,6 +1255,11 @@ def certify_command(link, device, api, verb, command, allow_outputs=False, clock
     run = Run(str(device.get('slug') or ''), device, [], api or {}, [], link,
               allow_outputs=allow_outputs, clock=clock)
     started = clock()
+    # NOT SENT IS NOT THE COMMAND'S FAULT: the *IDN? step check, the drain and the
+    # outputs-off all run before the command. A unit that goes silent there (the 4263A
+    # behind gateway .222, 2026-11-07: `:READ?` "timed out" on *IDN?) never heard the
+    # command — the try says `not_sent`, and the book does not hold it against the command.
+    sent = False
     tests = {'get': run.t_get, 'nab': run.t_get, 'set': run.t_set, 'rig': run.t_set, 'do': run.t_do}
     test = tests.get(str(verb or '').lower())
     # SAFETY, as in the sweep: before a set is taken to its MIN and MAX, every output/input
@@ -1284,10 +1289,13 @@ def certify_command(link, device, api, verb, command, allow_outputs=False, clock
             run.fail(run.new_test(command, verb, command, what='one command'),
                      f'{verb!r} is not a verb a certificate tests ({", ".join(VERBS)})')
         else:
+            sent = True
             test(verb, command)
     except TryTimeout as err:
         t = run.tests[-1] if run.tests else run.new_test(command, verb, command, what='one command')
         t['verdict'], t['why'] = 'timeout', str(err)
+        if not sent:
+            t['why'] = f'unit went silent before {command} was sent — {err}'
     finally:
         if isinstance(link, Deadline):
             link.try_s = putback_s or link.try_s
@@ -1314,6 +1322,8 @@ def certify_command(link, device, api, verb, command, allow_outputs=False, clock
                    why=f"{DECLARED_WHY} ({t['verdict']}: {t.get('why') or '—'})")
     elif out['verdict'] == 'timeout':
         out['disconnected'] = True
+        if not sent:
+            out['not_sent'] = True
     return out
 
 

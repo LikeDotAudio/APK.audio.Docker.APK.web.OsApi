@@ -317,7 +317,8 @@ def certify(payload, api_of):
         _devices.pop(key, None)                      # found again from the bus on the next try
     try:
         book = gui_certificate.book()
-        book.save_try(result)
+        if not result.get('not_sent'):                # the unit never heard it: not the command's try
+            book.save_try(result)
         result['tries'] = book.tries(device.get('serial'), command)
     except Exception as err:                         # noqa: BLE001 — the try stands; only the record failed
         result['tries_error'] = str(err)
@@ -1163,7 +1164,7 @@ function commandRow(table, verb, name, def) {
     const body = await certifyOnce(verb, name);
     if (body.steps) body.title = body.steps.join('\\n');
     if (body.tries) body.reply = (body.reply || '') + record(body.tries);
-    learn(name, body);
+    if (!body.not_sent) learn(name, body);       // the unit went silent before the command: its mark stands
     out.textContent = body.disconnected ? DISCONNECTED(body) : shown(body); out.title = body.title || name;
     return body;
   };
