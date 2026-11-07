@@ -253,6 +253,13 @@ def list_displays():
         # nothing outside the folder lists devices. Absent unless declared.
         if manifest.get('usb'):
             display['usb'] = [str(c) for c in manifest['usb'] if c]
+        # The KINDS OF DEVICE this app works with, as the app declares them:
+        # "printers" (a device's `type` on its panel), a BIM part class or
+        # category, or a part id. A device window's Associated Apps tab lists
+        # every app whose worksWith names that device -- the app says what it
+        # serves; no list of devices-to-apps is kept anywhere (2026-11-07).
+        if manifest.get('worksWith'):
+            display['worksWith'] = [str(c) for c in manifest['worksWith'] if c]
         displays.append(display)
         displays.extend(expand_variants(display, manifest))
     return displays
