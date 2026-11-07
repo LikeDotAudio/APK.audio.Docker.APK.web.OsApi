@@ -935,6 +935,37 @@ class StringSettingTest(unittest.TestCase):
         self.assertIn(f'DISP:TEXT "{gc.STRING_PROBE}";:DISP:TEXT?', unit.sent)
         self.assertTrue(any('one exchange' in n for n in r['test'].get('notes', [])))
 
+    def test_an_enum_whose_template_quotes_it_is_put_back_quoted(self):
+        """The 66102A, 2026-11-06: OUTP:TTLT:LINK takes string data — bare `OFF` is -148
+        "Character data not allowed" — and answers `"OFF"`; the put-back must stay quoted."""
+        class Unit(FakeUnit):
+            def __init__(self):
+                super().__init__()
+                self.state['OUTP:TTLT:LINK'] = '"OFF"'
+
+            def one(self, c):
+                head, _, value = c.partition(' ')
+                if head.upper() == 'OUTP:TTLT:LINK':
+                    if not (len(value) >= 2 and value[0] == value[-1] == '"'):
+                        self.errors.append('-148,"Character data not allowed"')
+                        return None
+                    if value.strip('"') not in ('OFF', 'CC', 'CV'):
+                        self.errors.append('-224,"Illegal parameter value"')
+                        return None
+                    self.state['OUTP:TTLT:LINK'] = value
+                    return None
+                return super().one(c)
+
+        api = {**API, 'endpoints': {**API['endpoints'], 'set': {
+            **API['endpoints']['set'], 'Set_Link': {'scpi': 'OUTP:TTLT:LINK "<value>"',
+                                                    'arg': {'kind': 'enum', 'values': ['OFF', 'CC', 'CV']}}}}}
+        unit = Unit()
+        r = gc.certify_command(unit, DEVICE, api, 'set', 'Set_Link')
+        self.assertEqual(r['verdict'], 'pass', r)
+        self.assertIn('OUTP:TTLT:LINK "CC"', unit.sent)
+        self.assertNotIn('OUTP:TTLT:LINK OFF', unit.sent)
+        self.assertEqual(unit.state['OUTP:TTLT:LINK'], '"OFF"')
+
     def test_a_reply_under_the_trimmed_command_is_matched(self):
         class Client:                                 # the agent: trims, answers under what it ran
             def publish(_c, _topic, payload, **_kw):

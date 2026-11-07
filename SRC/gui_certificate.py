@@ -557,9 +557,12 @@ class Run:
         self.before = {}                        # header -> its value before any set was swept
         # A string setting's value is written quoted, always — the readback is unquoted, so
         # `DISP:TEXT ""` put back as `DISP:TEXT ` is a missing parameter, not the old text.
+        # So is an enum whose template quotes it (`OUTP:TTLT:LINK "<value>"`): the 6610xA's
+        # link choices are string data — bare `OFF` is -148, read back as `"OFF"` (2026-11-06).
         self.strings = {header_of(ep.get('scpi')).upper()
                         for ep in (self.endpoints.get('set') or {}).values()
-                        if isinstance(ep, dict) and str((ep.get('arg') or {}).get('kind') or '') == 'string'}
+                        if isinstance(ep, dict) and (str((ep.get('arg') or {}).get('kind') or '') == 'string'
+                                                     or '"<' in str(ep.get('scpi') or ''))}
         self.progress = {'done': 0, 'total': 0, 'now': ''}
         self.cert = {
             'slug': slug, 'device': device, 'model': device.get('model'), 'family': device.get('type'),
