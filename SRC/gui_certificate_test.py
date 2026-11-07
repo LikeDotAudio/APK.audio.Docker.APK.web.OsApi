@@ -742,6 +742,18 @@ class StringSettingTest(unittest.TestCase):
         self.assertNotIn('DISP:TEXT', unit.sent)            # never a value-less write
         self.assertEqual(unit.state['DISP:TEXT'], '""')
 
+    def test_a_text_held_only_within_one_exchange_is_read_back_in_the_same_message(self):
+        class Unit(self.Unit):                        # the 33210A: the message clears when the link closes
+            def ask(self, command, timeout=None):
+                out = super().ask(command, timeout)
+                self.state['DISP:TEXT'] = '""'
+                return out
+        unit = Unit()
+        r = gc.certify_command(unit, DEVICE, self.API, 'set', 'Set_Display_Text')
+        self.assertEqual(r['verdict'], 'pass', r)
+        self.assertIn(f'DISP:TEXT "{gc.STRING_PROBE}";:DISP:TEXT?', unit.sent)
+        self.assertTrue(any('one exchange' in n for n in r['test'].get('notes', [])))
+
     def test_a_reply_under_the_trimmed_command_is_matched(self):
         class Client:                                 # the agent: trims, answers under what it ran
             def publish(_c, _topic, payload, **_kw):

@@ -540,7 +540,8 @@ class Run:
     def quoted(self, command):
         """`DISP:TEXT hello` -> `DISP:TEXT "hello"` for a string setting; anything else as it is."""
         head, _, value = str(command).strip().partition(' ')
-        if head.upper() not in self.strings or (len(value) >= 2 and value[0] == value[-1] == '"'):
+        if head.upper() not in self.strings or ';' in str(command) or \
+                (len(value) >= 2 and value[0] == value[-1] == '"'):     # a stacked line is as written
             return str(command).strip()
         return f'{head} "' + value.replace('"', '""') + '"'
 
@@ -935,6 +936,17 @@ class Run:
         back = self.ask(f'{head}?')
         t['steps'].append(back)
         agreed = same_value(value, back.get('got'), kind)
+        if not agreed and kind == 'string' and back.get('got') is not None:
+            # HELD FOR ONE EXCHANGE: the agent opens a link per exchange, and the 33210A clears
+            # its DISP:TEXT message when that link closes — `DISP:TEXT?` alone always read "".
+            # Set and read in one message; agreeing there, the setting works (2026-11-06).
+            one = self.ask(f"{self.quoted(f'{head} {value}')};:{head.lstrip(':')}?")
+            t['steps'].append(one)
+            if same_value(value, str(one.get('got') or '').split(';')[-1], kind):
+                agreed, back = True, one
+                note = f'{value}: held only within one exchange — read back in the same message, cleared after'
+                if note not in t.setdefault('notes', []):
+                    t['notes'].append(note)
         t.setdefault('tried', []).append({'sent': value, 'read': back.get('got', back.get('error')),
                                           'agreed': agreed})
         clear, qwhy, code = self.queue(t, COUPLED if agreed and at_limit else (),
