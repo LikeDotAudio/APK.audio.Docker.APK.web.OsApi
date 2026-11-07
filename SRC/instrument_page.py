@@ -279,6 +279,15 @@ def certify(payload, api_of):
     if code != 200 or not isinstance(api, dict) or not api.get('endpoints'):
         return {'error': (api or {}).get('error') or f'no SDK for {model}'}, 404
     device = {**fields, 'resource': fields.get('resource') or resource, 'model': fields.get('model') or model}
+    # the family is the topic's: …/Device/<family>/<model>/Dev<n>
+    if not device.get('type'):
+        device['type'] = prefix.split('/Device/', 1)[-1].split('/')[0]
+    try:
+        import os_roots
+        library = os_roots.komand_library()
+    except Exception:                                # noqa: BLE001
+        library = None
+    declared = gui_certificate.is_declared(device, library)
     try:
         link = gui_certificate.BusLink(prefix + '/Write').open()
     except Exception as err:                         # noqa: BLE001
@@ -287,11 +296,15 @@ def certify(payload, api_of):
         result = gui_certificate.certify_command(link, device, api, verb, command,
                                                  allow_outputs=bool(payload.get('allow_outputs')),
                                                  reply_s=_tunable('certify_reply_s'),
-                                                 try_s=_tunable('certify_try_s'))
+                                                 try_s=_tunable('certify_try_s'),
+                                                 putback_s=_tunable('certify_putback_s'),
+                                                 declared=declared)
     except Exception as err:                         # noqa: BLE001 — a try that could not finish says so
         return {'error': f'aborted: {type(err).__name__}: {err}', 'verdict': 'aborted'}, 500
     finally:
-        link.close()
+        link.close()                                 # hung or not, this try's link is closed
+    if result.get('disconnected'):
+        _devices.pop(key, None)                      # found again from the bus on the next try
     try:
         book = gui_certificate.book()
         book.save_try(result)
@@ -476,7 +489,7 @@ button.stop { background: #d00; color: #fff; border-color: #900; }
 /* The certificate status of each command on THIS unit, from its Certify tries. */
 output.cert { white-space: nowrap; font-weight: bold; }
 .cert.pass { color: #080; } .cert.fail { color: #c00; } .cert.timeout { color: #b60; }
-.cert.withheld, .cert.not-exercised, .cert.never { color: #777; font-weight: normal; }
+.cert.withheld, .cert.not-exercised, .cert.never, .cert.expected { color: #777; font-weight: normal; }
 #cert-summary { margin: 4px 0 10px; }
 </style></head>
 <body>
@@ -597,6 +610,7 @@ async function loop(build, button, out, rate, ask = post, label = 'Loop') {
       }
     }
     out.textContent = shown(body); out.title = body.title || command;
+    if (body.disconnected) { me.stop = true; out.textContent = DISCONNECTED(body); }
     const secs = (performance.now() - t0) / 1000;
     line.textContent = n + ' in ' + secs.toFixed(1) + ' s · ' + (n / secs).toFixed(2) + '/s'
       + ' · last ' + body.ms + ' ms' + (errors ? ' · ' + errors + ' errors' : '');
@@ -635,6 +649,9 @@ async function certifyOnce(verb, name) {
   body.ms = Math.round(performance.now() - t);
   return body;
 }
+/* HUNG IS DISCONNECTED: a try the unit never answered closes its link, and
+   whatever was asking it — a Certify loop, a CERTIFY ALL — stops. */
+const DISCONNECTED = body => '⏏ disconnected — ' + (body.why || 'no answer') + ' · press Certify to reconnect';
 const record = tries => tries ? ' · on record: ' + Object.entries(tries).map(([k, v]) => v + ' ' + k).join(', ') : '';
 /* THE CERTIFICATE STATUS. Every command's latest try on this unit and how many
    of each verdict it has had, read once when the page opens and kept current by
@@ -642,7 +659,7 @@ const record = tries => tries ? ' · on record: ' + Object.entries(tries).map(([
 let CERT = {};
 const ROWS = [];
 const MARK = {pass: '✓ certified', fail: '✗ failed', timeout: '⏱ timed out', withheld: '— withheld',
-              'not exercised': '— not exercised'};
+              'not exercised': '— not exercised', expected: '◌ fails, as declared'};
 function paint(tr) {
   const rec = CERT[tr.certName];
   const el = tr.certState;
@@ -671,9 +688,10 @@ function refreshSummary() {
   if (!line) return;
   const tally = {};
   for (const tr of ROWS) { const k = (CERT[tr.certName] || {}).last || 'never'; tally[k] = (tally[k] || 0) + 1; }
-  const order = ['pass', 'fail', 'timeout', 'withheld', 'not exercised', 'never'];
+  const order = ['pass', 'fail', 'timeout', 'expected', 'withheld', 'not exercised', 'never'];
   const text = 'Certificate on this unit: ' + order.filter(k => tally[k])
-    .map(k => tally[k] + ' ' + (k === 'pass' ? 'certified' : k === 'never' ? 'never tried' : k)).join(' · ')
+    .map(k => tally[k] + ' ' + (k === 'pass' ? 'certified' : k === 'never' ? 'never tried'
+        : k === 'expected' ? 'failing as declared' : k)).join(' · ')
     + ' — of ' + ROWS.length + ' commands ';
   line.textContent = text;
 }
@@ -702,8 +720,10 @@ function certifyAll(rows, label, what) {
       const body = await tr.certifyTry();
       if (body.verdict === 'pass') passed++;
       n++;
+      if (body.disconnected) { me.stop = true; me.hung = tr.certName; }
     }
-    progress.textContent = (me.stop ? 'stopped after ' : 'tried ') + n + ' of ' + todo.length
+    progress.textContent = (me.hung ? '⏏ disconnected at ' + me.hung + ' — the unit hung; ' : '')
+      + (me.stop ? 'stopped after ' : 'tried ') + n + ' of ' + todo.length
       + ' · ' + passed + ' passed · ' + ((performance.now() - t0) / 1000).toFixed(0) + ' s'
       + (todo.length < rows.length ? ' · ' + (rows.length - todo.length) + ' already certified, skipped' : '');
     button.textContent = label; button.classList.remove('stop');
@@ -880,7 +900,7 @@ function commandRow(table, verb, name, def) {
     if (body.steps) body.title = body.steps.join('\\n');
     if (body.tries) body.reply = (body.reply || '') + record(body.tries);
     learn(name, body);
-    out.textContent = shown(body); out.title = body.title || name;
+    out.textContent = body.disconnected ? DISCONNECTED(body) : shown(body); out.title = body.title || name;
     return body;
   };
   certify.onclick = () => loop(() => name, certify, out, rate, tr.certifyTry, 'Certify');

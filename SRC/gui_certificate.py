@@ -1024,8 +1024,21 @@ class Deadline:
         return self.link.ask(command, min(self.reply_s, left, timeout or self.reply_s))
 
 
+DECLARED_WHY = 'declared on its sheet — it answers nothing, so failing these tests is expected'
+
+
+def is_declared(device, library=None):
+    """A unit its sheet declares (the 3235 router): its document says `status: declared` or
+    `always_on`, or its sheet says `listen_only`. It answers nothing, so a test it fails is
+    expected, and a try that hears nothing is no reason to disconnect it."""
+    d = device or {}
+    if str(d.get('status') or '') == 'declared' or str(d.get('always_on') or '').strip() in ('1', 'true'):
+        return True
+    return bool(library and declared_of(library, d))
+
+
 def certify_command(link, device, api, verb, command, allow_outputs=False, clock=time.time,
-                    reply_s=None, try_s=None):
+                    reply_s=None, try_s=None, putback_s=None, declared=False):
     """ONE command on THIS unit, tested the certificate's own way — the very test a whole-GUI
     sweep runs for it: a get asked alone and parsed as the SDK says; a set taken to the unit's
     own MIN and MAX, read back and put back; a do run only when it is on the allowlist. Every
@@ -1034,6 +1047,11 @@ def certify_command(link, device, api, verb, command, allow_outputs=False, clock
     The instrument page's Certify button asks this again and again, so each call is ONE TRY:
     whatever an earlier try (or anyone) left in the error queue is drained first, so a try is
     judged on what it did, and every value it moved is written back before it answers.
+
+    HUNG IS DISCONNECTED: a try that runs past `try_s` stops asking at once; what it moved gets
+    `putback_s` more (a hung unit will not take it either), and the answer says `disconnected`
+    so the caller drops its link and stops asking this unit. Not for a DECLARED unit: it answers
+    nothing by design, so its failure is `expected` and nothing is disconnected.
     """
     if try_s:
         link = Deadline(link, reply_s or try_s, try_s, clock)
@@ -1062,6 +1080,7 @@ def certify_command(link, device, api, verb, command, allow_outputs=False, clock
         t['verdict'], t['why'] = 'timeout', str(err)
     finally:
         if isinstance(link, Deadline):
+            link.try_s = putback_s or link.try_s
             link.extend()
         try:
             run.put_back()
@@ -1070,9 +1089,15 @@ def certify_command(link, device, api, verb, command, allow_outputs=False, clock
     if not run.tests or run.tests[-1].get('command') != command:
         run.new_test(command, verb, command, what='one command')['verdict'] = 'timeout'
     t = run.tests[-1]
-    return {'verdict': t['verdict'], 'why': t.get('why'), 'test': t, 'started': started,
-            'finished': clock(), 'serial': device.get('serial'), 'model': device.get('model'),
-            'resource': device.get('resource'), 'verb': verb, 'command': command}
+    out = {'verdict': t['verdict'], 'why': t.get('why'), 'test': t, 'started': started,
+           'finished': clock(), 'serial': device.get('serial'), 'model': device.get('model'),
+           'resource': device.get('resource'), 'verb': verb, 'command': command}
+    if declared and out['verdict'] in ('fail', 'timeout'):
+        out.update(verdict='expected', failed_as=t['verdict'],
+                   why=f"{DECLARED_WHY} ({t['verdict']}: {t.get('why') or '—'})")
+    elif out['verdict'] == 'timeout':
+        out['disconnected'] = True
+    return out
 
 
 # ── the book of certificates ────────────────────────────────────────────────

@@ -411,6 +411,25 @@ class CertifyOneCommandTest(unittest.TestCase):
         self.assertIn('45 s', r['why'])
         self.assertEqual(unit.state['VOLT'], '1.0')
 
+    def test_a_hung_try_says_disconnected_and_the_put_back_keeps_to_its_budget(self):
+        unit = FakeUnit()
+        now = [0.0]
+        real = unit.ask
+        unit.ask = lambda c, timeout=None: (now.__setitem__(0, now[0] + 10), real(c, timeout))[1]
+        r = gc.certify_command(unit, DEVICE, API, 'set', 'Set_Volt', clock=lambda: now[0],
+                               reply_s=8, try_s=45, putback_s=10)
+        self.assertTrue(r.get('disconnected'))
+        self.assertLessEqual(now[0], 45 + 10 + 10)
+
+    def test_a_declared_unit_failing_is_expected_and_never_disconnected(self):
+        unit = FakeUnit(limits={'VOLT': (0.0, 5.0)})
+        r = gc.certify_command(unit, DEVICE, API, 'set', 'Set_Volt', declared=True)
+        self.assertEqual((r['verdict'], r['failed_as']), ('expected', 'fail'))
+        self.assertNotIn('disconnected', r)
+        self.assertTrue(gc.is_declared({'status': 'declared'}))
+        self.assertTrue(gc.is_declared({'always_on': '1'}))
+        self.assertFalse(gc.is_declared({'status': 'identified'}))
+
     def test_each_ask_waits_no_longer_than_the_reply_limit(self):
         seen = []
         unit = FakeUnit()
