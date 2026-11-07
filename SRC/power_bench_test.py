@@ -45,8 +45,17 @@ class PowerBenchTest(unittest.TestCase):
         self.reading('Power', '66104A', 'Dev730-5', 'module_settings/meas_current', '-1.0E-5', NOW - 7200)
         row = self.bench.tables()[pb.PSU_TABLE][0]
         self.assertEqual(row['_row_state'], 'stale')
-        self.assertEqual(row['read'], '2.0 h ago')
+        self.assertEqual(row['measured_age'], '2.0 h ago')
         self.assertEqual(row['calculated_power_w'], '0.0000 W')      # noise, not "-0.0000"
+
+    def test_the_reading_happening_now_is_shown_whatever_it_was(self):
+        self.presence('Power', '66104A', 'Dev730-5', NOW)
+        self.reading('Power', '66104A', 'Dev730-5', 'module_settings/meas_voltage', '1.4E-3', NOW - 7200)
+        self.bench.feed(f'{ROOT}/Power/66104A/Dev730-5/Reading/Get_Current_Trigger',
+                        json.dumps({'value': '4.01412E-2', 'unit': 'A', 'ts': iso(NOW - 4)}))
+        row = self.bench.tables()[pb.PSU_TABLE][0]
+        self.assertEqual(row['latest_reading'], 'Get_Current_Trigger = 0.0401412 A · 4 s ago')
+        self.assertEqual(row['measured_age'], '2.0 h ago')
 
     def test_the_freshest_of_two_answers_wins(self):
         self.presence('Power', '66101A', 'Dev730-0', NOW)

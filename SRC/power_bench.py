@@ -176,6 +176,8 @@ class Bench:
                 unit['heard'] = _num(body.get('verified_at')) or self.clock()
             elif 'value' in body:
                 unit['readings'][reading] = (body.get('value'), _ts(body.get('ts')))
+                unit['units'] = unit.get('units', {})
+                unit['units'][reading] = body.get('unit') or ''
 
     def _pick(self, unit, names):
         """The freshest of the readings that answer one column: (value, ts)."""
@@ -192,6 +194,23 @@ class Bench:
         if oldest is None or now - oldest > FRESH_S:
             return 'stale'
         return 'online'
+
+    def latest(self, unit, now):
+        """The newest thing this unit said, whatever was asked: "Get_Output_Status = 0 · 4 s ago".
+
+        The columns show the readings that answer them; this shows that the unit
+        is being read at all, and what was read last (owner, 2026-11-07: "the
+        reading that is happening gets displayed")."""
+        stamped = [(t, name, value) for name, (value, t) in unit['readings'].items() if t]
+        if not stamped:
+            return '—'
+        t, name, value = max(stamped)
+        shown = str(value).strip()
+        number = _num(shown)
+        if number is not None and ('E' in shown.upper() or '.' in shown):
+            shown = f'{number:.6g}'
+        suffix = (unit.get('units') or {}).get(name, '')
+        return f'{name} = {shown}{(" " + suffix) if suffix else ""} · {_age(now - t)}'
 
     def _common(self, kind, model, dev, unit):
         presence = unit['presence'] or {}
@@ -230,7 +249,8 @@ class Bench:
             'measured_a': _fmt(a, 'A', 5),
             'calculated_power_w': _fmt(v * a if v is not None and a is not None else None, 'W', 4),
             'status': status,
-            'read': _age(now - measured_at if measured_at else None),
+            'measured_age': _age(now - measured_at if measured_at else None),
+            'latest_reading': self.latest(unit, now),
             'resource': common['resource'],
             '_row_state': state,
             '_topic_prefix': common['_topic_prefix'],
@@ -254,7 +274,8 @@ class Bench:
             # R = V/I only means something once the load is actually sinking.
             'equivalent_res_ohm': _fmt(v / a if v is not None and a is not None and abs(a) >= SINK_A else None, 'Ω', 2),
             'status': 'NOT ANSWERING' if state == 'offline' else ('SINKING' if a is not None and abs(a) >= SINK_A else 'IDLE'),
-            'read': _age(now - measured_at if measured_at else None),
+            'measured_age': _age(now - measured_at if measured_at else None),
+            'latest_reading': self.latest(unit, now),
             'resource': common['resource'],
             '_row_state': state,
             '_topic_prefix': common['_topic_prefix'],
