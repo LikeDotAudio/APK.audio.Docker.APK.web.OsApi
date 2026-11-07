@@ -207,7 +207,10 @@ STAMP = '.generated-by-apkaudio'
 # manifest, so it invents a `Displays` group -- a tier-1 header tab standing for
 # one minified library. Nothing may be added here to hide a real display: a
 # folder that renders belongs in the registry with a manifest.
-NON_DISPLAY_DIRS = {'system', 'vendor', 'node_modules', '__pycache__', '.git'}
+# 'interfaces' holds only the hand-run APK-Shop/ frames (the Clock pane, the
+# drawing build and SHOP_NIC read them by path); its window is retired -- the
+# Discovery Engine page shows every interface -- so the folder is data, not a display.
+NON_DISPLAY_DIRS = {'system', 'vendor', 'node_modules', '__pycache__', '.git', 'interfaces'}
 
 # Fallback identity for a display folder with no manifest, keyed off its name.
 # No two displays may wear the same glyph -- check_display_registry.py holds
