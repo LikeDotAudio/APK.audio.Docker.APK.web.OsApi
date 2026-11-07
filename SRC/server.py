@@ -133,6 +133,7 @@ from osapi import routes_round_robin  # noqa: E402,F401 — /api/os/captures/gra
 from osapi import routes_all_off  # noqa: E402,F401 — /api/os/bench/all-off: ⏻ every output on the bench off, now
 from osapi import routes_record  # noqa: E402,F401 — /api/os/bench/record: ⏺ RECORD / ⏹ STOP, the recorder's own askers
 from osapi import routes_capture_setups  # noqa: E402,F401 — /api/captures/setup*: what a recording device is set to, named and for
+from osapi import routes_decorations  # noqa: E402,F401 — /api/decorations: the operator's emoji + note on any text
 from osapi import routes_stepper  # noqa: E402,F401 — /api/os/stepper: the generator sets the tone, the rest catch up
 from osapi.routes_gantt import put_project  # noqa: E402
 from osapi.routes_manager import MANAGER_MOUNT, proxy_to_manager  # noqa: E402
@@ -1010,6 +1011,13 @@ def main():
     if routes_red_flags.red_flags is not None and not args.no_captures:
         state = routes_red_flags.red_flags.start()
         print(f'    Red flags   : {state["note"]} -> {state["database"]} ({state["open"]} open)')
+
+    try:
+        import power_bench
+        state = power_bench.start()
+        print(f'    Power bench : {state["note"]} ({state["power"]} supplies, {state["load"]} loads so far)')
+    except Exception as err:                        # noqa: BLE001 — a missing table is not a dead server
+        print(f'    Power bench : off — {err}')
 
     if hour_chime and not args.no_chime:
         roll = hour_chime.roster()
