@@ -216,6 +216,10 @@ def list_displays():
             # the orchestrator on the thick node, not walked from a folder, so
             # the shell is the only thing that reads them.
             'panels': manifest.get('panels') or '',
+            # OFFERED OR NOT. `"listed": false` keeps a display out of the lists people
+            # browse while routes, solo links and lookups by id still find it — Device
+            # Consoles, the host the Discovery Engine's device card opens a GUI in.
+            'listed': manifest.get('listed', True) is not False,
             'pending': bool(manifest.get('pending')),
             'pendingNote': manifest.get('pendingNote') or '',
             # THE PLUGIN THIS WINDOW IS FED BY (PLAN-3414.01). A token, or
