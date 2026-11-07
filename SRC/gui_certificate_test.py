@@ -774,5 +774,59 @@ class StringSettingTest(unittest.TestCase):
         link = gc.BusLink('not/a/visa/unit/Write', client=Client())
         self.assertTrue(link.ask('DISP:TEXT ', timeout=0.5).get('done'))
 
+
+STEPS = (0.02, 0.2, 1.0, 10.0, 100.0)
+
+
+class SteppedUnit(FakeUnit):
+    """A 34401A-like NPLC: takes only its own steps, any other value rounded UP to the next."""
+
+    def __init__(self, scale=None, **kw):
+        super().__init__(limits={'VOLT': (0.0, 20.0), 'NPLC': (0.02, 100.0)}, **kw)
+        self.state['NPLC'] = '10.0'
+        self.scale = scale
+
+    def one(self, c):
+        head, _, value = c.partition(' ')
+        if head.upper().lstrip(':') == 'NPLC' and value:
+            x = float(value)
+            if self.scale:
+                self.state['NPLC'] = repr(x * self.scale)
+                return None
+            if not STEPS[0] <= x <= STEPS[-1]:
+                self.errors.append('-222,"Data out of range"')
+                return None
+            self.state['NPLC'] = repr(next(s for s in STEPS if s >= x - 1e-12))
+            return None
+        return super().one(c)
+
+
+STEPPED_API = {**API, 'endpoints': {**API['endpoints'], 'set': {
+    **API['endpoints']['set'],
+    'Set_Nplc': {'scpi': 'NPLC <value>', 'arg': {'kind': 'numeric', 'limits': 'query'}},
+    'Set_Nplc_Steps': {'scpi': 'NPLC <value>', 'arg': {'kind': 'numeric', 'limits': 'query',
+                                                      'steps': list(STEPS)}}}}}
+
+
+class SnappedStepsTest(unittest.TestCase):
+    def test_a_value_rounded_to_the_units_own_step_passes_with_a_note(self):
+        unit = SteppedUnit()
+        r = gc.certify_command(unit, DEVICE, STEPPED_API, 'set', 'Set_Nplc')
+        self.assertEqual(r['verdict'], 'pass', r)
+        self.assertTrue(r['test'].get('snaps'), r['test'])
+        self.assertEqual(unit.state['NPLC'], '10.0', 'put back')
+
+    def test_a_wrong_scale_is_no_step_and_still_fails(self):
+        r = gc.certify_command(SteppedUnit(scale=0.5), DEVICE, STEPPED_API, 'set', 'Set_Nplc')
+        self.assertEqual(r['verdict'], 'fail', r)
+
+    def test_the_sdks_steps_are_the_values_tried(self):
+        unit = SteppedUnit()
+        r = gc.certify_command(unit, DEVICE, STEPPED_API, 'set', 'Set_Nplc_Steps')
+        self.assertEqual(r['verdict'], 'pass', r)
+        self.assertEqual([float(x['sent']) for x in r['test']['tried']], list(STEPS))
+        self.assertFalse(r['test'].get('snaps'))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -883,6 +883,10 @@ class Run:
             common = COMMON_RANGES.get(head.upper())
             if common and t.get('range_from') == 'ieee 488.2':
                 values += list(common[2])
+            elif [x for x in (as_number(v) for v in arg.get('steps') or []) if x is not None]:
+                # THE UNIT'S OWN STEPS, when the SDK names them: a 34401A NPLC takes 0.02, 0.2,
+                # 1, 10 or 100 and nothing between — a geometric 12 only tested its rounding.
+                values = [x for x in (as_number(v) for v in arg['steps']) if x is not None]
             elif len(values) == 2:
                 values[1:1] = test_points(values[0], values[1], kind == 'integer')
             values += [x for x in (as_number(v) for v in ed.get('values') or []) if x is not None]
@@ -966,6 +970,13 @@ class Run:
                 note = f'{value}: held only within one exchange — read back in the same message, cleared after'
                 if note not in t.setdefault('notes', []):
                     t['notes'].append(note)
+        if not agreed and kind in ('numeric', 'integer'):
+            # A STEP IS SILENT: a unit that said why it moved the value (-221, a conflict cut
+            # back) did not snap to a step — that is the readback disagreeing, still a fail.
+            quiet, qwhy, code = self.queue(t)
+            if not quiet:
+                return False, f"set {value}, read back {back.get('got') or back.get('error')} — {qwhy}", code
+            agreed = self.snapped(t, head, value, back.get('got'))
         t.setdefault('tried', []).append({'sent': value, 'read': back.get('got', back.get('error')),
                                           'agreed': agreed})
         clear, qwhy, code = self.queue(t, COUPLED if agreed and at_limit else (),
@@ -976,6 +987,29 @@ class Run:
         if not clear:
             return False, qwhy, code
         return True, '', 0
+
+    def snapped(self, t, head, value, got):
+        """True when the unit took `value` as its own nearest STEP: it read back another number
+        within a decade, and that number written reads back itself. A 34401A rounds a range UP
+        (3160 Ω -> the 10 kΩ range) and an NPLC to 0.02/0.2/1/10/100 (12 -> 100), 2026-11-07 —
+        a working setting, failed as "set 12, read back 100". A wrong scale or a stuck value is
+        not a fixed point, or not within a decade, and still fails."""
+        sent, read = as_number(value), as_number(got)
+        if sent is None or read is None or sent <= 0 or read <= 0 or not 0.1 <= read / sent <= 10:
+            return False
+        again = self.ask(f'{head} {got.strip()}')
+        t['steps'].append(again)
+        if again.get('error'):
+            return False
+        back = self.ask(f'{head}?')
+        t['steps'].append(back)
+        if not same_value(got.strip(), back.get('got'), 'numeric'):
+            return False
+        t.setdefault('snaps', []).append({'sent': value, 'step': unquote(got)})
+        note = f'{value}: the unit takes its own steps — snapped to {unquote(got)}'
+        if note not in t.setdefault('notes', []):
+            t['notes'].append(note)
+        return True
 
     def find_setup(self, t, head, value, kind, original):
         """The unit refused `head value` in its current state. Try it under each of the GUI's
