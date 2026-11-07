@@ -202,6 +202,19 @@ class GuiCertificateTest(unittest.TestCase):
     def test_a_stacked_answer_counts_its_semicolons(self):
         self.assertEqual(gc.matches_returns('SIN;+1.0E+03;+1.0E-01;+0.0E+00;1', {'count': 5, 'type': 'NR3'})[0], True)
 
+    def test_a_stacked_answer_is_one_value_per_semicolon_whatever_it_holds(self):
+        # 33210A GRAB part 3: `:PULS:PER?;*IDN?` was counted 5 — the identity's commas
+        self.assertTrue(gc.matches_returns('+1.0E-03;Agilent Technologies,33210A,MY48000299,1.04-1.02-22-2',
+                                           {'count': 2})[0])
+        # a quoted APPL? and a MEM:STAT:CAT? list are one value each
+        self.assertTrue(gc.matches_returns('+0;"RAMP +1.0E+03,+1.0E-02,+0.0E+00";"AUTO_RECALL","STATE_1";+5',
+                                           {'count': 4})[0])
+        self.assertFalse(gc.matches_returns('+0;+1', {'count': 3})[0])
+
+    def test_a_single_answer_counts_commas_outside_quotes(self):
+        self.assertTrue(gc.matches_returns('+1.0,+2.0,+3.0', {'count': 3, 'type': 'NR3'})[0])
+        self.assertTrue(gc.matches_returns('"a,b",+2', {'count': 2})[0])
+
     def test_the_wrong_unit_fails_identity(self):
         t = named(run(FakeUnit(serial='OTHER'), allow_outputs=True), 'Identity')
         self.assertEqual(t['verdict'], 'fail')

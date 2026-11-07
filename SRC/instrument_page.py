@@ -506,7 +506,10 @@ def send(payload):
             published[0].wait_for_publish(BROKER_ACK_S)
         except Exception:                            # noqa: BLE001
             return {'error': 'broker never took the command'}, 502
-        speaks = prefix in _speaks_reply
+        # A VISA unit ALWAYS answers on /Reply — known, not learned: after a restart the
+        # learned set is empty, and the first /Read heard was taken as this answer, though
+        # on a busy unit it is another asker's (54641D 2026-11-06: *IDN? -> '+255', *ESE?'s).
+        speaks = prefix in _speaks_reply or '/visa/Device/' in prefix
         with lock:
             while got['reply'] is None:
                 now = time.time()

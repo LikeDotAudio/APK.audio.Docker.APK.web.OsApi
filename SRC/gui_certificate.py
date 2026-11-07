@@ -244,6 +244,21 @@ def as_number(text):
         return None
 
 
+def split_unquoted(text, sep):
+    """`text` cut at each `sep` that is not inside a "quoted string" (IEEE 488.2 string data)."""
+    parts, cur, quoted = [], [], False
+    for ch in text:
+        if ch == '"':
+            quoted = not quoted
+        if ch == sep and not quoted:
+            parts.append(''.join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    parts.append(''.join(cur))
+    return parts
+
+
 def matches_returns(raw, returns):
     """(ok, why) — does this answer parse as the SDK's `returns` says?"""
     raw = str(raw or '').strip()
@@ -254,11 +269,15 @@ def matches_returns(raw, returns):
     kind = str(returns.get('type') or '').upper()
     count = returns.get('count')
     parts = [p.strip() for p in raw.split(',')] if kind in ('NR1', 'NR2', 'NR3', 'BOOL') else [raw]
-    # A stacked query (`FUNC?;FREQ?;VOLT?`) answers its parts separated by `;`.
-    counted = [p for p in re.split(r'[;,]', raw) if p.strip()]
+    # A stacked query (`FUNC?;FREQ?;VOLT?`) answers its parts separated by `;` — ONE VALUE
+    # PER `;`, whatever each part holds: `*IDN?` is four commas' worth of one answer, `APPL?`
+    # a quoted "RAMP +1E3,+1E-2,+0", `MEM:STAT:CAT?` a list (33210A GRAB: 41 counted as 50).
+    # A single answer's values are its `,`s. Neither is split inside a quoted string.
+    stacked = len(split_unquoted(raw, ';')) > 1
+    counted = [p for p in split_unquoted(raw, ';' if stacked else ',') if p.strip()]
     if isinstance(count, int) and count > 1 and len(counted) != count:
         return False, f'SDK says {count} values, the unit answered {len(counted)}'
-    if ';' in raw:
+    if stacked:
         return True, ''                          # stacked: its parts are of different kinds; the count is the check
     check = {'NR1': NR1.match, 'NR2': NR.match, 'NR3': NR.match, 'BOOL': lambda p: p in ('0', '1'),
              'ERROR': ERROR.match}.get(kind)
