@@ -1014,7 +1014,7 @@ class Deadline:
         self.last = None
         # SLOW IS NOT HUNG: a self-test (*TST?) or a trace runs for many seconds before it
         # answers — the VISA agent gives these its bulk timeout — so they get `slow_reply_s`.
-        self.slow = tuple(k.upper() for k in slow if k)
+        self.slow = tuple(k.strip().upper() for k in slow if k.strip())
         self.slow_reply_s = slow_reply_s or reply_s
 
     def limit(self, command):
@@ -1071,7 +1071,7 @@ def certify_command(link, device, api, verb, command, allow_outputs=False, clock
     """
     if try_s:
         ep = find_endpoint((api or {}).get('endpoints') or {}, verb, command)[1] or {}
-        is_slow = any(k.upper() in str(ep.get('scpi') or command).upper() for k in slow if k)
+        is_slow = any(k.strip().upper() in str(ep.get('scpi') or command).upper() for k in slow if k.strip())
         link = Deadline(link, reply_s or try_s, (slow_try_s or try_s) if is_slow else try_s, clock,
                         slow=slow, slow_reply_s=slow_reply_s)
     run = Run(str(device.get('slug') or ''), device, [], api or {}, [], link,

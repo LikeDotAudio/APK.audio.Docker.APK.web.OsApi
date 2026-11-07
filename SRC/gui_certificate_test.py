@@ -454,7 +454,7 @@ class CertifyOneCommandTest(unittest.TestCase):
             return {'command': c, 'raw': '+0,"No error"'} if 'ERR' in c.upper() else {'command': c, 'raw': '1'}
         unit.ask = ask
         r = gc.certify_command(unit, DEVICE, api, 'get', 'Get_Tst', clock=lambda: now[0], reply_s=8, try_s=45,
-                               slow=['*TST'], slow_reply_s=35, slow_try_s=55)
+                               slow=':DATA?, WAV, *TST'.split(','), slow_reply_s=35, slow_try_s=55)
         self.assertEqual(r['verdict'], 'pass', r)
         self.assertEqual(dict(seen)['*TST?'], 35)
         self.assertLessEqual(dict(seen)[':SYSTem:ERRor?'], 8)
