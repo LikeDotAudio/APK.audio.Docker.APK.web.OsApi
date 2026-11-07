@@ -86,6 +86,10 @@ services:
       - type: volume
         source: os-captures
         target: /data/captures
+      # The operator's emoji + note on any text (osapi/decorations.py).
+      - type: volume
+        source: os-decorations
+        target: /data/decorations
 
 volumes:
   # One writer each (audit §4.4): nothing but os-api reads or writes these —
@@ -96,3 +100,5 @@ volumes:
     name: apkaudio_os-gantt
   os-captures:
     name: apkaudio_os-captures
+  os-decorations:
+    name: apkaudio_os-decorations

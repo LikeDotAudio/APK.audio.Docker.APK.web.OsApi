@@ -245,6 +245,14 @@ def list_displays():
                 STAMP in files
                 for _, _, files in os.walk(display_source(name, manifest))),
         }
+        # The USB things this window IS the interface for, as the folder
+        # declares them: "054c" (a vendor), "046d:c626" (one product),
+        # "046d:c6*" (a product prefix), "if:01.03" (any device with an
+        # interface of that class.subclass — MIDI streaming). The Discovery
+        # Engine's USB rows and icons link to the window that claims them;
+        # nothing outside the folder lists devices. Absent unless declared.
+        if manifest.get('usb'):
+            display['usb'] = [str(c) for c in manifest['usb'] if c]
         displays.append(display)
         displays.extend(expand_variants(display, manifest))
     return displays

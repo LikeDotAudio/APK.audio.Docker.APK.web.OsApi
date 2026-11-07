@@ -88,7 +88,7 @@ print('apkaudio_contracts', c.CONTRACT_VERSION, '(pinned)')" "$want"
 RUN useradd --system --uid 10001 --home-dir /srv/portal apkos \
     && ln -s /srv/portal/OS /srv/portal/APK:OS \
     && ln -s /srv/portal/FrontEnd /srv/portal/APK:FrontEnd \
-    && mkdir -p /data/gantt /data/captures "/srv/portal/Softapps/TIME" \
+    && mkdir -p /data/gantt /data/captures /data/decorations "/srv/portal/Softapps/TIME" \
     && ln -s /srv/portal/Softapps /srv/portal/APK:Softapps \
     && mv "/srv/portal/OS/Artifacts" /data/artifacts \
     && ln -s /data/artifacts "/srv/portal/OS/Artifacts" \
