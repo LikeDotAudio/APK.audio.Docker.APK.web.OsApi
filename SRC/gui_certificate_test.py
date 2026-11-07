@@ -671,6 +671,27 @@ class CertifyOneCommandTest(unittest.TestCase):
             self.assertEqual(rec['Get_Esr']['counts'], {'fail': 1})
             self.assertEqual(book.tries('MY123', 'Get_Esr'), {})       # a real serial is still the key
 
+    def test_the_same_model_shares_what_this_unit_never_tried(self):
+        # owner 2026-11-07: the two 66104As on the 66000A mainframe — what one is certified
+        # on, the other shows as certified; another model's results never cross over
+        with tempfile.TemporaryDirectory() as tmp:
+            book = gc.Book(database=os.path.join(tmp, 'c.sqlite')).open()
+            row = {'verb': 'get', 'serial': '0', 'model': '66104A'}
+            four, five = 'TCPIP::h::gpib7,30,4::INSTR', 'TCPIP::h::gpib7,30,5::INSTR'
+            book.save_try({**row, 'finished': 1.0, 'command': 'Get_Volt', 'resource': four, 'verdict': 'fail'})
+            book.save_try({**row, 'finished': 2.0, 'command': 'Get_Volt', 'resource': four, 'verdict': 'pass'})
+            book.save_try({**row, 'finished': 3.0, 'command': 'Get_Esr', 'resource': four, 'verdict': 'pass'})
+            book.save_try({**row, 'finished': 4.0, 'command': 'Get_Esr', 'resource': five, 'verdict': 'fail'})
+            book.save_try({**row, 'finished': 5.0, 'command': 'Get_Curr', 'model': '66102A',
+                           'resource': 'TCPIP::h::gpib7,30,1::INSTR', 'verdict': 'pass'})
+            rec = book.record('0', '66104A', five)
+            self.assertEqual((rec['Get_Volt']['last'], rec['Get_Volt']['counts']), ('pass', {'fail': 1, 'pass': 1}))
+            self.assertEqual(rec['Get_Volt']['inherited'], {'serial': '0', 'resource': four})
+            self.assertEqual(rec['Get_Esr']['last'], 'fail')              # its own try wins
+            self.assertNotIn('inherited', rec['Get_Esr'])
+            self.assertNotIn('Get_Curr', rec)                             # another model's never crosses
+            self.assertEqual(book.tries('0', 'Get_Volt', '66104A', five), {})   # its own tally stays its own
+
     def test_serial_0_needs_the_model_to_be_in_step(self):
         unit = FakeUnit()
         real = unit.ask

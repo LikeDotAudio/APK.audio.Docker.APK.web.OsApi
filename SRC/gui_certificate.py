@@ -1482,6 +1482,32 @@ CREATE INDEX IF NOT EXISTS certify_runs_unit ON certify_runs (serial, started);
 """
 
 
+def _fold(r, verdict, why, ts, doc):
+    """One try, in time order, onto a command's record."""
+    r['counts'][verdict] = r['counts'].get(verdict, 0) + 1
+    r.update(last=verdict, why=why, ts=ts)
+    try:
+        d = json.loads(doc)
+    except (TypeError, ValueError):
+        return
+    # MIN AND MAX STORED: the unit's range is the latest try that found one — a
+    # timed-out try that never asked does not erase what an earlier one learned.
+    rng = d.get('range') or (d.get('test') or {}).get('range')
+    if rng and any(x is not None for x in rng):
+        r['min'], r['max'] = rng[0], rng[1]
+        r['range_from'] = d.get('range_from') or (d.get('test') or {}).get('range_from')
+    if d.get('answer') is not None or (d.get('test') or {}).get('answer') is not None:
+        r['answer'] = d.get('answer', (d.get('test') or {}).get('answer'))
+    if d.get('tried'):
+        r['tried'] = d['tried']
+    # OUTPUTS, AS THE LATEST TRY HAD THEM: allowed to switch on, or kept off. A try
+    # from before the page asked (ROAD-3607) says nothing, so the record does not guess.
+    if 'allow_outputs' in d:
+        r['allow_outputs'] = bool(d['allow_outputs'])
+    else:
+        r.pop('allow_outputs', None)
+
+
 class Book:
     def __init__(self, database=None, panels=None, library=None, link_factory=None, clock=time.time, flags=None,
                  reply_s=None, try_s=None, slow=None, slow_reply_s=None, slow_try_s=None):
@@ -1577,7 +1603,12 @@ class Book:
 
     def record(self, serial, model=None, resource=None):
         """{command: {last, why, ts, counts, allow_outputs}} — every command this unit has been tried on,
-        its latest verdict first: what the instrument page's status column shows."""
+        its latest verdict first: what the instrument page's status column shows.
+
+        THE SAME MODEL SHARES (owner 2026-11-07): a command THIS unit has never been tried on
+        takes the latest result of another unit of the same model, marked `inherited`
+        ({serial, resource} of that unit) — it counts as certified the same way. This unit's
+        own tries always win, and one try of its own replaces the inherited result."""
         if anonymous(serial):
             where, args = unit_where(serial, model, resource)
         else:
@@ -1586,31 +1617,23 @@ class Book:
             rows = self.db.execute(
                 f'SELECT command, verdict, why, ts, doc FROM command_tries WHERE {where} '
                 'ORDER BY ts', args).fetchall()
+            others = self.db.execute(
+                f'SELECT command, verdict, why, ts, doc, serial, resource FROM command_tries '
+                f'WHERE model IS ? AND NOT ({where}) ORDER BY ts', (model,) + args).fetchall() if model else []
         out = {}
         for command, verdict, why, ts, doc in rows:
-            r = out.setdefault(command, {'counts': {}})
-            r['counts'][verdict] = r['counts'].get(verdict, 0) + 1
-            r.update(last=verdict, why=why, ts=ts)
-            try:
-                d = json.loads(doc)
-            except (TypeError, ValueError):
+            _fold(out.setdefault(command, {'counts': {}}), verdict, why, ts, doc)
+        # the other units of this model, each kept apart; the one tried most recently gives the result
+        theirs = {}
+        for command, verdict, why, ts, doc, unit_serial, unit_resource in others:
+            if command in out:
                 continue
-            # MIN AND MAX STORED: the unit's range is the latest try that found one — a
-            # timed-out try that never asked does not erase what an earlier one learned.
-            rng = d.get('range') or (d.get('test') or {}).get('range')
-            if rng and any(x is not None for x in rng):
-                r['min'], r['max'] = rng[0], rng[1]
-                r['range_from'] = d.get('range_from') or (d.get('test') or {}).get('range_from')
-            if d.get('answer') is not None or (d.get('test') or {}).get('answer') is not None:
-                r['answer'] = d.get('answer', (d.get('test') or {}).get('answer'))
-            if d.get('tried'):
-                r['tried'] = d['tried']
-            # OUTPUTS, AS THE LATEST TRY HAD THEM: allowed to switch on, or kept off. A try
-            # from before the page asked (ROAD-3607) says nothing, so the record does not guess.
-            if 'allow_outputs' in d:
-                r['allow_outputs'] = bool(d['allow_outputs'])
-            else:
-                r.pop('allow_outputs', None)
+            per = theirs.setdefault(command, {})
+            r = per.setdefault((unit_serial, unit_resource), {'counts': {}})
+            _fold(r, verdict, why, ts, doc)
+            r['inherited'] = {'serial': unit_serial, 'resource': unit_resource}
+        for command, per in theirs.items():
+            out[command] = max(per.values(), key=lambda r: r['ts'])
         return out
 
     def inputs(self, slug):

@@ -589,6 +589,7 @@ button.stop { background: #d00; color: #fff; border-color: #900; }
 output.cert { white-space: nowrap; font-weight: bold; }
 .cert.pass { color: #080; } .cert.fail { color: #c00; } .cert.timeout, .cert.desync { color: #b60; }
 .cert.withheld, .cert.not-exercised, .cert.never, .cert.expected { color: #777; font-weight: normal; }
+.cert.inherited { font-style: italic; }   /* the same model's result, not tried on this unit yet */
 #cert-summary { margin: 4px 0 10px; }
 #cert-summary label.outputs { margin-left: 8px; }
 </style></head>
@@ -766,7 +767,11 @@ const DISCONNECTED = body => '⏏ disconnected — ' + (body.why || 'no answer')
 const record = tries => tries ? ' · on record: ' + Object.entries(tries).map(([k, v]) => v + ' ' + k).join(', ') : '';
 /* THE CERTIFICATE STATUS. Every command's latest try on this unit and how many
    of each verdict it has had, read once when the page opens and kept current by
-   every try after. A command is CERTIFIED while its latest try passed. */
+   every try after. A command is CERTIFIED while its latest try passed.
+   THE SAME MODEL SHARES: a command this unit was never tried on shows the latest
+   result of another unit of the same model (rec.inherited), and counts the same;
+   this unit's first try of its own replaces it. */
+const FROM = rec => rec.inherited ? ' (on ' + (rec.inherited.resource || rec.inherited.serial) + ')' : '';
 let CERT = {};
 const ROWS = [];
 const MARK = {pass: '✓ certified', fail: '✗ failed', timeout: '⏱ timed out', withheld: '— withheld',
@@ -780,8 +785,13 @@ function paint(tr) {
   el.textContent = (MARK[rec.last] || rec.last) + ' · ' + (rec.counts.pass || 0) + '/' + n
     + (rec.min != null || rec.max != null
        ? ' · ' + (rec.min ?? '?') + ' … ' + (rec.max ?? '?') + (rec.range_from && rec.range_from !== 'unit' ? ' (' + rec.range_from + ')' : '')
-       : '');
-  el.title = (rec.answer != null ? 'answered ' + rec.answer + '\\n' : '')
+       : '')
+    + FROM(rec);
+  if (rec.inherited) el.classList.add('inherited');
+  el.title = (rec.inherited ? 'not tried on this unit — the result of the same model '
+              + (rec.inherited.resource || '') + (rec.inherited.serial && rec.inherited.serial !== '0' ? ' serial ' + rec.inherited.serial : '')
+              + '\\n' : '')
+    + (rec.answer != null ? 'answered ' + rec.answer + '\\n' : '')
     + (rec.tried ? 'sent ' + rec.tried.map(x => x.sent + ' → ' + x.read + (x.agreed ? '' : ' ✗')).join(', ') + '\\n' : '')
     + (rec.why ? rec.why + '\\n' : '') + 'last tried ' + new Date(rec.ts * 1000).toLocaleString()
     + '\\n' + Object.entries(rec.counts).map(([k, v]) => v + ' ' + k).join(', ')
@@ -802,14 +812,14 @@ function summarise() {
 }
 function learn(name, body) {
   if (!body.verdict || body.verdict === 'aborted') return;
-  const was = CERT[name] || {};
+  const was = (CERT[name] && !CERT[name].inherited) ? CERT[name] : {};
   const rng = body.range && body.range.some(x => x != null) ? body.range : null;
   CERT[name] = {last: body.verdict, why: body.why, ts: body.finished || Date.now() / 1000,
                 min: rng ? rng[0] : was.min, max: rng ? rng[1] : was.max,
                 range_from: rng ? body.range_from : was.range_from,
                 answer: body.answer ?? was.answer, tried: body.tried || was.tried,
                 allow_outputs: body.allow_outputs,
-                counts: body.tries || Object.assign({}, (CERT[name] || {}).counts, {[body.verdict]: ((CERT[name] || {}).counts || {})[body.verdict] + 1 || 1})};
+                counts: body.tries || Object.assign({}, was.counts, {[body.verdict]: (was.counts || {})[body.verdict] + 1 || 1})};
   for (const tr of ROWS) if (tr.certName === name) paint(tr);
   refreshSummary();
 }
