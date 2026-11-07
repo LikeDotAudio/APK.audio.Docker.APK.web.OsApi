@@ -317,13 +317,15 @@ def certify(payload, api_of):
         result['tries_error'] = str(err)
     t = result['test']
     said = [result['verdict']]
-    if t.get('range'):
-        said.append(f"range {t['range'][0]:g} … {t['range'][1]:g} ({t.get('range_from')})")
+    if t.get('range') and any(x is not None for x in t['range']):
+        # an end neither the unit nor the SDK names is None (*ESE has no MIN|MAX and no SDK range)
+        lo, hi = (('?' if x is None else f'{x:g}') for x in t['range'])
+        said.append(f"range {lo} … {hi} ({t.get('range_from')})")
     said.append(f"{len(t['steps'])} steps")
     if result.get('why'):
         said.append(result['why'])
     result['steps'] = [f"{s.get('send')} → {s.get('got', s.get('error'))}" for s in t['steps']]
-    if result['verdict'] in ('fail', 'timeout'):
+    if result['verdict'] in ('fail', 'timeout', 'desync'):
         return {**result, 'error': result['verdict'] + ' · ' + str(result.get('why') or '')}, 422
     return {**result, 'reply': ' · '.join(said)}, 200
 
@@ -492,7 +494,7 @@ td.cmd:hover .breakout { display: block; }
 button.stop { background: #d00; color: #fff; border-color: #900; }
 /* The certificate status of each command on THIS unit, from its Certify tries. */
 output.cert { white-space: nowrap; font-weight: bold; }
-.cert.pass { color: #080; } .cert.fail { color: #c00; } .cert.timeout { color: #b60; }
+.cert.pass { color: #080; } .cert.fail { color: #c00; } .cert.timeout, .cert.desync { color: #b60; }
 .cert.withheld, .cert.not-exercised, .cert.never, .cert.expected { color: #777; font-weight: normal; }
 #cert-summary { margin: 4px 0 10px; }
 </style></head>
@@ -663,7 +665,7 @@ const record = tries => tries ? ' · on record: ' + Object.entries(tries).map(([
 let CERT = {};
 const ROWS = [];
 const MARK = {pass: '✓ certified', fail: '✗ failed', timeout: '⏱ timed out', withheld: '— withheld',
-              'not exercised': '— not exercised', expected: '◌ fails, as declared'};
+              'not exercised': '— not exercised', expected: '◌ fails, as declared', desync: '⇄ out of step'};
 function paint(tr) {
   const rec = CERT[tr.certName];
   const el = tr.certState;
@@ -692,7 +694,7 @@ function refreshSummary() {
   if (!line) return;
   const tally = {};
   for (const tr of ROWS) { const k = (CERT[tr.certName] || {}).last || 'never'; tally[k] = (tally[k] || 0) + 1; }
-  const order = ['pass', 'fail', 'timeout', 'expected', 'withheld', 'not exercised', 'never'];
+  const order = ['pass', 'fail', 'timeout', 'desync', 'expected', 'withheld', 'not exercised', 'never'];
   const text = 'Certificate on this unit: ' + order.filter(k => tally[k])
     .map(k => tally[k] + ' ' + (k === 'pass' ? 'certified' : k === 'never' ? 'never tried'
         : k === 'expected' ? 'failing as declared' : k)).join(' · ')

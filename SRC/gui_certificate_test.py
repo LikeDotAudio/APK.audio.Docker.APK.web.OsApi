@@ -134,6 +134,23 @@ class GuiCertificateTest(unittest.TestCase):
         self.assertIn('VOLT 0.0', unit.sent)
         self.assertIn('VOLT 20.0', unit.sent)
 
+    def test_a_common_command_is_never_asked_min_or_max(self):
+        unit = FakeUnit(limits={'VOLT': (0.0, 20.0)})
+        unit.state['*ESE'] = '+0'
+        api = {**API, 'endpoints': {**API['endpoints'], 'set': {
+            'Set_Ese': {'scpi': '*ESE <value>', 'arg': {'kind': 'integer', 'min': 0, 'max': 255}}}}}
+        cert = run(unit, gui=frames(('set', 'Set_Ese')), api=api)
+        t = named(cert, 'Set_Ese')
+        self.assertFalse([c for c in unit.sent if c.upper().startswith('*ESE? M')], unit.sent)
+        self.assertEqual((t['range'], t['range_from']), ([0.0, 255.0], 'sdk'))
+
+    def test_a_refused_min_is_not_followed_by_a_max(self):
+        unit = FakeUnit(limits={'BEEP': (0, 1)})          # VOLT? MIN is refused
+        cert = run(unit, gui=frames(('set', 'Set_Volt')))
+        self.assertIn('VOLT? MIN', unit.sent)
+        self.assertNotIn('VOLT? MAX', unit.sent)
+        self.assertEqual(named(cert, 'Set_Volt')['range_from'], 'sdk')
+
     def test_every_value_is_put_back(self):
         unit = FakeUnit()
         unit.state['VOLT'] = '3.3'
@@ -451,6 +468,8 @@ class CertifyOneCommandTest(unittest.TestCase):
                 now[0] += 30                     # the self-test runs 30 s
                 return {'command': c, 'raw': '+0'}
             now[0] += 0.1
+            if c == '*IDN?':
+                return {'command': c, 'raw': 'ACME,M1,MY123,1.2.3'}
             return {'command': c, 'raw': '+0,"No error"'} if 'ERR' in c.upper() else {'command': c, 'raw': '1'}
         unit.ask = ask
         r = gc.certify_command(unit, DEVICE, api, 'get', 'Get_Tst', clock=lambda: now[0], reply_s=8, try_s=45,
@@ -458,6 +477,25 @@ class CertifyOneCommandTest(unittest.TestCase):
         self.assertEqual(r['verdict'], 'pass', r)
         self.assertEqual(dict(seen)['*TST?'], 35)
         self.assertLessEqual(dict(seen)[':SYSTem:ERRor?'], 8)
+
+    def test_late_answers_are_flushed_before_a_try_and_noted(self):
+        unit = FakeUnit()
+        late = ['+0', '1']
+        real = unit.ask
+        unit.ask = lambda c, timeout=None: ({'command': c, 'raw': late.pop(0)} if late and c == '*IDN?'
+                                            else real(c, timeout))
+        r = gc.certify_command(unit, DEVICE, API, 'get', 'Get_Volt')
+        self.assertEqual(r['verdict'], 'pass', r)
+        self.assertIn('flushed 2 late answer(s) first: +0, 1', r['test']['notes'][0])
+
+    def test_a_link_never_in_step_is_not_tested_and_disconnects(self):
+        unit = FakeUnit()
+        real = unit.ask
+        unit.ask = lambda c, timeout=None: {'command': c, 'raw': '+0'} if c == '*IDN?' else real(c, timeout)
+        r = gc.certify_command(unit, DEVICE, API, 'set', 'Set_Volt')
+        self.assertEqual(r['verdict'], 'desync')
+        self.assertTrue(r['disconnected'])
+        self.assertNotIn('VOLT? MAX', unit.sent)
 
     def test_each_ask_waits_no_longer_than_the_reply_limit(self):
         seen = []

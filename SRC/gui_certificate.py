@@ -206,7 +206,7 @@ ERROR = re.compile(r'^[+-]?\d+\s*,\s*".*"$', re.S)       # `+0,"No error"` — a
 
 
 def unquote(text):
-    t = str(text or '').strip()
+    t = ('' if text is None else str(text)).strip()   # an SDK's `min: 0` is 0, not ''
     return t[1:-1] if len(t) >= 2 and t[0] == t[-1] == '"' else t
 
 
@@ -755,11 +755,18 @@ class Run:
         original = self.before.get(head, unquote(original))
         values = []
         if kind in ('numeric', 'integer'):
-            limits = {}
-            for end in ('MIN', 'MAX'):
+            limits = {'MIN': None, 'MAX': None}
+            # IEEE 488.2 COMMON COMMANDS (*ESE, *SRE, *PSC…) TAKE NO MIN|MAX: the
+            # 33210A answers `*ESE? MIN` with -108 "Parameter not allowed" after a
+            # 5 s read timeout, and the MAX after it ran the try past its deadline
+            # ("hung", the unit marked disconnected), 2026-11-07. Not asked.
+            # A refused MIN is the same answer for MAX: not asked either.
+            for end in (() if head.startswith('*') else ('MIN', 'MAX')):
                 s = self.ask(f'{head}? {end}')
                 t['steps'].append(s)
                 limits[end] = as_number(s.get('got')) if not s.get('error') else None
+                if limits[end] is None:
+                    break
             if limits['MIN'] is None or limits['MAX'] is None:
                 # The unit will not say; the SDK's own range is what is tried.
                 self.drain()
@@ -1052,6 +1059,26 @@ def is_declared(device, library=None):
     return bool(library and declared_of(library, d))
 
 
+SYNC_TRIES = 5
+
+
+def in_step(run, serial):
+    """(True, stale) when `*IDN?` comes back as THIS unit's identity, flushing up to
+    SYNC_TRIES-1 answers that arrived late; (False, stale) when it never does.
+
+    OUT OF STEP IS WORSE THAN SILENT: a link that hands back the answer to an earlier question
+    (2026-11-06: `*IDN?` → `+0`, then `1`, then the identity — ROAD-3610) would let a try pass
+    on someone else's answer. So a try only starts on a link proven in step."""
+    stale = []
+    for _ in range(SYNC_TRIES):
+        got = str(run.exchange('*IDN?').get('raw') or '')
+        fields = [f.strip() for f in got.split(',')]
+        if len(fields) >= 3 and (not serial or fields[2] == serial):
+            return True, stale
+        stale.append(got or '(nothing)')
+    return False, stale
+
+
 def certify_command(link, device, api, verb, command, allow_outputs=False, clock=time.time,
                     reply_s=None, try_s=None, putback_s=None, declared=False,
                     slow=(), slow_reply_s=None, slow_try_s=None):
@@ -1085,6 +1112,19 @@ def certify_command(link, device, api, verb, command, allow_outputs=False, clock
         run.commands = sorted((v, c) for v in ('set', 'rig') for c, ep in (run.endpoints.get(v) or {}).items()
                               if OUTPUT_STATE.search(header_of((ep or {}).get('scpi'))))
     try:
+        if not declared:
+            ok, stale = in_step(run, str(device.get('serial') or ''))
+            if not ok:
+                t = run.new_test(command, verb, command, what='one command')
+                t['verdict'] = 'desync'
+                t['why'] = (f"answers arrive out of step — *IDN? came back as {', '.join(stale[:3])}; "
+                            'disconnected, nothing tested')
+                return {'verdict': 'desync', 'why': t['why'], 'test': t, 'started': started,
+                        'finished': clock(), 'serial': device.get('serial'), 'model': device.get('model'),
+                        'resource': device.get('resource'), 'verb': verb, 'command': command,
+                        'disconnected': True}
+            if stale:
+                run.flushed = stale
         run.drain()
         if run.commands:
             run.outputs_off()
@@ -1108,6 +1148,8 @@ def certify_command(link, device, api, verb, command, allow_outputs=False, clock
     if not run.tests or run.tests[-1].get('command') != command:
         run.new_test(command, verb, command, what='one command')['verdict'] = 'timeout'
     t = run.tests[-1]
+    if getattr(run, 'flushed', None):
+        t.setdefault('notes', []).append(f"flushed {len(run.flushed)} late answer(s) first: {', '.join(run.flushed)}")
     out = {'verdict': t['verdict'], 'why': t.get('why'), 'test': t, 'started': started,
            'finished': clock(), 'serial': device.get('serial'), 'model': device.get('model'),
            'resource': device.get('resource'), 'verb': verb, 'command': command}
