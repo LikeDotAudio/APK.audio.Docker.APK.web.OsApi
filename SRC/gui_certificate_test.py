@@ -657,6 +657,23 @@ class CertifyOneCommandTest(unittest.TestCase):
             rec = book.record('MY123')['Set_Volt']
             self.assertEqual((rec['last'], rec['counts']), ('fail', {'pass': 2, 'fail': 1}))
 
+    def test_the_record_says_whether_the_latest_try_had_outputs_allowed(self):
+        # after a reload the page's hover reads this from the book, not from its own tries
+        with tempfile.TemporaryDirectory() as tmp:
+            book = gc.Book(database=os.path.join(tmp, 'c.sqlite')).open()
+            unit = FakeUnit()
+            old = gc.certify_command(unit, DEVICE, API, 'get', 'Get_Volt')   # a try from before ROAD-3607
+            book.save_try(old)
+            self.assertNotIn('allow_outputs', book.record('MY123')['Get_Volt'])
+            for allow in (True, False):
+                r = gc.certify_command(unit, DEVICE, API, 'get', 'Get_Volt', allow_outputs=allow)
+                r['allow_outputs'] = allow                                   # as the page's handler keeps it
+                book.save_try(r)
+                self.assertIs(book.record('MY123')['Get_Volt']['allow_outputs'], allow)
+            old['finished'] += 1000
+            book.save_try(old)                                               # latest try says nothing
+            self.assertNotIn('allow_outputs', book.record('MY123')['Get_Volt'])
+
 
 class Modulating(FakeUnit):
     """AM can be switched on only while FUNC is not RES (the 33220A will not modulate NOISE)."""

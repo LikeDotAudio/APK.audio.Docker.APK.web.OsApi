@@ -1552,7 +1552,7 @@ class Book:
         return dict(rows)
 
     def record(self, serial, model=None):
-        """{command: {last, why, ts, counts}} — every command this unit has been tried on,
+        """{command: {last, why, ts, counts, allow_outputs}} — every command this unit has been tried on,
         its latest verdict first: what the instrument page's status column shows."""
         with self.lock:
             rows = self.db.execute(
@@ -1577,6 +1577,12 @@ class Book:
                 r['answer'] = d.get('answer', (d.get('test') or {}).get('answer'))
             if d.get('tried'):
                 r['tried'] = d['tried']
+            # OUTPUTS, AS THE LATEST TRY HAD THEM: allowed to switch on, or kept off. A try
+            # from before the page asked (ROAD-3607) says nothing, so the record does not guess.
+            if 'allow_outputs' in d:
+                r['allow_outputs'] = bool(d['allow_outputs'])
+            else:
+                r.pop('allow_outputs', None)
         return out
 
     def inputs(self, slug):
