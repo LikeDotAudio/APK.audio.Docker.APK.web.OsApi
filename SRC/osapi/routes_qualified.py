@@ -17,6 +17,10 @@ apk-audio-ee's rules for that table (2026-11-04):
 `command` is the short-form query as sent from the root (`:VOLT:RANG?`); the
 model is the third level of the device key `visa/<Family>/<Model>/<box>`.
 
+Each model also carries `per_unit`: {device: {qualified, refused, unknown}} —
+how many queries THAT unit answered alone, refused, or never got through —
+the "qualified vs not" the Discovery Engine's VISA table shows per row.
+
     GET /api/os/captures/qualified            every model
     GET /api/os/captures/qualified?model=34401A
 """
@@ -26,7 +30,7 @@ from osapi.routing import GET
 
 
 def qualified(rows, model=None):
-    """{model: {family, units, qualified: [{command, units, first}], refused: [{command, why}]}} from nab_known rows."""
+    """{model: {family, units, qualified: [{command, units, first}], refused: [{command, why}], per_unit}} from nab_known rows."""
     out = {}
     for device, command, ok, why, ts in rows:
         parts = str(device).split('/')
@@ -35,8 +39,10 @@ def qualified(rows, model=None):
         family, name = parts[1], parts[2]
         if model and name != model:
             continue
-        m = out.setdefault(name, {'family': family, 'units': set(), 'ok': {}, 'refused': {}})
+        m = out.setdefault(name, {'family': family, 'units': set(), 'ok': {}, 'refused': {}, 'per_unit': {}})
         m['units'].add(device)
+        u = m['per_unit'].setdefault(device, {'qualified': set(), 'refused': set(), 'unknown': set()})
+        u['qualified' if ok else 'refused' if str(why or '').startswith('refused') else 'unknown'].add(command)
         if ok:
             q = m['ok'].setdefault(command, {'command': command, 'units': set(), 'first': ts})
             q['units'].add(device)
@@ -51,6 +57,8 @@ def qualified(rows, model=None):
             'qualified': [{'command': q['command'], 'units': sorted(q['units']), 'first': q['first']}
                           for q in sorted(m['ok'].values(), key=lambda q: q['command'])],
             'refused': [r for c, r in sorted(m['refused'].items()) if c not in m['ok']],
+            'per_unit': {d: {k: len(v - (u['qualified'] if k != 'qualified' else set())) for k, v in u.items()}
+                         for d, u in sorted(m['per_unit'].items())},
         }
     return result
 

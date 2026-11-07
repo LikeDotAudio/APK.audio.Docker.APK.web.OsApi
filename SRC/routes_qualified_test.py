@@ -32,6 +32,11 @@ class Qualified(unittest.TestCase):
         self.assertEqual([r['command'] for r in m['refused']], [':CAL:SEC:STAT?'])
         self.assertNotIn(':TRIG:SOUR?', [q['command'] for q in m['qualified']])
 
+    def test_each_unit_counts_its_own_qualified_and_not(self):
+        pu = qualified(ROWS)['34401A']['per_unit']
+        self.assertEqual(pu[A], {'qualified': 1, 'refused': 1, 'unknown': 2})
+        self.assertEqual(pu[B], {'qualified': 2, 'refused': 0, 'unknown': 0})
+
     def test_models_are_kept_apart_and_can_be_asked_for_one(self):
         self.assertEqual(set(qualified(ROWS)), {'34401A', '66104A'})
         self.assertEqual(set(qualified(ROWS, '66104A')), {'66104A'})
