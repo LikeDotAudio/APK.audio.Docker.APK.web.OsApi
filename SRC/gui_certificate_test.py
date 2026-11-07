@@ -430,6 +430,14 @@ class CertifyOneCommandTest(unittest.TestCase):
         self.assertTrue(gc.is_declared({'always_on': '1'}))
         self.assertFalse(gc.is_declared({'status': 'identified'}))
 
+    def test_no_reply_at_all_is_hung_and_disconnects(self):
+        unit = FakeUnit()
+        unit.ask = lambda c, timeout=None: {'command': c, 'error': f'no reply within {timeout:g} s'}
+        r = gc.certify_command(unit, DEVICE, API, 'get', 'Read_IDN', reply_s=8, try_s=45)
+        self.assertEqual(r['verdict'], 'timeout')
+        self.assertTrue(r['disconnected'])
+        self.assertIn('hung', r['why'])
+
     def test_each_ask_waits_no_longer_than_the_reply_limit(self):
         seen = []
         unit = FakeUnit()

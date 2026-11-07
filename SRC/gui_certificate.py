@@ -1021,7 +1021,12 @@ class Deadline:
         if left <= 0:
             raise TryTimeout(f'no answer within {self.try_s:g} s (stuck at {self.last or command})')
         self.last = command
-        return self.link.ask(command, min(self.reply_s, left, timeout or self.reply_s))
+        env = self.link.ask(command, min(self.reply_s, left, timeout or self.reply_s))
+        # NO REPLY IS HUNG: the agent answers every write, an error included; silence
+        # means the unit or its link is stuck, and asking again only waits again.
+        if str(env.get('error') or '').startswith('no reply within'):
+            raise TryTimeout(f"no reply to {command} within {min(self.reply_s, left):g} s — hung")
+        return env
 
 
 DECLARED_WHY = 'declared on its sheet — it answers nothing, so failing these tests is expected'
