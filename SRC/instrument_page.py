@@ -313,6 +313,7 @@ def certify(payload, api_of):
         return {'error': f'aborted: {type(err).__name__}: {err}', 'verdict': 'aborted'}, 500
     finally:
         link.close()                                 # hung or not, this try's link is closed
+    result['allow_outputs'] = bool(payload.get('allow_outputs'))   # kept with the try in the book
     if result.get('disconnected'):
         _devices.pop(key, None)                      # found again from the bus on the next try
     try:
@@ -586,6 +587,7 @@ output.cert { white-space: nowrap; font-weight: bold; }
 .cert.pass { color: #080; } .cert.fail { color: #c00; } .cert.timeout, .cert.desync { color: #b60; }
 .cert.withheld, .cert.not-exercised, .cert.never, .cert.expected { color: #777; font-weight: normal; }
 #cert-summary { margin: 4px 0 10px; }
+#cert-summary label.outputs { margin-left: 8px; }
 </style></head>
 <body>
 <h1>%(title)s</h1>
@@ -728,14 +730,23 @@ document.getElementById('raw-loop').onclick = e => loop(
    allowlist, the error queue at 0 after. Asked over and over (one loop at a
    time, like Loop) until Stop; a failing try is tallied by its cause, and the
    unit's record of every try it has had shows beside the rate. */
+/* OUTPUTS MAY SWITCH ON — the owner's word, ticked by hand, that nothing is connected
+   to this unit. Without it certify_command withholds an output/input state's ON values
+   (gui_certificate OUTPUT_STATE, ON_WORDS), so OUTPut can only ever be "— withheld".
+   Unticked on every page load: never remembered, never defaulted on. */
+const OUTPUTS = document.createElement('input');
+OUTPUTS.type = 'checkbox'; OUTPUTS.id = 'allow-outputs'; OUTPUTS.checked = false;
+const outputsAllowed = () => OUTPUTS.checked;
+const OUTPUTS_SAID = a => a ? 'outputs: allowed to switch on (nothing connected)' : 'outputs: kept off — switching on withheld';
 async function certifyOnce(verb, name) {
   const t = performance.now();
+  const allow = outputsAllowed();
   let body, status = 0;
   try {
     const r = await fetch('/api/instrument/certify', {method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({protocol: Q.protocol, resource: Q.resource, model: Q.model,
-                            family: Q.family, verb, command: name})});
+                            family: Q.family, verb, command: name, allow_outputs: allow})});
     status = r.status;
     const text = await r.text();
     try { body = JSON.parse(text); }
@@ -743,6 +754,7 @@ async function certifyOnce(verb, name) {
   } catch (e) { body = {error: String(e)}; }
   body.status = status;
   body.ms = Math.round(performance.now() - t);
+  if (body.allow_outputs == null) body.allow_outputs = allow;
   return body;
 }
 /* HUNG IS DISCONNECTED: a try the unit never answered closes its link, and
@@ -769,13 +781,19 @@ function paint(tr) {
   el.title = (rec.answer != null ? 'answered ' + rec.answer + '\\n' : '')
     + (rec.tried ? 'sent ' + rec.tried.map(x => x.sent + ' → ' + x.read + (x.agreed ? '' : ' ✗')).join(', ') + '\\n' : '')
     + (rec.why ? rec.why + '\\n' : '') + 'last tried ' + new Date(rec.ts * 1000).toLocaleString()
-    + '\\n' + Object.entries(rec.counts).map(([k, v]) => v + ' ' + k).join(', ');
+    + '\\n' + Object.entries(rec.counts).map(([k, v]) => v + ' ' + k).join(', ')
+    + (rec.allow_outputs != null ? '\\nlast try ' + OUTPUTS_SAID(rec.allow_outputs) : '');
 }
 function summarise() {
   const box = document.getElementById('cert-summary');
   box.textContent = '';
+  const outputs = document.createElement('label'); outputs.className = 'outputs';
+  outputs.title = 'ticked: every Certify try may switch an output/input state ON (OUTPut ON) — only with nothing'
+    + ' connected to this unit · unticked: ON is withheld · never remembered: unticked on every page load'
+    + ' · ticked, CERTIFY ALL LEFT also takes the commands last withheld';
+  outputs.append(OUTPUTS, ' nothing is connected — outputs may switch on');
   box.append(document.createElement('span'),
-             certifyAll(ROWS, 'CERTIFY ALL LEFT', 'every command on the page never tried', 'left'), ' ',
+             certifyAll(ROWS, 'CERTIFY ALL LEFT', 'every command on the page never tried', 'left'), outputs, ' ',
              certifyAll(ROWS, 'RETRY FAILED', 'every command on the page whose last try failed', 'failed'));
   refreshSummary();
 }
@@ -787,6 +805,7 @@ function learn(name, body) {
                 min: rng ? rng[0] : was.min, max: rng ? rng[1] : was.max,
                 range_from: rng ? body.range_from : was.range_from,
                 answer: body.answer ?? was.answer, tried: body.tried || was.tried,
+                allow_outputs: body.allow_outputs,
                 counts: body.tries || Object.assign({}, (CERT[name] || {}).counts, {[body.verdict]: ((CERT[name] || {}).counts || {})[body.verdict] + 1 || 1})};
   for (const tr of ROWS) if (tr.certName === name) paint(tr);
   refreshSummary();
@@ -849,7 +868,9 @@ async function recoverUnit(me, say) {
    TRIED — a failed command is skipped, not ground through again on every press; RETRY
    FAILED takes only what last failed (fail, timeout, desync, error, aborted), tirelessly,
    with the resets. Shift-click either: every command, certified ones too, on its first pass. */
-const UNTRIED = tr => !(CERT[tr.certName] || {}).last;
+/* WITHHELD IS LEFT ONLY WITH THE BOX TICKED: a command withheld for want of "outputs may
+   switch on" is still left to win once it is ticked; unticked it stays settled, never retried. */
+const UNTRIED = tr => { const v = (CERT[tr.certName] || {}).last; return !v || (v === 'withheld' && outputsAllowed()); };
 const FAILED = tr => { const v = (CERT[tr.certName] || {}).last; return !!v && !SETTLED.has(v); };
 function certifyAll(rows, label, what, mode) {
   const wanted = mode === 'failed' ? FAILED : UNTRIED;
@@ -870,7 +891,10 @@ function certifyAll(rows, label, what, mode) {
     let tried = 0, passed = 0, pass = 0, idle = 0, everyone = e.shiftKey;
     // A never-tried command that fails in this run is FAILED now: it drops out of a
     // CERTIFY ALL on the next pass, and waits for RETRY FAILED.
-    const open = () => rows.filter(tr => everyone || wanted(tr));
+    // A command that came back withheld in THIS run is done for the run, ticked or not
+    // (a do off the allowlist is withheld too): one try a press, not one a pass.
+    const done = new Set();
+    const open = () => rows.filter(tr => !done.has(tr) && (everyone || wanted(tr)));
     while (!me.stop) {
       const todo = open();
       everyone = false;
@@ -893,6 +917,7 @@ function certifyAll(rows, label, what, mode) {
                        needs: body.needs, ms: body.ms, steps: body.steps});
           if (me.log.length %% 10 === 0) saveLog(me);
           if (body.verdict === 'pass') { passed++; won++; break; }
+          if (body.verdict === 'withheld') done.add(tr);
           if (SETTLED.has(body.verdict)) break;
           // Anything else — fail, timeout, desync, hung, aborted, no answer: reset, try again.
           if (!await recoverUnit(me, say)) break;
