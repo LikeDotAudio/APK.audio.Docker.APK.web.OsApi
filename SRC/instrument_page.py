@@ -298,6 +298,10 @@ def certify(payload, api_of):
                                                  reply_s=_tunable('certify_reply_s'),
                                                  try_s=_tunable('certify_try_s'),
                                                  putback_s=_tunable('certify_putback_s'),
+                                                 slow=_CONFIG.get('instrument', 'certify_slow_keywords',
+                                                                  fallback='').split(','),
+                                                 slow_reply_s=_tunable('certify_slow_reply_s'),
+                                                 slow_try_s=_tunable('certify_slow_try_s'),
                                                  declared=declared)
     except Exception as err:                         # noqa: BLE001 — a try that could not finish says so
         return {'error': f'aborted: {type(err).__name__}: {err}', 'verdict': 'aborted'}, 500

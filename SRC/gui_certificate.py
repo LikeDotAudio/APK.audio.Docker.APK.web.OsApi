@@ -1008,10 +1008,19 @@ class Deadline:
     waited out for 10 min — and the page showed `…` with nothing to say. `extend()` gives the
     put-back its own fresh `try_s`: a timed-out try still writes back what it moved."""
 
-    def __init__(self, link, reply_s, try_s, clock=time.time):
+    def __init__(self, link, reply_s, try_s, clock=time.time, slow=(), slow_reply_s=None):
         self.link, self.reply_s, self.try_s, self.clock = link, reply_s, try_s, clock
         self.end = clock() + try_s
         self.last = None
+        # SLOW IS NOT HUNG: a self-test (*TST?) or a trace runs for many seconds before it
+        # answers — the VISA agent gives these its bulk timeout — so they get `slow_reply_s`.
+        self.slow = tuple(k.upper() for k in slow if k)
+        self.slow_reply_s = slow_reply_s or reply_s
+
+    def limit(self, command):
+        """How long an answer to `command` may take before it is hung."""
+        up = str(command).upper()
+        return self.slow_reply_s if any(k in up for k in self.slow) else self.reply_s
 
     def extend(self):
         self.end = self.clock() + self.try_s
@@ -1021,11 +1030,12 @@ class Deadline:
         if left <= 0:
             raise TryTimeout(f'no answer within {self.try_s:g} s (stuck at {self.last or command})')
         self.last = command
-        env = self.link.ask(command, min(self.reply_s, left, timeout or self.reply_s))
+        wait = min(self.limit(command), left)
+        env = self.link.ask(command, wait)
         # NO REPLY IS HUNG: the agent answers every write, an error included; silence
         # means the unit or its link is stuck, and asking again only waits again.
         if str(env.get('error') or '').startswith('no reply within'):
-            raise TryTimeout(f"no reply to {command} within {min(self.reply_s, left):g} s — hung")
+            raise TryTimeout(f"no reply to {command} within {wait:g} s — hung")
         return env
 
 
@@ -1043,7 +1053,8 @@ def is_declared(device, library=None):
 
 
 def certify_command(link, device, api, verb, command, allow_outputs=False, clock=time.time,
-                    reply_s=None, try_s=None, putback_s=None, declared=False):
+                    reply_s=None, try_s=None, putback_s=None, declared=False,
+                    slow=(), slow_reply_s=None, slow_try_s=None):
     """ONE command on THIS unit, tested the certificate's own way — the very test a whole-GUI
     sweep runs for it: a get asked alone and parsed as the SDK says; a set taken to the unit's
     own MIN and MAX, read back and put back; a do run only when it is on the allowlist. Every
@@ -1059,7 +1070,10 @@ def certify_command(link, device, api, verb, command, allow_outputs=False, clock
     nothing by design, so its failure is `expected` and nothing is disconnected.
     """
     if try_s:
-        link = Deadline(link, reply_s or try_s, try_s, clock)
+        ep = find_endpoint((api or {}).get('endpoints') or {}, verb, command)[1] or {}
+        is_slow = any(k.upper() in str(ep.get('scpi') or command).upper() for k in slow if k)
+        link = Deadline(link, reply_s or try_s, (slow_try_s or try_s) if is_slow else try_s, clock,
+                        slow=slow, slow_reply_s=slow_reply_s)
     run = Run(str(device.get('slug') or ''), device, [], api or {}, [], link,
               allow_outputs=allow_outputs, clock=clock)
     started = clock()

@@ -438,6 +438,27 @@ class CertifyOneCommandTest(unittest.TestCase):
         self.assertTrue(r['disconnected'])
         self.assertIn('hung', r['why'])
 
+    def test_a_self_test_may_take_30_s_and_is_not_hung(self):
+        api = {'endpoints': {**API['endpoints'], 'get': {**API['endpoints']['get'],
+               'Get_Tst': {'scpi': '*TST?', 'returns': {'type': 'NR1'}}}}}
+        unit = FakeUnit()
+        unit.state['*TST'] = '+0'
+        now, seen = [0.0], []
+
+        def ask(c, timeout=None):
+            seen.append((c, timeout))
+            if c == '*TST?':
+                now[0] += 30                     # the self-test runs 30 s
+                return {'command': c, 'raw': '+0'}
+            now[0] += 0.1
+            return {'command': c, 'raw': '+0,"No error"'} if 'ERR' in c.upper() else {'command': c, 'raw': '1'}
+        unit.ask = ask
+        r = gc.certify_command(unit, DEVICE, api, 'get', 'Get_Tst', clock=lambda: now[0], reply_s=8, try_s=45,
+                               slow=['*TST'], slow_reply_s=35, slow_try_s=55)
+        self.assertEqual(r['verdict'], 'pass', r)
+        self.assertEqual(dict(seen)['*TST?'], 35)
+        self.assertLessEqual(dict(seen)[':SYSTem:ERRor?'], 8)
+
     def test_each_ask_waits_no_longer_than_the_reply_limit(self):
         seen = []
         unit = FakeUnit()
