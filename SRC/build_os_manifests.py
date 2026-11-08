@@ -222,7 +222,9 @@ BIM_LIBRARY_APP = ('library.html', 'apk-bim-library.js', 'apk-bim-library.css',
                    # the lenses and the lens bar (ROAD-3573)
                    'apk-bim-lenses.js', 'apk-bim-lens-page.js',
                    # 📖 Catalog's engineering face (ROAD-3603)
-                   'apk-bim-catalog.js')
+                   'apk-bim-catalog.js',
+                   # the sash bars on every side menu
+                   'apk-bim-sash.js')
 # The picker loader (ROAD-3575) is published as picker.js — the name it has on :8160/library/ —
 # with its contract, so a page on the static site calls up the same library.
 BIM_LIBRARY_COPIES = {'picker.js': 'library-picker.js',
