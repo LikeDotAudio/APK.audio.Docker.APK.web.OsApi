@@ -39,7 +39,25 @@ def get_red_flags(self, path, qs):
     book = red_flags.TICKETS
     return self.send_json({'book': book.status(),
                            'tickets': book.tickets(status=_arg(qs, 'status') or None,
-                                                   device=_arg(qs, 'device') or None, since=since, limit=limit)})
+                                                   device=_arg(qs, 'device') or None,
+                                                   since=since, limit=limit,
+                                                   resource=_arg(qs, 'resource') or None)})
+
+
+@POST.route('/api/os/captures/red-flags', '/api/captures/red-flags')
+def post_red_flag(self, path, payload):
+    if red_flags is None:
+        return self.send_json({'error': 'the red-flag book is not available'}, 501)
+    p = payload or {}
+    device = str(p.get('device') or 'gui')
+    resource = p.get('resource')
+    command = str(p.get('command') or '')
+    kind = str(p.get('kind') or 'timeout')
+    why = str(p.get('why') or 'Action expected reaction but timed out')
+    elapsed_ms = int(p.get('elapsed_ms') or 0)
+    flag_dict = {'kind': kind, 'why': why, 'elapsed_ms': elapsed_ms}
+    ticket = red_flags.TICKETS.flag(device, resource, command, flag_dict)
+    return self.send_json(ticket or {'ok': True, 'device': device, 'command': command, 'why': why})
 
 
 @POST.route('/api/os/captures/red-flags/close', '/api/captures/red-flags/close')

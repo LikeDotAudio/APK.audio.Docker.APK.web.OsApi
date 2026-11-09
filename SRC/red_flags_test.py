@@ -77,5 +77,16 @@ class RedFlagsTest(unittest.TestCase):
         self.assertIsNone(self.book.feed(TOPIC, b'not json'))
 
 
+    def test_flag_direct_and_resource_filter(self):
+        t = self.book.flag('visa/DMM/34401A/DevttyUSB0', 'ASRL/dev/ttyUSB0::INSTR', ':VOLT:DC?',
+                           {'kind': 'timeout', 'why': 'no response after action', 'elapsed_ms': 10000})
+        self.assertEqual(t['status'], 'open')
+        self.assertEqual(t['kind'], 'timeout')
+        tickets = self.book.tickets(resource='ASRL/dev/ttyUSB0::INSTR')
+        self.assertEqual(len(tickets), 1)
+        self.assertEqual(tickets[0]['resource'], 'ASRL/dev/ttyUSB0::INSTR')
+        self.assertEqual(self.book.tickets(resource='OTHER::INSTR'), [])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -169,12 +169,14 @@ class Tickets:
             self.db.commit()
             return self._ticket(int(ticket_id)) if cur.rowcount else None
 
-    def tickets(self, status=None, device=None, since=0.0, limit=500):
+    def tickets(self, status=None, device=None, since=0.0, limit=500, resource=None):
         sql, args = 'SELECT * FROM tickets WHERE last>=?', [since]
         if status:
             sql, args = sql + ' AND status=?', args + [status]
         if device:
             sql, args = sql + ' AND device=?', args + [device]
+        if resource:
+            sql, args = sql + ' AND resource=?', args + [resource]
         with self.lock:
             if self.db is None:
                 return []

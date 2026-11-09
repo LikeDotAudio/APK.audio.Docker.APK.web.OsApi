@@ -612,6 +612,7 @@ class Run:
         self.allow_outputs = bool(allow_outputs)
         self.clock = clock
         self.sleep = sleep
+        self.is_serial = str((device or {}).get('resource') or '').upper().startswith('ASRL')
         self.commands = gui_commands(frames)
         self.endpoints = (api or {}).get('endpoints') or {}
         self.error_query = str(((self.endpoints.get('get') or {}).get('Get_Error_Queue') or {}).get('scpi')
@@ -767,6 +768,9 @@ class Run:
         self.progress['total'] = 3 + len(gets) + len(sets) + len(dos) + 2
         hung = None
         try:
+            if getattr(self, 'is_serial', False):
+                self.exchange('SYSTem:REMote')
+                self.drain()
             self.t_identity()
             self.t_error_clearing()
             self.outputs_off()
@@ -862,6 +866,7 @@ class Run:
             head = header_of(scpi)
             if not ep or '<' not in scpi or NEVER_RUN.search(scpi) or NEVER_RUN.search(c) or head in self.before:
                 continue
+            self.fresh_try(head)
             got = self.exchange(f'{head}?').get('raw')
             if got is not None:
                 self.before[head] = unquote(got)
@@ -958,6 +963,8 @@ class Run:
             if not ok:
                 self.fail(t, why)
             t['numeric'] = as_number((s.get('got') or '').split(',')[0]) is not None
+            if '*TST' in q.upper():
+                self.sleep(1.0)
             self.errors_clear(t)
             if t['verdict'] == 'pass' and ';' in q:
                 self.credit_stack(t, q, s.get('got'))
@@ -1189,6 +1196,8 @@ class Run:
         t['steps'].append(s)
         if s.get('error'):
             return False, f'{head} {value}: {s["error"]}', None
+        if re.search(r'(^|:)(FUNC(tion)?)$', head, re.I) and str(value).upper() in ('VOLT:AC', 'CURR:AC', 'FREQ', 'PER'):
+            self.sleep(0.5)
         back = self.ask(f'{head}?')
         t['steps'].append(back)
         agreed = same_value(value, back.get('got'), kind)
@@ -1306,6 +1315,8 @@ class Run:
             t['steps'].append(s)
             if s.get('error'):
                 self.fail(t, s['error'])
+            if '*RST' in scpi.upper():
+                self.sleep(1.0)
             self.errors_clear(t, IGNORED, 'understood; nothing was armed for it in this state')
         self.step_done()
 
@@ -1318,6 +1329,8 @@ class Run:
         for head, value in self.restore:
             self.fresh_try(head)
             self.exchange(self.quoted(f'{head} {value}'))
+        if getattr(self, 'is_serial', False):
+            self.exchange('SYSTem:LOCal')
 
     def merge(self):
         """A retry: its tests take the place of the same tests on the previous certificate."""
@@ -1539,6 +1552,9 @@ def certify_command(link, device, api, verb, command, allow_outputs=False, clock
         run.commands = sorted((v, c) for v in ('set', 'rig') for c, ep in (run.endpoints.get(v) or {}).items()
                               if OUTPUT_STATE.search(header_of((ep or {}).get('scpi'))))
     try:
+        if getattr(run, 'is_serial', False):
+            run.exchange('SYSTem:REMote')
+            run.drain()
         if not declared:
             ok, stale = in_step(run, str(device.get('serial') or ''))
             if not ok:
@@ -1885,6 +1901,7 @@ class Book:
         run = self.runs.get(slug)
         if run is not None:
             return {'slug': slug, 'valid': False, 'running': True, 'progress': dict(run.progress),
+                    'tests': [dict(t) for t in run.tests],
                     'why': 'being certified now'}
         cert = self.latest(slug)
         console = self.panels.console(slug) if self.panels is not None else None
@@ -1897,7 +1914,9 @@ class Book:
             return {'slug': slug, 'valid': False, 'why': str(err), 'verdict': (cert or {}).get('verdict')}
         if cert is None:
             return {'slug': slug, 'valid': False, 'why': 'never certified', 'verdict': None}
-        out = {'slug': slug, 'verdict': cert['verdict'], 'ts': cert.get('finished'), 'counts': cert.get('counts')}
+        out = {'slug': slug, 'verdict': cert['verdict'], 'ts': cert.get('finished'), 'counts': cert.get('counts'),
+               'tests': [dict(t) for t in cert.get('tests') or []],
+               'aborted': cert.get('aborted')}
         why = None
         if cert['verdict'] not in UNLOCK:
             why = f"the last certificate {cert['verdict']}"
@@ -1963,6 +1982,7 @@ class Book:
                 run.cert.update({'finished': self.clock(), 'verdict': 'aborted', 'tests': run.tests,
                                  'aborted': f'{type(err).__name__}: {err}'})
                 self.save(run.cert)
+                self.flag(run.cert)
             finally:
                 self.runs.pop(slug, None)
                 if link is not None and hasattr(link, 'close'):
@@ -1978,12 +1998,17 @@ class Book:
         if self.flags is None:
             return
         device = f"visa/{cert.get('family')}/{cert.get('model')}/{cert.get('slug')}"
+        if cert.get('aborted'):
+            self.flags.flag(device, cert.get('resource'), 'CERTIFICATE',
+                            {'kind': 'failed', 'code': 'gui_certificate_aborted',
+                             'why': f"GUI certificate aborted: {cert['aborted']}",
+                             'elapsed_ms': 0})
         for t in cert.get('tests') or []:
-            if t['verdict'] == 'fail':
-                self.flags.flag(device, cert.get('resource'), t.get('scpi') or t['name'],
+            if t.get('verdict') in ('fail', 'failed', 'timeout', 'aborted', 'bad'):
+                self.flags.flag(device, cert.get('resource'), t.get('scpi') or t.get('command') or t.get('name') or 'unknown',
                                 {'kind': 'failed', 'code': 'gui_certificate_failed',
-                                 'why': f"GUI certificate: {t['name']} — {t.get('why', '')}",
-                                 'elapsed_ms': sum(int(s.get('ms') or 0) for s in t['steps'])})
+                                 'why': f"GUI certificate: {t.get('name', 'test')} — {t.get('why', '')}",
+                                 'elapsed_ms': sum(int(s.get('ms') or 0) for s in t.get('steps') or [])})
 
 
 # ── the certificate, as a page ──────────────────────────────────────────────
