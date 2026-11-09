@@ -1572,6 +1572,25 @@ class Book:
                                   (slug,)).fetchone() if self.db is not None else None
         return json.loads(row[0]) if row else None
 
+    def untested(self, slug):
+        """The test GUI for a unit with no certificate yet: what a run would test, none of it
+        tried. Only ever drawn, never saved, so it proves nothing. None if there is no live panel."""
+        try:
+            device, frames, api, _text, _roles = self.inputs(slug)
+        except ValueError:
+            return None
+        endpoints = (api or {}).get('endpoints') or {}
+        commands = gui_commands(frames)
+        tests = []
+        for verb, command in commands:
+            _verb, ep = find_endpoint(endpoints, verb, command)
+            tests.append({'name': command, 'verb': verb, 'command': command,
+                          'scpi': (ep or {}).get('scpi'), 'verdict': UNTESTED, 'steps': []})
+        return {'slug': slug, 'model': device.get('model'), 'family': device.get('type'),
+                'serial': device.get('serial'), 'resource': device.get('resource'),
+                'verdict': UNTESTED, 'counts': {UNTESTED: len(tests)}, 'tests': tests,
+                'gui_commands': [f'{v}:{c}' for v, c in commands]}
+
     def save(self, cert):
         with self.lock:
             self.db.execute('INSERT INTO certificates (slug, ts, verdict, serial, gui_hash, sdk_hash, doc) '
@@ -1786,8 +1805,9 @@ class Book:
 
 
 # ── the certificate, as a page ──────────────────────────────────────────────
+UNTESTED = 'not tested'                                  # Book.untested: drawn, never a stored verdict
 TONE = {'aborted': 'warn', 'pass': 'ok', 'certified': 'ok', 'fail': 'bad', 'failed': 'bad', 'partial': 'warn',
-        'withheld': 'warn', 'not exercised': 'warn', 'n/a': 'na', 'absent': 'na'}
+        'withheld': 'warn', 'not exercised': 'warn', 'n/a': 'na', 'absent': 'na', UNTESTED: 'warn'}
 
 
 def _edit_form(t, key, e):
@@ -1823,10 +1843,11 @@ def render_html(cert):
     e = lambda x: html.escape(str(x if x is not None else '—'))   # noqa: E731
     when = lambda ts: time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ts)) if ts else '—'  # noqa: E731
     live = set(cert.get('gui_commands') or [])
+    untested = cert.get('verdict') == UNTESTED            # nothing to try again yet: only the whole GUI
     rows, helps = [], []
     for t in cert.get('tests') or []:
         key = f"{t.get('verb')}:{t.get('command')}"
-        mine = key in live and t['name'] == t.get('command')
+        mine = key in live and t['name'] == t.get('command') and not untested
         steps = ''.join(
             f"<li><code>{e(s.get('send'))}</code> → {e(s.get('got', s.get('error')))}"
             f"<span class=ms>{e(s.get('ms'))} ms</span></li>" for s in t.get('steps') or [])
@@ -1840,7 +1861,8 @@ def render_html(cert):
         extra += ''.join(f'<div class=note>{e(n)}</div>' for n in t.get('notes') or [])
         if t.get('roles'):
             extra += ''.join(f'<div class=note><b>{e(k)}</b>: {e(v)}</div>' for k, v in t['roles'].items())
-        tips = t.get('help') or advice(t, cert)          # a certificate kept before help was written
+        # `or advice`: a certificate kept before help was written
+        tips = [] if untested else (t.get('help') or advice(t, cert))
         help_ = ''.join(f'<div class=help>💡 {e(h)}</div>' for h in tips)
         if tips and t['verdict'] != 'pass':
             helps.append(f"<li><a href='#t{len(rows)}'>{e(t['name'])}</a> — {e(tips[0])}</li>")
@@ -1920,10 +1942,10 @@ tr.ok .pill {{ color:var(--ok); }} tr.bad .pill, tr.bad .why {{ color:var(--bad)
 </dl></header>
 {helpbox}
 <div class=bar>
-<button type=button class=go id=again>Try again</button>
-<button type=button id=failed>Tick the failed</button>
-<button type=button id=none>Untick all</button>
-<button type=button id=whole>Test the whole GUI again</button>
+<button type=button class=go id=again{' hidden' if untested else ''}>Try again</button>
+<button type=button id=failed{' hidden' if untested else ''}>Tick the failed</button>
+<button type=button id=none{' hidden' if untested else ''}>Untick all</button>
+<button type=button{' class=go' if untested else ''} id=whole>{'Test this GUI' if untested else 'Test the whole GUI again'}</button>
 <label><input type=checkbox id=outputs{' checked' if cert.get('allow_outputs') else ''}> outputs may be switched on — nothing is connected</label>
 <span class=say id=say></span>
 </div>
@@ -1994,6 +2016,9 @@ _PAGE_JS = r"""
   $('#whole').onclick = () => go({});
   picks().forEach(p => p.onchange = count);
   count();
+  // Opened while this unit is already being tested: follow that run, and reload when it ends.
+  fetch(`/api/os/certify?slug=${encodeURIComponent(D.slug)}`, { cache: 'no-store' }).then(r => r.json())
+    .then(st => { if (st.running) { buttons().forEach(b => b.disabled = true); poll(); } }).catch(() => {});
 })();
 """
 

@@ -9,7 +9,8 @@
          … edits: {key: {before, values, min, max}} the person's changes to a test (checked: the GUI's own
                                                    settings only, never a command a certificate would not send)
     GET  /api/os/certify?slug=                     the status, with progress while it runs
-    GET  /api/os/certificate?slug=&as=html|json    the latest certificate (html: the printable page)
+    GET  /api/os/certificate?slug=&as=html|json    the latest certificate (html: the printable page, which is
+                                                   also the test GUI; a live unit never tested opens it too)
 """
 
 
@@ -77,10 +78,14 @@ def get_certificate(self, path, qs):
     book = _book(self)
     if book is None:
         return None
-    cert = book.latest(_arg(qs, 'slug'))
+    slug = _arg(qs, 'slug')
+    cert = book.latest(slug)
+    html = _arg(qs, 'as') == 'html'
+    if cert is None and html:                       # the test GUI opens before there is a certificate
+        cert = book.untested(slug)
     if cert is None:
         return self.send_json({'error': 'never certified'}, 404)
-    if _arg(qs, 'as') != 'html':
+    if not html:
         return self.send_json(cert)
     body = gui_certificate.render_html(cert).encode('utf-8')
     self.send_response(200)

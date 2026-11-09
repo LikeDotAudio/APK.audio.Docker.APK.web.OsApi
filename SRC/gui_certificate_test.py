@@ -359,6 +359,21 @@ class BookTest(unittest.TestCase):
         self.panels.gui = GUI + frames(('get', 'Read_IDN'))
         self.assertEqual(self.book.status('M1_MY123')['why'], 'the GUI changed since it was certified')
 
+    def test_the_test_gui_opens_before_any_certificate_and_proves_nothing(self):
+        self.assertIsNone(self.book.latest('M1_MY123'))
+        self.assertIsNone(self.book.untested('nobody'))
+        cert = self.book.untested('M1_MY123')
+        self.assertEqual(len(cert['tests']), len(gc.gui_commands(GUI)))
+        page = gc.render_html(cert)
+        self.assertIn('>Test this GUI</button>', page)
+        self.assertIn('NOT TESTED', page)
+        self.assertIn('id=again hidden', page, 'nothing to try again yet')
+        self.assertNotIn('class=pick', page)
+        self.assertIsNone(self.book.latest('M1_MY123'), 'drawing it stores nothing')
+        self.assertEqual(self.book.status('M1_MY123')['why'], 'never certified')
+        self.certify(allow_outputs=True)
+        self.assertIn('Test the whole GUI again', gc.render_html(self.book.latest('M1_MY123')))
+
     def test_another_unit_in_the_same_slot_is_locked(self):
         self.certify(allow_outputs=True)
         self.panels.device = dict(DEVICE, serial='SOMEONE-ELSE')
