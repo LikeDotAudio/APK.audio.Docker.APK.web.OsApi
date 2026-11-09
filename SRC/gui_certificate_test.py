@@ -109,7 +109,82 @@ def named(cert, name):
     return next(t for t in cert['tests'] if t['name'] == name)
 
 
+class StackingUnit(FakeUnit):
+    """Answers a stack the way a real unit does: one answer per question, joined by `;`."""
+
+    def ask(self, command, timeout=None):
+        self.sent.append(command)
+        answers = []
+        for part in command.split(';'):
+            out = self.one(part.strip().lstrip(':') if part.strip().startswith(':V') else part.strip())
+            if isinstance(out, dict):
+                return {'command': command, **out, 'elapsed_ms': 3}
+            if out is not None:
+                answers.append(out)
+        return {'command': command, 'raw': ';'.join(answers), 'elapsed_ms': 3} if answers else \
+            {'command': command, 'done': True, 'elapsed_ms': 3}
+
+
+def stack_api(scpi='VOLT?;:OUTP?'):
+    api = json.loads(json.dumps(API))
+    api['endpoints']['get']['Get_Outp'] = {'scpi': 'OUTPut?', 'returns': {'type': 'NR1'}}
+    api['endpoints']['nab'] = {'All': {'scpi': scpi}}
+    return api
+
+
 class GuiCertificateTest(unittest.TestCase):
+    def test_one_spelling_for_one_question(self):
+        self.assertEqual(gc.query_key(':MEASure:VOLTage?'), gc.query_key('MEAS:VOLT?'))
+        self.assertEqual(gc.query_key('STATus:QUEStionable:NTRansition?'), gc.query_key('STAT:QUES:NTR?'))
+        self.assertEqual(gc.query_key('*IDN?'), '*IDN?')
+        self.assertNotEqual(gc.query_key('MEAS:VOLT?'), gc.query_key('MEAS:CURR?'))
+        self.assertNotEqual(gc.query_key('STAT:OPER?'), gc.query_key('STAT:OPER:EVEN?'))
+
+    def test_a_reading_a_widget_only_listens_to_is_tested_too(self):
+        gui = [('f', {'a': {'komand_listen': 'Get_Volt'}, 'b': {'komand_listen': 'All/voltage'},
+                      'c': {'komand_listen': 'Set_Thing/x', 'komand_handler': {'komand_type': 'set', 'command': 'Set_Thing'}}})]
+        self.assertEqual(gc.gui_commands(gui), [('nab', 'All'), ('nab', 'Get_Volt'), ('set', 'Set_Thing')])
+
+    def test_a_listened_command_the_sdk_has_as_an_action_is_never_sent(self):
+        unit = FakeUnit()
+        gui = [('f', {'a': {'komand_listen': 'Reset_Device'}})]
+        cert = run(unit, gui=gui, roles=())
+        self.assertEqual(named(cert, 'Reset_Device')['verdict'], 'not exercised')
+        self.assertNotIn('*RST', unit.sent)
+
+    def test_a_big_nab_that_passes_qualifies_every_command_in_it(self):
+        unit = StackingUnit()
+        gui = frames(('get', 'Get_Volt'), ('nab', 'All'))
+        cert = run(unit, gui=gui, api=stack_api(), roles=())
+        self.assertEqual(named(cert, 'All')['verdict'], 'pass')
+        self.assertEqual(named(cert, 'Get_Volt')['verdict'], 'pass')
+        self.assertEqual(named(cert, 'Get_Volt')['answer'], '1.0')
+        self.assertIn('qualified by All', named(cert, 'Get_Volt')['what'])
+        self.assertNotIn('VOLT?', unit.sent, 'what the stack proved is not asked again')
+        self.assertEqual([c['command'] for c in named(cert, 'All')['covers']], ['Get_Outp', 'Get_Volt'],
+                         'a command the GUI does not name is qualified as well')
+
+    def test_a_nab_that_fails_qualifies_nothing_and_its_commands_are_asked_alone(self):
+        unit = StackingUnit()
+        gui = frames(('get', 'Get_Volt'), ('nab', 'All'))
+        cert = run(unit, gui=gui, api=stack_api('VOLT?;:NOPE?'), roles=())
+        self.assertNotEqual(named(cert, 'All')['verdict'], 'pass')
+        self.assertNotIn('covers', named(cert, 'All'))
+        self.assertIn('VOLT?', unit.sent)
+        self.assertEqual(named(cert, 'Get_Volt')['verdict'], 'pass')
+
+    def test_an_answer_the_sdk_would_refuse_is_not_qualified(self):
+        api = stack_api()
+        api['endpoints']['get']['Get_Volt']['returns'] = {'type': 'BOOL'}
+        unit = StackingUnit()
+        cert = run(unit, gui=frames(('get', 'Get_Volt'), ('nab', 'All')), api=api, roles=())
+        self.assertIn('VOLT?', unit.sent, 'so it is asked alone')
+
+    def test_a_relative_question_is_not_guessed_at(self):
+        self.assertEqual(sorted(gc.stack_answers('MEAS:VOLT?;CURR?', '1;2')), [gc.query_key('MEAS:VOLT?')])
+        self.assertEqual(gc.stack_answers('VOLT?;:CURR?', '1'), {}, 'answers that do not line up prove nothing')
+        self.assertEqual(sorted(gc.stack_answers(':MEAS:SOUR CHAN1;:MEAS:VPP?', '5')), [gc.query_key('MEAS:VPP?')])
+
     def test_reads_only_the_commands_the_gui_drives(self):
         self.assertEqual(gc.gui_commands(GUI), [('do', 'Reset_Device'), ('get', 'Get_Volt'), ('set', 'Set_Func'),
                                                 ('set', 'Set_Outp'), ('set', 'Set_Volt')])
