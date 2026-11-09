@@ -266,6 +266,7 @@ class GuiCertificateTest(unittest.TestCase):
         run_.cert, run_.roles = {}, ['source', 'metering']
         run_.step_done = lambda: None
         run_.progress = {'done': 0, 'total': 0, 'now': ''}
+        run_.link = None
         run_.tests = [
             {'name': 'Stat', 'command': 'Stat', 'verb': 'get', 'scpi': 'STAT:OPER?', 'numeric': True, 'verdict': 'pass', 'steps': []},
             {'name': 'Cal', 'command': 'Cal', 'verb': 'get', 'scpi': 'CALibrate:STATe?', 'numeric': True, 'verdict': 'pass', 'steps': []},
