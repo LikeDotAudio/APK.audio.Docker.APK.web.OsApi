@@ -1646,6 +1646,22 @@ class Book:
         endpoints = (api or {}).get('endpoints') or {}
         return {f'{v}:{c}': (find_endpoint(endpoints, v, c)[1] or {}).get('scpi') for v, c in gui_commands(frames)}
 
+    def certified(self, slug):
+        """[command] whose latest result on this unit is a pass: a Certify try (or the same
+        model's, as `record` shares them) or the latest certificate, whichever is newer."""
+        console = self.panels.console(slug) if self.panels is not None else None
+        if console is None:
+            return []
+        device = console[0]
+        latest = {c: (r.get('ts') or 0, r.get('last')) for c, r in
+                  self.record(device.get('serial'), device.get('model'), device.get('resource')).items()}
+        cert = self.latest(slug) or {}
+        for t in cert.get('tests') or []:
+            command = t.get('command')
+            if t.get('name') == command and (cert.get('finished') or 0) >= latest.get(command, (0,))[0]:
+                latest[command] = (cert.get('finished') or 0, t.get('verdict'))
+        return sorted(c for c, (_ts, verdict) in latest.items() if verdict == 'pass')
+
     def save(self, cert):
         with self.lock:
             self.db.execute('INSERT INTO certificates (slug, ts, verdict, serial, gui_hash, sdk_hash, doc) '

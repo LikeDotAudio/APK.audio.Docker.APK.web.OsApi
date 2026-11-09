@@ -440,6 +440,15 @@ class BookTest(unittest.TestCase):
         self.assertEqual(len(gc.score(partly)['pending']), len(rest) - 1)
         self.assertEqual(gc.score(partly)['by'].get('timeout'), 1, 'what happened is kept')
 
+    def test_certified_lists_only_what_last_passed(self):
+        self.assertEqual(self.book.certified('M1_MY123'), [])
+        self.assertEqual(self.book.certified('nobody'), [])
+        self.certify(allow_outputs=True)
+        done = self.book.certified('M1_MY123')
+        self.assertIn('Get_Volt', done)
+        cert = self.stopped_run(1)
+        self.assertNotIn(cert['tests'][0]['command'], self.book.certified('M1_MY123'), 'hung is not certified')
+
     def test_another_unit_in_the_same_slot_is_locked(self):
         self.certify(allow_outputs=True)
         self.panels.device = dict(DEVICE, serial='SOMEONE-ELSE')

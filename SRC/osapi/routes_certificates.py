@@ -45,8 +45,12 @@ def get_certificates(self, path, qs):
     panels = book.panels
     with panels.lock:
         slugs = sorted(k for k, d in panels.devices.items() if gui_certificate.is_instrument(d))
+    certificates = {slug: book.status(slug) for slug in slugs}
+    for slug, status in certificates.items():
+        if status.get('verdict') != 'declared':     # a listen-only unit has nothing to certify
+            status['certified'] = book.certified(slug)
     return self.send_json({'unlock': list(gui_certificate.UNLOCK), 'valid_days': gui_certificate.VALID_DAYS,
-                           'certificates': {slug: book.status(slug) for slug in slugs}})
+                           'certificates': certificates})
 
 
 @POST.route('/api/os/certify', '/api/certify')
