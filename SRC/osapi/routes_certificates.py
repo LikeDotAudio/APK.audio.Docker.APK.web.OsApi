@@ -87,6 +87,7 @@ def get_certificate(self, path, qs):
         return self.send_json({'error': 'never certified'}, 404)
     if not html:
         return self.send_json(cert)
+    cert['scpi_of'] = book.scpi_of(slug)            # for the commands a stopped run never reached
     body = gui_certificate.render_html(cert).encode('utf-8')
     self.send_response(200)
     self.send_header('Content-Type', 'text/html; charset=utf-8')

@@ -1259,6 +1259,9 @@ class Run:
             'source': [x['command'] for x in passed if x.get('range_from')],
             'monitoring': [x['command'] for x in passed if x['verb'] in ('get', 'nab')],
         }
+        # A role its command never reached is unproven, not failed.
+        now = score(dict(self.cert, tests=self.tests))
+        unfinished = now['pending'] or now['by'].get('timeout')
         t['roles'] = {}
         for role in self.roles:
             if role == 'inputs':
@@ -1269,7 +1272,10 @@ class Run:
                 t['roles'][role] = 'backed by ' + ', '.join(proof[:6])
             else:
                 t['roles'][role] = 'NOT backed by any passing command'
-                self.fail(t, f'role {role}: no passing command backs it')
+                if unfinished:
+                    t['verdict'], t['why'] = 'not exercised', f'role {role}: not proven yet, the run is not finished'
+                else:
+                    self.fail(t, f'role {role}: no passing command backs it')
         if not self.roles:
             t['verdict'], t['why'] = 'n/a', 'the family declares no roles'
         self.step_done()
@@ -1287,7 +1293,8 @@ class Run:
         self.cert['counts'] = counts
         if counts.get('fail'):
             self.cert['verdict'] = 'failed'
-        elif counts.get('not exercised') or counts.get('withheld'):
+        elif counts.get('not exercised') or counts.get('withheld') or counts.get('timeout') \
+                or score(self.cert)['pending']:      # finishing a stopped run part way is not finished
             self.cert['verdict'] = 'partial'
         else:
             self.cert['verdict'] = 'certified'
@@ -1630,6 +1637,15 @@ class Book:
                 'verdict': UNTESTED, 'counts': {UNTESTED: len(tests)}, 'tests': tests,
                 'gui_commands': [f'{v}:{c}' for v, c in commands]}
 
+    def scpi_of(self, slug):
+        """{verb:command: scpi} for the commands this unit's GUI drives; {} if it is not live."""
+        try:
+            _device, frames, api, _text, _roles = self.inputs(slug)
+        except ValueError:
+            return {}
+        endpoints = (api or {}).get('endpoints') or {}
+        return {f'{v}:{c}': (find_endpoint(endpoints, v, c)[1] or {}).get('scpi') for v, c in gui_commands(frames)}
+
     def save(self, cert):
         with self.lock:
             self.db.execute('INSERT INTO certificates (slug, ts, verdict, serial, gui_hash, sdk_hash, doc) '
@@ -1793,8 +1809,8 @@ class Book:
             return None, err
         if retry or clean:
             previous = self.latest(slug)
-            if previous is None or previous.get('verdict') == 'aborted':
-                return None, 'there is no finished certificate to try again: test the whole GUI'
+            if previous is None:                 # a stopped run's answers stand: it can be finished
+                return None, 'there is no certificate to try again: test the whole GUI'
             if str(previous.get('serial') or '') != str(device.get('serial') or '') \
                     or previous.get('gui_hash') != gui_hash(commands) \
                     or previous.get('sdk_hash') != hashlib.sha256(text.encode()).hexdigest()[:16]:
@@ -1817,6 +1833,7 @@ class Book:
                 self.flag(cert)
             except Exception as err:             # noqa: BLE001 — a run that could not finish says so
                 # Not `failed`: nothing about the unit was proven either way.
+                run.merge()                      # a stopped retry keeps what was already proven
                 run.cert.update({'finished': self.clock(), 'verdict': 'aborted', 'tests': run.tests,
                                  'aborted': f'{type(err).__name__}: {err}'})
                 self.save(run.cert)
@@ -1846,7 +1863,22 @@ class Book:
 # ── the certificate, as a page ──────────────────────────────────────────────
 UNTESTED = 'not tested'                                  # Book.untested: drawn, never a stored verdict
 TONE = {'aborted': 'warn', 'pass': 'ok', 'certified': 'ok', 'fail': 'bad', 'failed': 'bad', 'partial': 'warn',
-        'withheld': 'warn', 'not exercised': 'warn', 'n/a': 'na', 'absent': 'na', UNTESTED: 'warn'}
+        'withheld': 'warn', 'not exercised': 'warn', 'n/a': 'na', 'absent': 'na', UNTESTED: 'warn', 'timeout': 'bad'}
+
+
+def score(cert):
+    """How far a certificate got, counted over the commands the GUI drives: {passed, total, by
+    (verdict: n), pending (keys with no result)}. A stopped run has no counts, so it is worked
+    out from its tests."""
+    live = list(cert.get('gui_commands') or [])
+    results = {f"{t.get('verb')}:{t.get('command')}": t['verdict']
+               for t in (cert.get('tests') or []) if t.get('name') == t.get('command')}
+    by = {}
+    for key in live:
+        if key in results:
+            by[results[key]] = by.get(results[key], 0) + 1
+    return {'passed': by.get('pass', 0), 'total': len(live), 'by': by,
+            'pending': [key for key in live if key not in results]}
 
 
 def _edit_form(t, key, e):
@@ -1908,7 +1940,7 @@ def render_html(cert):
         tags = (' <span class=tag>tried again</span>' if t.get('retried') else '') + \
                (' <span class=tag>edited</span>' if t.get('edits') else '')
         tick = (f"<label class=tick><input type=checkbox class=pick value='{e(key)}'"
-                f"{' checked' if t['verdict'] == 'fail' else ''}> again</label>") if mine else ''
+                f"{' checked' if t['verdict'] in ('fail', 'timeout') else ''}> again</label>") if mine else ''
         rows.append(
             f"<tr id=t{len(rows)} class={TONE.get(t['verdict'], 'na')}><td><span class=pill>{e(t['verdict'])}</span>{tick}</td>"
             f"<td><b>{e(t['name'])}</b>{tags}<div class=sub>{e(t.get('verb'))} · <code>{e(t.get('scpi'))}</code></div>"
@@ -1916,9 +1948,38 @@ def render_html(cert):
             f"{'<div class=why>' + e(t['why']) + '</div>' if t.get('why') else ''}{help_}"
             f"{_edit_form(t, key, e) if mine else ''}</td>"
             f"<td><ul>{steps}</ul></td></tr>")
-    counts = ' · '.join(f'{v} {k}' for k, v in sorted((cert.get('counts') or {}).items()))
+    # What it never reached: a stopped run's remaining commands, ticked to finish them.
+    points = score(cert)
+    scpis = cert.get('scpi_of') or {}
+    for key in points['pending']:
+        verb, _, command = key.partition(':')
+        rows.append(
+            f"<tr id=t{len(rows)} class=warn><td><span class=pill>{e(UNTESTED)}</span><label class=tick>"
+            f"<input type=checkbox class=pick value='{e(key)}' checked> run</label></td>"
+            f"<td><b>{e(command)}</b><div class=sub>{e(verb)} · <code>{e(scpis.get(key))}</code></div>"
+            f"<div class=sub>the run stopped before it got here</div></td><td></td></tr>")
+    tally = dict(points['by'])
+    if points['pending']:
+        tally[UNTESTED] = len(points['pending'])
+    counts = ' · '.join(f'{v} {k}' for k, v in sorted(tally.items()))
+    percent = round(100 * points['passed'] / points['total']) if points['total'] else 0
     verdict = cert.get('verdict', '—')
+    stopped = ''
+    if cert.get('aborted'):
+        hung = cert.get('hung') or {}
+        where = (f"It stopped at <b>{e(hung.get('test'))}</b>: {e(hung.get('why'))}."
+                 if hung else f"It stopped: {e(cert['aborted'])}.")
+        left = (f"<b>{len(points['pending'])} command(s) were never tested.</b> They are listed at the end and "
+                f"ticked; press <b>Finish the test</b> to run only those. " if points['pending'] else '')
+        back = (f"<p><b>Its settings may not all be back as they were:</b> {e(cert['put_back'])}</p>"
+                if cert.get('put_back') else '')
+        stopped = (f"<section class=helpbox><h2>Why it stopped</h2><p>{where} A run stops at the first silence "
+                   f"rather than keep asking a unit that may be hung, so this says nothing against the commands "
+                   f"it never reached, and the answers before it stand.</p><p>{left}Silence is often a busy bench "
+                   f"rather than a faulty unit: another run or panel on the same gateway, or the unit still "
+                   f"working. Try it again before suspecting the unit.</p>{back}</section>")
     data = json.dumps({'slug': cert.get('slug'), 'setups': cert.get('setups') or {},
+                       'again': 'Finish the test' if points['pending'] else 'Try again',
                        'allow_outputs': bool(cert.get('allow_outputs'))}).replace('</', '<\\/')
     retry = cert.get('retry')
     retried = (f"<dt>Tried again</dt><dd>{e(len(retry.get('tests') or []))} test(s) on {when(cert.get('finished'))}, "
@@ -1940,6 +2001,7 @@ main {{ max-width:1100px; margin:0 auto; }}
 header, .helpbox {{ border:2px solid var(--line); border-radius:10px; padding:20px; background:var(--card); }}
 .helpbox {{ margin-top:14px; background:var(--tip); }} .helpbox h2 {{ margin:0 0 6px; font-size:17px; }}
 h1 {{ margin:0 0 4px; font-size:22px; }} .seal {{ float:right; font-size:20px; font-weight:700; padding:6px 14px; border-radius:8px; border:2px solid; }}
+.score {{ float:right; clear:right; margin-top:8px; text-align:right; font-size:13px; color:var(--mute); }} .score b {{ display:block; font-size:24px; color:var(--ink); }}
 .seal.ok {{ color:var(--ok); }} .seal.bad {{ color:var(--bad); }} .seal.warn {{ color:var(--warn); }}
 dl {{ display:grid; grid-template-columns:max-content 1fr; gap:4px 16px; margin:14px 0 0; }} dt {{ color:var(--mute); }} dd {{ margin:0; overflow-wrap:anywhere; }}
 .bar {{ position:sticky; top:0; z-index:2; display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; margin-top:14px; padding:10px 12px; background:var(--card); border:1px solid var(--line); border-radius:8px; }}
@@ -1966,6 +2028,7 @@ tr.ok .pill {{ color:var(--ok); }} tr.bad .pill, tr.bad .why {{ color:var(--bad)
 @media print {{ body {{ background:#fff; color:#000; }} .bar, .tick, details.edit, .helpbox p {{ display:none; }} }}
 </style></head><body><main>
 <header><span class="seal {TONE.get(verdict, 'na')}">{e(verdict).upper()}</span>
+<div class=score><b>{points['passed']} / {points['total']}</b>{percent}% of its commands pass</div>
 <h1>GUI Certificate — {e(cert.get('model'))} <small>{e(cert.get('family'))}</small></h1>
 <div class=sub>Every command this unit's GUI drives, tested on this unit.</div>
 <dl>
@@ -1979,6 +2042,7 @@ tr.ok .pill {{ color:var(--ok); }} tr.bad .pill, tr.bad .why {{ color:var(--bad)
 <dt>Outputs</dt><dd>{'allowed to switch on' if cert.get('allow_outputs') else 'kept off; switching on withheld'}</dd>
 {'<dt>Aborted</dt><dd>' + e(cert['aborted']) + '</dd>' if cert.get('aborted') else ''}
 </dl></header>
+{stopped}
 {helpbox}
 <div class=bar>
 <button type=button class=go id=again{' hidden' if untested else ''}>Try again</button>
@@ -2001,7 +2065,7 @@ _PAGE_JS = r"""
   const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
   const say = (t) => { $('#say').textContent = t; };
   const picks = () => $$('.pick');
-  const count = () => { const n = picks().filter(p => p.checked).length; $('#again').textContent = n ? `Try again (${n})` : 'Try again'; $('#again').disabled = !n; };
+  const count = () => { const n = picks().filter(p => p.checked).length; $('#again').textContent = n ? `${D.again} (${n})` : D.again; $('#again').disabled = !n; };
   // the setting adder: the GUI's own enum settings, and their values
   for (const d of $$('details.edit')) {
     const head = $('select[name=head]', d), value = $('select[name=value]', d), box = $('textarea[name=before]', d);

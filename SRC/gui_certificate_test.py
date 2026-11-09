@@ -405,6 +405,41 @@ class BookTest(unittest.TestCase):
         self.certify(allow_outputs=True)
         self.assertIn('Test the whole GUI again', gc.render_html(self.book.latest('M1_MY123')))
 
+    def stopped_run(self, reach):
+        """A run that went silent `reach` commands in, saved as the book saves one."""
+        cert = self.book.untested('M1_MY123')
+        tests = [dict(t, verdict='pass') for t in cert['tests'][:reach]]
+        tests[-1].update(verdict='timeout', why='no reply to X? within 15 s — hung')
+        self.certify(allow_outputs=True)
+        real = self.book.latest('M1_MY123')
+        real.update(verdict='aborted', tests=tests, counts=None,
+                    aborted='TryTimeout: hung', hung={'test': tests[-1]['name'], 'why': tests[-1]['why']})
+        self.book.db.execute('DELETE FROM certificates')
+        self.book.save(real)
+        return real
+
+    def test_a_stopped_run_says_why_scores_and_lists_what_it_never_reached(self):
+        cert = self.stopped_run(2)
+        points = gc.score(cert)
+        self.assertEqual((points['passed'], points['total']), (1, len(cert['gui_commands'])))
+        self.assertEqual(len(points['pending']), len(cert['gui_commands']) - 2)
+        page = gc.render_html(dict(cert, scpi_of=self.book.scpi_of('M1_MY123')))
+        self.assertIn('Why it stopped', page)
+        self.assertIn('no reply to X? within 15 s', page)
+        self.assertIn(f"1 / {points['total']}", page)
+        for key in points['pending']:
+            self.assertIn(f"value='{key}' checked", page, 'ticked to finish')
+        self.assertIn('Finish the test', page)
+
+    def test_finishing_a_stopped_run_runs_only_the_rest_and_keeps_the_answers(self):
+        cert = self.stopped_run(2)
+        rest = gc.score(cert)['pending']
+        self.certify(allow_outputs=True, retry=rest[:1])
+        partly = self.book.latest('M1_MY123')
+        self.assertEqual(partly['verdict'], 'partial', 'still commands left, and one hung')
+        self.assertEqual(len(gc.score(partly)['pending']), len(rest) - 1)
+        self.assertEqual(gc.score(partly)['by'].get('timeout'), 1, 'what happened is kept')
+
     def test_another_unit_in_the_same_slot_is_locked(self):
         self.certify(allow_outputs=True)
         self.panels.device = dict(DEVICE, serial='SOMEONE-ELSE')
