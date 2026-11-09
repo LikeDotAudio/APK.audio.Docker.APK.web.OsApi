@@ -904,6 +904,43 @@ class Run:
             self.errors_clear(t)
         self.step_done()
 
+    def t_stack(self, t, scpi, arg):
+        """A rig of plain settings (`AM:INT:FUNC <shape>;AM:INT:FREQ <freq>`): each is read, the
+        unit's own values go back through the rig as one line, and each must read the same with
+        the error queue at 0. Nothing moves, so no output is touched. False when the rig is not
+        that shape or a setting cannot be read: nothing has been written."""
+        parts = []
+        for part in scpi.split(';'):
+            head, _, value = part.strip().partition(' ')
+            if not (value.startswith('<') and value.endswith('>') and value.count('<') == 1):
+                return False
+            parts.append((head, value[1:-1]))
+        params = arg.get('parameters') or {}
+        kinds, read = {}, {}
+        for head, name in parts:
+            step = self.ask(f'{head}?')
+            t['steps'].append(step)
+            if step.get('got') is None:
+                t['why'] = f"{head}? cannot be read, so its value cannot be written back"
+                self.drain()
+                return False
+            read[head] = unquote(step['got'])
+            kinds[head] = str((params.get(name) or {}).get('kind') or 'unknown')
+        line = ';'.join(f'{head} {read[head]}' for head, _name in parts)
+        step = self.ask(line)
+        t['steps'].append(step)
+        if step.get('error') and not str(step['error']).startswith('no reply'):
+            self.fail(t, step['error'])
+        for head, _name in parts:
+            back = self.ask(f'{head}?')
+            t['steps'].append(back)
+            if not same_value(read[head], back.get('got'), kinds[head]):
+                self.fail(t, f"{head} read {read[head]}, then {back.get('got', back.get('error'))} after the rig")
+        self.errors_clear(t)
+        if t['verdict'] == 'pass':
+            t.setdefault('notes', []).append("its settings' own values, written back through the rig")
+        return True
+
     def t_set(self, verb, command):
         v, ep = find_endpoint(self.endpoints, verb, command)
         arg = (ep or {}).get('arg') or {}
@@ -917,8 +954,10 @@ class Run:
         if NEVER_RUN.search(scpi) or NEVER_RUN.search(command):
             t['verdict'], t['why'] = 'withheld', 'never set by a certificate (calibration, security, comms, files, memory)'
             return self.step_done()
+        if ';' in scpi and self.t_stack(t, scpi, arg):
+            return self.step_done()
         if ';' in scpi or scpi.count('<') > 1 or kind == 'multi':
-            t['verdict'], t['why'] = 'not exercised', 'sets several values in one command'
+            t['verdict'], t['why'] = 'not exercised', t.get('why') or 'sets several values in one command'
             return self.step_done()
         if kind == 'none' or '<' not in scpi:
             t['verdict'], t['why'] = 'not exercised', 'the SDK names no value for it to take'

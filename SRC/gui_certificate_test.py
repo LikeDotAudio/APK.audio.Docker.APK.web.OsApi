@@ -329,6 +329,37 @@ class FakePanels:
         return (self.device, self.gui) if key == 'M1_MY123' else None
 
 
+class StackedRigTest(unittest.TestCase):
+    API = {'endpoints': {'rig': {
+        'Setup': {'scpi': 'VOLT <volts>;BEEP <beep>', 'args': ['volts', 'beep'],
+                  'arg': {'kind': 'multi', 'parameters': {'volts': {'kind': 'numeric'}, 'beep': {'kind': 'bool'}}}},
+        'Apply': {'scpi': 'APPL:SIN <f>, <a>', 'args': ['f', 'a'], 'arg': {'kind': 'multi'}},
+        'Bad': {'scpi': 'NOPE <x>;VOLT <volts>', 'args': ['x', 'volts'], 'arg': {'kind': 'multi'}}}}}
+
+    def verdict(self, command):
+        unit = FakeUnit()
+        unit.limits = {}
+        cert = run(unit, gui=frames(('rig', command)), api=self.API, roles=(), allow_outputs=False)
+        return named(cert, command), unit
+
+    def test_a_rig_of_settings_writes_their_own_values_back(self):
+        t, unit = self.verdict('Setup')
+        self.assertEqual(t['verdict'], 'pass', t.get('why'))
+        self.assertEqual(unit.state['VOLT'], '1.0')
+        self.assertTrue(any(s == 'VOLT 1.0;BEEP 1' for s in unit.sent), unit.sent)
+
+    def test_an_apply_is_not_sent(self):
+        t, unit = self.verdict('Apply')
+        self.assertEqual(t['verdict'], 'not exercised')
+        self.assertFalse(any(s.startswith('APPL') and not s.endswith('?') for s in unit.sent), 'it switches the output on')
+
+    def test_a_setting_that_cannot_be_read_writes_nothing(self):
+        t, unit = self.verdict('Bad')
+        self.assertEqual(t['verdict'], 'not exercised')
+        self.assertIn('cannot be read', t['why'])
+        self.assertFalse(any(s.startswith('NOPE ') or s.startswith('VOLT ') for s in unit.sent), unit.sent)
+
+
 class BookTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
