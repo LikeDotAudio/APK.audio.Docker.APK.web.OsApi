@@ -189,6 +189,17 @@ class GuiCertificateTest(unittest.TestCase):
         self.assertEqual(named(cert, 'Calibrate')['verdict'], 'withheld')
         self.assertNotIn(':CAL:ALL', unit.sent)
 
+    def test_only_never_sent_commands_left_is_qualified_and_valid(self):
+        cert = run(FakeUnit(), gui=GUI + frames(('do', 'Calibrate')), allow_outputs=True)
+        self.assertEqual(named(cert, 'Calibrate')['verdict'], 'withheld')
+        self.assertEqual(cert['verdict'], 'qualified', [(t['name'], t['verdict'], t.get('why')) for t in cert['tests']])
+        self.assertIn('qualified', gc.UNLOCK)
+        self.assertEqual(gc.TONE['qualified'], 'ok')
+
+    def test_an_output_left_off_is_still_only_partial_beside_never_sent_commands(self):
+        cert = run(FakeUnit(), gui=GUI + frames(('do', 'Calibrate')))
+        self.assertEqual(cert['verdict'], 'partial')
+
     def test_only_status_trigger_and_reset_actions_are_ever_run(self):
         unit = FakeUnit()
         gui = GUI + frames(('do', 'Sanitize'), ('do', 'Lan_Restart'), ('do', 'Beep'), ('set', 'Set_Lan_Ip'))

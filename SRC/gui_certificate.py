@@ -48,7 +48,9 @@ VERDICT. `certified` — every test passed (a test the unit answered -241 "Hardw
 missing" is `absent`: an option not fitted, settled, not counted against it). `partial` — nothing failed, but some
 command could not be exercised or was withheld (said which, and why). WITHHELD IS NOT
 A FAILURE: nothing was sent, so nothing can have gone wrong, and a command a certificate
-never sends is out of the score as well. `failed`
+never sends is out of the score as well. `qualified` — everything a certificate may
+send passed, and all that is left is what it never sends: said plainly, because those
+commands stay unproven and keep their red X. `failed`
 — a test failed; each failure is also a red-flag ticket (red_flags.py). A
 certificate is VALID while the unit's serial, the GUI's command list
 (`gui_hash`) and the SDK file (`sdk_hash`) are what they were, and for
@@ -85,7 +87,7 @@ def _setting(key, fallback):
 DATABASE = _setting('database', '/data/captures/certificates.sqlite')
 FALLBACK_DATABASE = os.path.join(os.path.expanduser('~'), '.cache', 'apkaudio', 'certificates.sqlite')
 VALID_DAYS = float(_setting('valid_days', '30'))
-UNLOCK = tuple(v.strip() for v in _setting('unlock', 'certified, partial').split(',') if v.strip())
+UNLOCK = tuple(v.strip() for v in _setting('unlock', 'certified, qualified, partial').split(',') if v.strip())
 REPLY_TIMEOUT_S = float(_setting('reply_timeout_s', '40'))
 MAX_ENUM_VALUES = int(_setting('max_enum_values', '16'))
 # NEVER SENT, set or action: anything that changes the unit beyond its measurement
@@ -1303,9 +1305,13 @@ class Run:
         self.cert['counts'] = counts
         if counts.get('fail'):
             self.cert['verdict'] = 'failed'
-        elif counts.get('not exercised') or counts.get('withheld') or counts.get('timeout') \
-                or score(self.cert)['pending']:      # finishing a stopped run part way is not finished
+        elif counts.get('not exercised') or counts.get('timeout') or score(self.cert)['pending'] \
+                or any(t['verdict'] == 'withheld' and 'energise' in str(t.get('why') or '') for t in self.tests):
+            # Finishing a stopped run part way is not finished, and an output left off could
+            # still be proven by ticking "nothing is connected".
             self.cert['verdict'] = 'partial'
+        elif counts.get('withheld'):
+            self.cert['verdict'] = 'qualified'
         else:
             self.cert['verdict'] = 'certified'
 
@@ -1888,7 +1894,7 @@ class Book:
 
 # ── the certificate, as a page ──────────────────────────────────────────────
 UNTESTED = 'not tested'                                  # Book.untested: drawn, never a stored verdict
-TONE = {'aborted': 'warn', 'pass': 'ok', 'certified': 'ok', 'fail': 'bad', 'failed': 'bad', 'partial': 'warn',
+TONE = {'aborted': 'warn', 'pass': 'ok', 'certified': 'ok', 'qualified': 'ok', 'fail': 'bad', 'failed': 'bad', 'partial': 'warn',
         'withheld': 'warn', 'not exercised': 'warn', 'n/a': 'na', 'absent': 'na', UNTESTED: 'warn', 'timeout': 'bad'}
 
 
