@@ -252,6 +252,35 @@ class GuiCertificateTest(unittest.TestCase):
         unit.ask = ask
         self.assertEqual(named(run(unit, allow_outputs=True), 'Get_Volt')['verdict'], 'pass')
 
+    def test_withheld_is_not_a_failure_and_is_out_of_the_score(self):
+        cert = {'gui_commands': ['get:A', 'do:Cal', 'set:Out', 'get:Opt'], 'tests': [
+            {'name': 'A', 'command': 'A', 'verb': 'get', 'verdict': 'pass'},
+            {'name': 'Cal', 'command': 'Cal', 'verb': 'do', 'verdict': 'withheld', 'why': 'never run by a certificate'},
+            {'name': 'Out', 'command': 'Out', 'verb': 'set', 'verdict': 'withheld', 'why': 'ON withheld: it would energise the output'},
+            {'name': 'Opt', 'command': 'Opt', 'verb': 'get', 'verdict': 'absent', 'why': '-241'}]}
+        points = gc.score(cert)
+        self.assertEqual((points['passed'], points['total'], points['settled']), (1, 2, 2))
+
+    def test_a_setting_that_passed_proves_a_source_and_a_status_register_does_not(self):
+        run_ = gc.Run.__new__(gc.Run)
+        run_.cert, run_.roles = {}, ['source', 'metering']
+        run_.step_done = lambda: None
+        run_.progress = {'done': 0, 'total': 0, 'now': ''}
+        run_.tests = [
+            {'name': 'Stat', 'command': 'Stat', 'verb': 'get', 'scpi': 'STAT:OPER?', 'numeric': True, 'verdict': 'pass', 'steps': []},
+            {'name': 'Cal', 'command': 'Cal', 'verb': 'get', 'scpi': 'CALibrate:STATe?', 'numeric': True, 'verdict': 'pass', 'steps': []},
+            {'name': 'Stat_Set', 'command': 'Stat_Set', 'verb': 'set', 'scpi': 'STAT:OPER:ENAB <v>', 'verdict': 'pass', 'steps': []}]
+        run_.t_roles()
+        self.assertIn('NOT backed', run_.tests[-1]['roles']['source'])
+        self.assertIn('NOT backed', run_.tests[-1]['roles']['metering'])
+        run_.tests = run_.tests[:3] + [
+            {'name': 'Set_Levels', 'command': 'Set_Levels', 'verb': 'rig', 'scpi': 'VOLT <v>;:CURR <c>', 'verdict': 'pass', 'steps': []},
+            {'name': 'module_settings', 'command': 'module_settings', 'verb': 'nab', 'scpi': 'VOLT?;:MEAS:VOLT?', 'verdict': 'pass', 'steps': []}]
+        run_.t_roles()
+        self.assertEqual(run_.tests[-1]['verdict'], 'pass')
+        self.assertIn('Set_Levels', run_.tests[-1]['roles']['source'])
+        self.assertIn('module_settings', run_.tests[-1]['roles']['metering'])
+
     def test_common_commands_do_not_prove_a_role(self):
         api = json.loads(json.dumps(API))
         api['endpoints']['get']['Get_Opc'] = {'scpi': '*OPC?', 'returns': {'type': 'NR1'}}

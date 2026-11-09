@@ -46,7 +46,9 @@ back after. Switching one ON is withheld unless the run says `allow_outputs`
 
 VERDICT. `certified` — every test passed (a test the unit answered -241 "Hardware
 missing" is `absent`: an option not fitted, settled, not counted against it). `partial` — nothing failed, but some
-command could not be exercised or was withheld (said which, and why). `failed`
+command could not be exercised or was withheld (said which, and why). WITHHELD IS NOT
+A FAILURE: nothing was sent, so nothing can have gone wrong, and a command a certificate
+never sends is out of the score as well. `failed`
 — a test failed; each failure is also a red-flag ticket (red_flags.py). A
 certificate is VALID while the unit's serial, the GUI's command list
 (`gui_hash`) and the SDK file (`sdk_hash`) are what they were, and for
@@ -407,7 +409,11 @@ def advice(t, cert=None):
         if 'energise' in why:
             out.append('Tick "outputs may be switched on — nothing is connected" and try it again.')
         else:
-            out.append('A certificate never sends this (by design: it could change the unit for good). It cannot be edited in.')
+            out.append('Not a failure: this was never sent. ' + (
+                'A certificate only takes the actions on its short list, and this is not one of them.'
+                if 'action' in why else
+                'A certificate never sends this by design, because it could change the unit for good.')
+                + ' It cannot be edited in.')
     elif verdict == 'not exercised':
         if 'arguments' in why or 'names no value' in why or 'range' in why:
             out.append('Edit the test and give it the values to try, then try it again.')
@@ -1201,7 +1207,7 @@ class Run:
         elif NEVER_RUN.search(scpi) or NEVER_RUN.search(command):
             t['verdict'], t['why'] = 'withheld', 'never run by a certificate (calibration, security, comms, files, memory)'
         elif not RUN_ACTIONS.match(scpi):
-            t['verdict'], t['why'] = 'withheld', 'an action a certificate does not take: only status, trigger and reset are run'
+            t['verdict'], t['why'] = 'withheld', 'an action a certificate does not take: only *CLS *TRG *WAI *OPC *RST, INIT, TRIG and ABOR are run'
         elif '<' in scpi:
             t['verdict'], t['why'] = 'not exercised', 'takes arguments'
         else:
@@ -1249,14 +1255,18 @@ class Run:
 
     def t_roles(self):
         t = self.new_test('SDK roles', what="thing.json's roles, each backed by a passing command")
-        # IEEE common and system commands (*OPC?, :SYST:ERR?) answer on every instrument;
-        # they prove the link, not the role.
-        common = re.compile(r'^\s*(\*|:?SYST)', re.I)
+        # IEEE common, system, status and calibration commands answer on every instrument;
+        # they prove the link, not the role. A status register is not a measurement.
+        common = re.compile(r'^\s*:?(\*|SYST|STAT|CAL)', re.I)
+        measures = re.compile(r'(^|[:;])\s*(MEAS|READ|FETC)', re.I)
         passed = [x for x in self.tests if x['verdict'] == 'pass' and x.get('command')
                   and not common.match(x.get('scpi') or '')]
         backing = {
-            'metering': [x['command'] for x in passed if x.get('numeric')],
-            'source': [x['command'] for x in passed if x.get('range_from')],
+            'metering': [x['command'] for x in passed
+                         if x.get('numeric') or measures.search(x.get('scpi') or '')],
+            # A setting the unit took and read back is the proof of a source, whether or
+            # not the unit could say what its range is.
+            'source': [x['command'] for x in passed if x.get('range_from') or x['verb'] in ('set', 'rig')],
             'monitoring': [x['command'] for x in passed if x['verb'] in ('get', 'nab')],
         }
         # A role its command never reached is unproven, not failed.
@@ -1887,13 +1897,20 @@ def score(cert):
     (verdict: n), pending (keys with no result)}. A stopped run has no counts, so it is worked
     out from its tests."""
     live = list(cert.get('gui_commands') or [])
-    results = {f"{t.get('verb')}:{t.get('command')}": t['verdict']
-               for t in (cert.get('tests') or []) if t.get('name') == t.get('command')}
+    tests = {f"{t.get('verb')}:{t.get('command')}": t
+             for t in (cert.get('tests') or []) if t.get('name') == t.get('command')}
+    results = {key: t['verdict'] for key, t in tests.items()}
     by = {}
+    settled = 0
     for key in live:
         if key in results:
             by[results[key]] = by.get(results[key], 0) + 1
-    return {'passed': by.get('pass', 0), 'total': len(live), 'by': by,
+            # Never sent by design, or not fitted: no result it could have earned. Output-on
+            # stays in, because ticking "nothing is connected" lets the run prove it.
+            if results[key] == 'absent' or (results[key] == 'withheld'
+                                            and 'energise' not in str(tests[key].get('why') or '')):
+                settled += 1
+    return {'passed': by.get('pass', 0), 'total': len(live) - settled, 'settled': settled, 'by': by,
             'pending': [key for key in live if key not in results]}
 
 
@@ -2044,7 +2061,7 @@ tr.ok .pill {{ color:var(--ok); }} tr.bad .pill, tr.bad .why {{ color:var(--bad)
 @media print {{ body {{ background:#fff; color:#000; }} .bar, .tick, details.edit, .helpbox p {{ display:none; }} }}
 </style></head><body><main>
 <header><span class="seal {TONE.get(verdict, 'na')}">{e(verdict).upper()}</span>
-<div class=score><b>{points['passed']} / {points['total']}</b>{percent}% of its commands pass</div>
+<div class=score><b>{points['passed']} / {points['total']}</b>{percent}% of the commands it tested pass{f"<br>{points['settled']} never sent" if points.get('settled') else ''}</div>
 <h1>GUI Certificate — {e(cert.get('model'))} <small>{e(cert.get('family'))}</small></h1>
 <div class=sub>Every command this unit's GUI drives, tested on this unit.</div>
 <dl>
