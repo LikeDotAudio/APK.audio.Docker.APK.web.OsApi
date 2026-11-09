@@ -207,14 +207,20 @@ def is_instrument(device):
 
 
 def gui_commands(frames):
-    """[(verb, command)] every `komand_handler` in the frames drives, sorted, unique."""
+    """[(verb, command)] everything the UI wants to use, sorted, unique: every `komand_handler`
+    the frames drive, and every reading a widget only listens to. A readout is using its command
+    just as a button is, and the driven verb wins when a command is both."""
     out = set()
+    heard = set()
 
     def walk(o):
         if isinstance(o, dict):
             kh = o.get('komand_handler')
             if isinstance(kh, dict) and kh.get('command') and kh.get('enable', True) is not False:
                 out.add((str(kh.get('komand_type') or 'set'), str(kh['command'])))
+            for key in ('komand_listen', 'komand_awaits'):
+                if isinstance(o.get(key), str) and o[key]:
+                    heard.add(o[key].split('/')[0])
             for v in o.values():
                 walk(v)
         elif isinstance(o, list):
@@ -223,6 +229,8 @@ def gui_commands(frames):
 
     for _path, content in frames:
         walk(content)
+    driven = {command for _verb, command in out}
+    out.update(('nab', command) for command in heard - driven)
     return sorted(out)
 
 
@@ -310,6 +318,38 @@ def split_unquoted(text, sep):
             cur.append(ch)
     parts.append(''.join(cur))
     return parts
+
+
+def query_key(query):
+    """One spelling for one SCPI query: `:MEASure:VOLTage?` and `MEAS:VOLT?` are the same
+    question. Uses the standard's short form: four letters, three when the fourth is a vowel."""
+    head, _, rest = str(query).strip().lstrip(':').partition(' ')
+    words = []
+    for word in head.rstrip('?').upper().split(':'):
+        m = re.match(r'^([A-Z]+)(\d*)$', word)
+        if m and len(m.group(1)) > 4:
+            stem = m.group(1)[:4]
+            word = (stem[:3] if stem[3] in 'AEIOU' else stem) + m.group(2)
+        words.append(word)
+    return ':'.join(words) + '?' + (' ' + rest.strip().upper() if rest.strip() else '')
+
+
+def stack_answers(query, answer):
+    """{query_key: answer} for the questions in a stack whose answer can be told apart. `{}` when
+    the answers do not line up one to one. A relative part (`MEAS:VOLT?;CURR?` asks MEAS:CURR?)
+    is left out rather than guessed at."""
+    parts = [p.strip() for p in split_unquoted(query, ';') if p.strip()]
+    asks = [(i, p) for i, p in enumerate(parts) if '?' in p]
+    answers = [a.strip() for a in split_unquoted(str(answer or ''), ';')]
+    if not asks or len(asks) != len(answers):
+        return {}
+    out = {}
+    for (i, part), said in zip(asks, answers):
+        relative = i > 0 and not part.startswith(':') and not part.startswith('*') \
+            and ':' in parts[i - 1].lstrip(':').split(' ')[0]
+        if said and not relative:
+            out[query_key(part)] = said
+    return out
 
 
 def matches_returns(raw, returns):
@@ -588,6 +628,7 @@ class Run:
                         if isinstance(ep, dict) and (str((ep.get('arg') or {}).get('kind') or '') == 'string'
                                                      or '"<' in str(ep.get('scpi') or ''))}
         self.progress = {'done': 0, 'total': 0, 'now': ''}
+        self.stack_proof = {}                 # query_key -> the stack in this run that answered it
         self.cert = {
             'slug': slug, 'device': device, 'model': device.get('model'), 'family': device.get('type'),
             'serial': device.get('serial'), 'resource': device.get('resource'),
@@ -732,7 +773,9 @@ class Run:
             # every setting the GUI drives is read first, not just the ones tried again:
             # whatever a test moves is put back to what it was before this run
             self.snapshot([(v, c) for v, c in self.commands if v in ('set', 'rig')])
-            for v, c in gets:
+            # A stack goes first: what it proves need not be asked again.
+            alone = lambda vc: ';' not in str((find_endpoint(self.endpoints, *vc)[1] or {}).get('scpi', ''))
+            for v, c in sorted(gets, key=alone):
                 self.edited(v, c, self.t_get)
             for v, c in sets:
                 self.edited(v, c, self.t_set)
@@ -899,18 +942,64 @@ class Run:
                 t['verdict'], t['why'] = 'not exercised', 'takes arguments the SDK gives no default for'
                 return self.step_done()
             q = re.sub(r'<[^>]+>', default, q)
+        if v in ('set', 'rig', 'do') or '?' not in q:
+            t['verdict'], t['why'] = 'not exercised', 'the GUI reads this, but the SDK has it as something other than a query'
+            return self.step_done()
+        if self.proven_by_stack(t, verb, command, q, ep):
+            return self.step_done()
         s = self.ask(q)
         t['steps'].append(s)
         t['answer'] = s.get('got', s.get('error'))     # what the unit said, shown on the page
         if s.get('error'):
             self.fail(t, s['error'])
+            self.drain()                       # its error is not the next test's
         else:
             ok, why = matches_returns(s.get('got'), ep.get('returns'))
             if not ok:
                 self.fail(t, why)
             t['numeric'] = as_number((s.get('got') or '').split(',')[0]) is not None
             self.errors_clear(t)
+            if t['verdict'] == 'pass' and ';' in q:
+                self.credit_stack(t, q, s.get('got'))
         self.step_done()
+
+    def credit_stack(self, t, q, answer):
+        """A BIG NAB THAT PASSES QUALIFIES ALL THE COMMANDS IN IT (owner, 2026-11-09). The unit
+        answered each question with the error queue at 0, so each is proven, here and for every
+        SDK command that asks the same thing. A stack that fails proves none of them, and
+        they are asked alone."""
+        said = stack_answers(q, answer)
+        if not said:
+            t.setdefault('notes', []).append('its answers do not line up with its questions, so it qualifies nothing else')
+            return
+        t['what'] = 'asked as one stack; every answer must line up with its question'
+        t.setdefault('notes', []).append('answered: ' + '; '.join(f'{k} → {v[:40]}' for k, v in said.items()))
+        covers, named = [], set()
+        for verb in ('get', 'nab'):
+            for name, ep in sorted((self.endpoints.get(verb) or {}).items()):
+                scpi = str((ep or {}).get('scpi') or '')
+                if name == t.get('command') or name in named or ';' in scpi or '<' in scpi or '?' not in scpi:
+                    continue
+                got = said.get(query_key(scpi))
+                if got is not None and matches_returns(got, ep.get('returns'))[0]:
+                    named.add(name)
+                    covers.append({'command': name, 'query': scpi, 'answer': got})
+                    self.stack_proof.setdefault(query_key(scpi), {'by': t['name'], 'answer': got})
+        if covers:
+            t['covers'] = covers
+            t.setdefault('notes', []).append(
+                f"qualifies {len(covers)} more: " + ', '.join(c['command'] for c in covers))
+
+    def proven_by_stack(self, t, verb, command, q, ep):
+        """True when a stack in this run already got this question answered. A test the person
+        edited is theirs, and is always really asked."""
+        proof = self.stack_proof.get(query_key(q)) if ';' not in q else None
+        if not proof or self.edits.get(f'{verb}:{command}'):
+            return False
+        t['what'] = f"qualified by {proof['by']}: answered in that stack, not asked again"
+        t['answer'] = proof['answer']
+        t['numeric'] = as_number(proof['answer'].split(',')[0]) is not None
+        return True
 
     def t_stack(self, t, scpi, arg):
         """A rig of plain settings (`AM:INT:FUNC <shape>;AM:INT:FREQ <freq>`): each is read, the
@@ -1676,6 +1765,11 @@ class Book:
             command = t.get('command')
             if t.get('name') == command and (cert.get('finished') or 0) >= latest.get(command, (0,))[0]:
                 latest[command] = (cert.get('finished') or 0, t.get('verdict'))
+            # What a passing stack proved, for SDK commands the GUI may not test by name.
+            if t.get('verdict') == 'pass':
+                for cover in t.get('covers') or []:
+                    if (cert.get('finished') or 0) >= latest.get(cover['command'], (0,))[0]:
+                        latest[cover['command']] = (cert.get('finished') or 0, 'pass')
         return sorted(c for c, (_ts, verdict) in latest.items() if verdict == 'pass')
 
     def save(self, cert):
