@@ -218,19 +218,49 @@ def bim_bench():
 # static site shows the library without /api. One file per category keeps a page's
 # first read small. Never hand-edited.
 BIM_LIBRARY_DIR = os.path.join('bim', 'library')
-BIM_LIBRARY_APP = ('library.html', 'apk-bim-library.js', 'apk-bim-library.css',
-                   # the lenses and the lens bar (ROAD-3573)
-                   'apk-bim-lenses.js', 'apk-bim-lens-page.js',
-                   # 📖 Catalog's engineering face (ROAD-3603)
-                   'apk-bim-catalog.js',
-                   # the sash bars on every side menu
-                   'apk-bim-sash.js')
 # The picker loader (ROAD-3575) is published as picker.js — the name it has on :8160/library/ —
 # with its contract, so a page on the static site calls up the same library.
 BIM_LIBRARY_COPIES = {'picker.js': 'library-picker.js',
                       'contract/validate.mjs': 'contract/validate.mjs',
                       'contract/library@1/library.schema.json': 'contract/library@1/library.schema.json',
                       'contract/library@1/samples.json': 'contract/library@1/samples.json'}
+
+
+# THE APP's FILES: every page, script and style in BIM's SRC/bim/ui, read off the folder —
+# a hand-kept list left 🃏 Collection (ROAD-3574) off apk.audio, and the page that loads
+# it broke there. The picker's loader is the one exception: it goes out as picker.js below.
+def bim_library_app():
+    ui = os.path.join(BIM_SRC, 'bim', 'ui')
+    return sorted(name for name in os.listdir(ui)
+                  if name.endswith(('.html', '.js', '.css')) and name not in BIM_LIBRARY_COPIES.values())
+
+
+# 🃏 WHAT THE BENCH OWNS (ROAD-3574), beside the library: the Collection lens — the store
+# front — on the static site reads it, as the live page reads GET /api/bim/collection. The
+# live body when BIM answers (it knows the shelf); else BIM's own Collection over the bench
+# just written (its boxes; no shelf offline). Never hand-edited.
+BIM_COLLECTION_URL = os.environ.get('APK_BIM_COLLECTION_URL', 'http://127.0.0.1:8080/api/bim/collection')
+BIM_COLLECTION_SNAPSHOT = os.path.join(BIM_LIBRARY_DIR, 'collection.json')
+
+
+def bim_collection(bench):
+    import urllib.request
+    try:
+        with urllib.request.urlopen(BIM_COLLECTION_URL, timeout=8) as reply:
+            doc, via = json.loads(reply.read()), BIM_COLLECTION_URL
+    except Exception:  # noqa: BLE001 — BIM not running here: the bench snapshot's boxes
+        if BIM_SRC not in sys.path:
+            sys.path.insert(0, BIM_SRC)
+        from bim.collection import Collection  # noqa: E402
+
+        class SnapshotBench:
+            doc = bench
+
+            def shelf(self):
+                return dict(bench.get('shelf') or {})
+        doc, via = Collection(None, SnapshotBench()).body(), 'the bench snapshot'
+    doc['snapshot'] = 'OS/system/bim/library/collection.json — written by WEB.OsApi build_os_manifests.py; never hand-edited'
+    return doc, via
 
 
 def bim_library_slug(category):
@@ -270,9 +300,9 @@ def bim_library():
         files[os.path.join(BIM_LIBRARY_DIR, 'connectors.json')] = fh.read()
     # THE APP ITSELF, beside its data (ROAD-3570): the BIM library app lives in the BIM
     # image (SRC/bim/ui, served on :8160/library). The public site has no 8160, so the
-    # same three files are published here; with no API beside them the page reads the
+    # same files are published here; with no API beside them the page reads the
     # snapshot files next to it. A copy written by this script, gated by --check.
-    for name in BIM_LIBRARY_APP:
+    for name in bim_library_app():
         with open(os.path.join(BIM_SRC, 'bim', 'ui', name), encoding='utf-8') as fh:
             files[os.path.join(BIM_LIBRARY_DIR, name)] = fh.read()
     for name, source in BIM_LIBRARY_COPIES.items():
@@ -332,6 +362,9 @@ def main():
     snapshots[BIM_SNAPSHOT] = bench
     print(f'    {BIM_SNAPSHOT:<20} from {bench_via}')
     snapshots.update(bim_library())
+    owned, owned_via = bim_collection(bench)
+    snapshots[BIM_COLLECTION_SNAPSHOT] = owned
+    print(f'    {BIM_COLLECTION_SNAPSHOT:<20} from {owned_via}')
 
     stale = []
     print('🔍 Checking APK:OS snapshots...' if check else '📸 Writing APK:OS snapshots...')
