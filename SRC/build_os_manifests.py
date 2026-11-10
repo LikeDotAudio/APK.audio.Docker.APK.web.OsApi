@@ -241,6 +241,7 @@ def bim_library_app():
 # just written (its boxes; no shelf offline). Never hand-edited.
 BIM_COLLECTION_URL = os.environ.get('APK_BIM_COLLECTION_URL', 'http://127.0.0.1:8080/api/bim/collection')
 BIM_COLLECTION_SNAPSHOT = os.path.join(BIM_LIBRARY_DIR, 'collection.json')
+BIM_INSTANCES_URL = os.environ.get('APK_BIM_INSTANCES_URL', 'http://127.0.0.1:8080/api/bim/instances?state=online,graveyard,remembered')
 
 
 def bim_collection(bench):
@@ -259,6 +260,31 @@ def bim_collection(bench):
             def shelf(self):
                 return dict(bench.get('shelf') or {})
         doc, via = Collection(None, SnapshotBench()).body(), 'the bench snapshot'
+    # 📡 THE DISCOVERED TIER (owner 2026-11-10): units the Discovery Engine found, per part — read off
+    # /api/bim/instances so the snapshot has them whatever BIM's own collection body carries.
+    if BIM_SRC not in sys.path:
+        sys.path.insert(0, BIM_SRC)
+    from bim import collection as C  # noqa: E402
+    found = {}
+    try:
+        with urllib.request.urlopen(BIM_INSTANCES_URL, timeout=8) as reply:
+            for row in json.loads(reply.read()).get('items') or []:
+                part = row.get('part')
+                pid = str((part.get('id') if isinstance(part, dict) else part) or '')
+                if pid and not pid.startswith('unidentified/'):
+                    found[pid] = found.get(pid, 0) + 1
+        via += ' + ' + BIM_INSTANCES_URL
+    except Exception:  # noqa: BLE001 — no Discovery here: nothing is discovered
+        found = {r['id']: r.get('found', 0) for r in doc.get('items') or [] if r.get('found')}
+    rows = {r['id']: dict(r) for r in doc.get('items') or []}
+    for pid, n in found.items():
+        rows.setdefault(pid, {'id': pid, 'bench': 0, 'shelf': 0, 'owned': 0})
+    for pid, r in rows.items():
+        r['found'] = found.get(pid, 0)
+        r['tier'] = C.tier_of(r.get('owned', 0), r['found'])
+    doc['items'] = [rows[k] for k in sorted(rows)]
+    doc['parts'] = sum(r['owned'] > 0 for r in rows.values())
+    doc['discovered'] = sum(r['tier'] == 'discovered' for r in rows.values())
     doc['snapshot'] = 'OS/system/bim/library/collection.json — written by WEB.OsApi build_os_manifests.py; never hand-edited'
     return doc, via
 
