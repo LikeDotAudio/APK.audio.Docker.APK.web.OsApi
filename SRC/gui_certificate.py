@@ -238,6 +238,18 @@ def gui_hash(commands):
     return hashlib.sha256(json.dumps(sorted(commands)).encode()).hexdigest()[:16]
 
 
+def sdk_hash_of(library, device):
+    """The `sdk_hash` a certificate or a Certify try is judged against, or None."""
+    path = api_path(library, device)
+    if path is None:
+        return None
+    try:
+        with open(path, encoding='utf-8') as fh:
+            return hashlib.sha256(fh.read().encode()).hexdigest()[:16]
+    except OSError:
+        return None
+
+
 def api_path(library, device):
     """INSTRUMENTS/INSTRUMENT.<type>/<model>/<model>.api.json, or None."""
     model, family = str(device.get('model') or ''), str(device.get('type') or '')
@@ -954,7 +966,11 @@ class Run:
             return self.step_done()
         s = self.ask(q)
         t['steps'].append(s)
-        t['answer'] = s.get('got', s.get('error'))     # what the unit said, shown on the page
+        # WHAT THE UNIT SAID, shown on the page — only ever what it said: a try that got no
+        # answer (`timed out — instrument says: -230`) has none, and its why already says so
+        # (ROAD-3615: the error text was kept as the answer and overwrote the last real one).
+        if s.get('got') is not None:
+            t['answer'] = s['got']
         if s.get('error'):
             self.fail(t, s['error'])
             self.drain()                       # its error is not the next test's
@@ -1675,6 +1691,13 @@ CREATE INDEX IF NOT EXISTS certify_runs_unit ON certify_runs (serial, started);
 """
 
 
+def _answered(verdict, answer, test):
+    """True when `answer` is something the unit said: a passing try, or a step that got it."""
+    if verdict == 'pass':
+        return True
+    return any(isinstance(st, dict) and st.get('got') == answer for st in test.get('steps') or [])
+
+
 def _fold(r, verdict, why, ts, doc):
     """One try, in time order, onto a command's record."""
     r['counts'][verdict] = r['counts'].get(verdict, 0) + 1
@@ -1689,10 +1712,17 @@ def _fold(r, verdict, why, ts, doc):
     if rng and any(x is not None for x in rng):
         r['min'], r['max'] = rng[0], rng[1]
         r['range_from'] = d.get('range_from') or (d.get('test') or {}).get('range_from')
-    if d.get('answer') is not None or (d.get('test') or {}).get('answer') is not None:
-        r['answer'] = d.get('answer', (d.get('test') or {}).get('answer'))
+    # THE LAST VALUE THE UNIT REALLY GAVE (ROAD-3615): an answer is kept only from a try the
+    # unit answered — a pass, or a fail whose reading came back. A try kept before the fix
+    # carries its error text as the answer; it is no answer and never overwrites one.
+    answer = d.get('answer', (d.get('test') or {}).get('answer'))
+    if answer is not None and _answered(verdict, answer, d.get('test') or {}):
+        r['answer'] = answer
     if d.get('tried'):
         r['tried'] = d['tried']
+    # THE SDK THE LATEST TRY WAS MADE WITH (ROAD-3608): a try counts toward the panel only
+    # while the SDK is the one it was judged against.
+    r['sdk_hash'] = d.get('sdk_hash')
     # OUTPUTS, AS THE LATEST TRY HAD THEM: allowed to switch on, or kept off. A try
     # from before the page asked (ROAD-3607) says nothing, so the record does not guess.
     if 'allow_outputs' in d:
@@ -1906,17 +1936,64 @@ class Book:
         cert = self.latest(slug)
         console = self.panels.console(slug) if self.panels is not None else None
         if console is not None and is_instrument(console[0]) and declared_of(self.library, console[0]):
-            return {'slug': slug, 'valid': True, 'verdict': 'declared',
+            return {'slug': slug, 'valid': True, 'verdict': 'declared', 'unlocked_by': 'declared',
+                    'rule': 'declared listen-only on its sheet',
                     'note': 'listen-only, declared on its sheet — answers nothing, so there is nothing to test'}
         try:
             device, frames, _api, text, _roles = self.inputs(slug)
         except ValueError as err:
             return {'slug': slug, 'valid': False, 'why': str(err), 'verdict': (cert or {}).get('verdict')}
+        sdk = hashlib.sha256(text.encode()).hexdigest()[:16]
         if cert is None:
-            return {'slug': slug, 'valid': False, 'why': 'never certified', 'verdict': None}
-        out = {'slug': slug, 'verdict': cert['verdict'], 'ts': cert.get('finished'), 'counts': cert.get('counts'),
-               'tests': [dict(t) for t in cert.get('tests') or []],
-               'aborted': cert.get('aborted')}
+            out, why = {'slug': slug, 'verdict': None}, 'never certified'
+        else:
+            out = {'slug': slug, 'verdict': cert['verdict'], 'ts': cert.get('finished'), 'counts': cert.get('counts'),
+                   'tests': [dict(t) for t in cert.get('tests') or []],
+                   'aborted': cert.get('aborted')}
+            why = self.certificate_why(cert, device, frames, sdk)
+        if why is None:
+            out.update(valid=True, unlocked_by='certificate',
+                       rule=f"the whole-GUI certificate ({cert['verdict']}) of this unit, this GUI and this SDK, "
+                            f'under {VALID_DAYS:g} days old')
+            return out
+        # EVERY COMMAND CERTIFIED ON THE PAGE COUNTS TOO (ROAD-3608, owner: always do both).
+        tries_why = self.tries_why(device, frames, sdk)
+        if tries_why is None:
+            out.update(valid=True, unlocked_by='command tries', certificate_why=why,
+                       rule=f'every command this panel drives passed its own Certify try on this unit, '
+                            f'with this SDK, under {VALID_DAYS:g} days old')
+            return out
+        out.update(valid=False, why=why, tries_why=tries_why)
+        return out
+
+    def tries_why(self, device, frames, sdk):
+        """None when every command the panel drives (gui_commands) has a passing latest Certify
+        try on this unit (or, as `record` shares them, on another unit of the exact same model),
+        under VALID_DAYS old, made with this SDK (`sdk_hash` kept on the try); else why not."""
+        commands = sorted({c for _v, c in gui_commands(frames)})
+        if not commands:
+            return 'the panel drives no command'
+        record = self.record(device.get('serial'), device.get('model'), device.get('resource'))
+        now, short = self.clock(), {}
+        for command in commands:
+            r = record.get(command)
+            if not r:
+                short.setdefault('never tried', []).append(command)
+            elif r.get('last') != 'pass':
+                short.setdefault(f"last try {r.get('last')}", []).append(command)
+            elif now - (r.get('ts') or 0) > VALID_DAYS * 86400:
+                short.setdefault(f'older than {VALID_DAYS:g} days', []).append(command)
+            elif r.get('sdk_hash') != sdk:
+                short.setdefault('tried with another SDK' if r.get('sdk_hash') else 'tried before the SDK was kept',
+                                 []).append(command)
+        if not short:
+            return None
+        n = sum(len(v) for v in short.values())
+        return (f'{n} of {len(commands)} panel commands not certified by their own try — '
+                + '; '.join(f"{k}: {', '.join(v[:4])}{' …' if len(v) > 4 else ''}" for k, v in short.items()))
+
+    def certificate_why(self, cert, device, frames, sdk):
+        """None when the latest whole-GUI certificate unlocks the panel; else why not."""
         why = None
         if cert['verdict'] not in UNLOCK:
             why = f"the last certificate {cert['verdict']}"
@@ -1924,14 +2001,27 @@ class Book:
             why = 'a different unit than the one certified'
         elif gui_hash(gui_commands(frames)) != cert.get('gui_hash'):
             why = 'the GUI changed since it was certified'
-        elif hashlib.sha256(text.encode()).hexdigest()[:16] != cert.get('sdk_hash'):
+        elif sdk != cert.get('sdk_hash'):
             why = 'the SDK changed since it was certified'
         elif self.clock() - (cert.get('finished') or 0) > VALID_DAYS * 86400:
             why = f'older than {VALID_DAYS:g} days'
-        out['valid'] = why is None
-        if why:
-            out['why'] = why
-        return out
+        return why
+
+    def slug_of(self, model, serial, resource=None):
+        """The live panel's key for this unit, or None."""
+        if self.panels is None:
+            return None
+        with self.panels.lock:
+            devices = dict(self.panels.devices)
+        for key, d in devices.items():
+            if str(d.get('model') or '') != str(model or ''):
+                continue
+            if resource and d.get('resource'):
+                if str(d.get('resource')) == str(resource):
+                    return key
+            elif str(d.get('serial') or '') == str(serial or '') and not anonymous(serial):
+                return key
+        return None
 
     def start(self, slug, allow_outputs=False, retry=None, edits=None):
         """Begin a certification in the background. Returns (status, error).

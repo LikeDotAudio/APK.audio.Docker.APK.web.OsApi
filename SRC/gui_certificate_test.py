@@ -5,6 +5,7 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 
 import gui_certificate as gc
@@ -505,6 +506,48 @@ class BookTest(unittest.TestCase):
         self.assertTrue(self.book.status('M1_MY123')['valid'])
         self.panels.gui = GUI + frames(('get', 'Read_IDN'))
         self.assertEqual(self.book.status('M1_MY123')['why'], 'the GUI changed since it was certified')
+
+    def test_every_panel_command_certified_by_its_own_try_unlocks_the_panel(self):
+        # ROAD-3608 (owner: always do both): the per-command rule, and the status names the rule
+        sdk = gc.sdk_hash_of(self.book.library, DEVICE)
+        self.assertTrue(sdk)
+        commands = sorted({c for _v, c in gc.gui_commands(GUI)})
+        now = time.time()
+        for c in commands[:-1]:
+            self.book.save_try({'finished': now, 'serial': 'MY123', 'model': 'M1', 'verb': 'get', 'command': c,
+                                'verdict': 'pass', 'sdk_hash': sdk})
+        s = self.book.status('M1_MY123')
+        self.assertFalse(s['valid'])
+        self.assertEqual(s['why'], 'never certified')
+        self.assertIn(f'1 of {len(commands)}', s['tries_why'])
+        self.assertIn(f'never tried: {commands[-1]}', s['tries_why'])
+        # a try kept before the SDK was recorded does not count
+        self.book.save_try({'finished': now, 'serial': 'MY123', 'model': 'M1', 'verb': 'get',
+                            'command': commands[-1], 'verdict': 'pass'})
+        self.assertIn('tried before the SDK was kept', self.book.status('M1_MY123')['tries_why'])
+        self.book.save_try({'finished': now + 1, 'serial': 'MY123', 'model': 'M1', 'verb': 'get',
+                            'command': commands[-1], 'verdict': 'pass', 'sdk_hash': sdk})
+        s = self.book.status('M1_MY123')
+        self.assertTrue(s['valid'], s)
+        self.assertEqual((s['unlocked_by'], s['certificate_why']), ('command tries', 'never certified'))
+        # another SDK, a failing latest try, or age each lock it again
+        self.book.save_try({'finished': now + 2, 'serial': 'MY123', 'model': 'M1', 'verb': 'get',
+                            'command': commands[0], 'verdict': 'pass', 'sdk_hash': 'other'})
+        self.assertIn('tried with another SDK', self.book.status('M1_MY123')['tries_why'])
+        self.book.save_try({'finished': now + 3, 'serial': 'MY123', 'model': 'M1', 'verb': 'get',
+                            'command': commands[0], 'verdict': 'fail', 'sdk_hash': sdk})
+        self.assertIn('last try fail', self.book.status('M1_MY123')['tries_why'])
+        self.book.save_try({'finished': now + 4, 'serial': 'MY123', 'model': 'M1', 'verb': 'get',
+                            'command': commands[0], 'verdict': 'pass', 'sdk_hash': sdk})
+        self.assertTrue(self.book.status('M1_MY123')['valid'])
+        self.book.clock = lambda: now + (gc.VALID_DAYS + 1) * 86400
+        self.assertIn('older than', self.book.status('M1_MY123')['tries_why'])
+
+    def test_the_status_names_the_certificate_when_it_unlocks(self):
+        self.certify(allow_outputs=True)
+        s = self.book.status('M1_MY123')
+        self.assertEqual((s['valid'], s['unlocked_by']), (True, 'certificate'))
+        self.assertIn('whole-GUI certificate', s['rule'])
 
     def test_the_test_gui_opens_before_any_certificate_and_proves_nothing(self):
         self.assertIsNone(self.book.latest('M1_MY123'))
@@ -1096,6 +1139,33 @@ class TirelessTest(unittest.TestCase):
             self.assertEqual((rec['Set_Volt']['min'], rec['Set_Volt']['max']), (0.0, 20.0))
             self.assertEqual(rec['Set_Volt']['range_from'], 'unit')
             self.assertEqual(rec['Get_Volt']['answer'], '1.0')
+
+    def test_a_try_that_got_no_answer_keeps_the_last_real_one(self):
+        # ROAD-3615, the 34401A 2026-11-06: hover read "answered timed out — instrument says: -230"
+        with tempfile.TemporaryDirectory() as d:
+            book = gc.Book(database=os.path.join(d, 'c.sqlite')).open()
+            unit = FakeUnit()
+            book.save_try(gc.certify_command(unit, DEVICE, API, 'get', 'Get_Volt'))
+            real = unit.ask
+            unit.ask = lambda c, timeout=None: ({'command': c, 'error': 'timed out — instrument says: -230,"Data stale"'}
+                                                if c == 'VOLT?' else real(c, timeout))
+            r = gc.certify_command(unit, DEVICE, API, 'get', 'Get_Volt')
+            self.assertEqual(r['verdict'], 'fail')
+            self.assertNotIn('answer', r)
+            r['finished'] += 1
+            book.save_try(r)
+            # a try kept before the fix: its error text stored as the answer
+            old = dict(r, finished=r['finished'] + 1, answer=r['why'])
+            book.save_try(old)
+            rec = book.record('MY123')['Get_Volt']
+            self.assertEqual((rec['last'], rec['answer']), ('fail', '1.0'))
+            # a fail whose reading came back is still what the unit said
+            unit.state['VOLT'] = 'abc'
+            unit.ask = real
+            r = gc.certify_command(unit, DEVICE, API, 'get', 'Get_Volt')
+            r['finished'] += 10
+            book.save_try(r)
+            self.assertEqual(book.record('MY123')['Get_Volt']['answer'], 'abc')
 
     def test_the_shmoo_log_is_saved_as_it_goes_and_kept_whole(self):
         with tempfile.TemporaryDirectory() as d:

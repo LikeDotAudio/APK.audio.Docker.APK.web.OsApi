@@ -314,6 +314,8 @@ def certify(payload, api_of):
     finally:
         link.close()                                 # hung or not, this try's link is closed
     result['allow_outputs'] = bool(payload.get('allow_outputs'))   # kept with the try in the book
+    # the SDK this try was judged against: a try unlocks the panel only while it is the same (ROAD-3608)
+    result['sdk_hash'] = gui_certificate.sdk_hash_of(library, device)
     if result.get('disconnected'):
         _devices.pop(key, None)                      # found again from the bus on the next try
     try:
@@ -352,11 +354,23 @@ def certified(protocol, resource, model=''):
         return {'error': fields}, 404
     try:
         import gui_certificate
-        record = gui_certificate.book().record(fields.get('serial'), fields.get('model') or model or None,
-                                               fields.get('resource') or resource)
+        book = gui_certificate.book()
+        record = book.record(fields.get('serial'), fields.get('model') or model or None,
+                             fields.get('resource') or resource)
     except Exception as err:                         # noqa: BLE001
         return {'error': f'GUI certificates are not available: {err}'}, 501
-    return {'serial': fields.get('serial'), 'model': fields.get('model') or model, 'commands': record}, 200
+    # WHICH RULE UNLOCKED THE PANEL (ROAD-3608): the whole-GUI certificate, or every command's own try.
+    panel = None
+    try:
+        slug = book.slug_of(fields.get('model') or model, fields.get('serial'), fields.get('resource') or resource)
+        if slug:
+            s = book.status(slug)
+            panel = {k: s.get(k) for k in ('slug', 'valid', 'unlocked_by', 'rule', 'why', 'tries_why',
+                                            'certificate_why', 'verdict', 'running')}
+    except Exception as err:                         # noqa: BLE001 — the record stands; only the panel line is lost
+        panel = {'error': str(err)}
+    return {'serial': fields.get('serial'), 'model': fields.get('model') or model, 'commands': record,
+            'panel': panel}, 200
 
 
 def certify_log_save(payload):
@@ -592,6 +606,8 @@ output.cert { white-space: nowrap; font-weight: bold; }
 .cert.inherited { font-style: italic; }   /* the same model's result, not tried on this unit yet */
 #cert-summary { margin: 4px 0 10px; }
 #cert-summary label.outputs { margin-left: 8px; }
+#cert-summary .panel-rule { margin-top: 4px; font-size: 12px; opacity: .85; }
+#cert-summary .panel-rule.unlocked { color: #4ade80; }
 </style></head>
 <body>
 <h1>%(title)s</h1>
@@ -773,6 +789,25 @@ const record = tries => tries ? ' · on record: ' + Object.entries(tries).map(([
    this unit's first try of its own replaces it. */
 const FROM = rec => rec.inherited ? ' (on ' + (rec.inherited.resource || rec.inherited.serial) + ')' : '';
 let CERT = {};
+/* WHICH RULE UNLOCKED THE PANEL (ROAD-3608): the whole-GUI certificate, or every command
+   the panel drives passing its own Certify try here (same SDK, under valid_days) — or why
+   neither does yet. Read from the book again a moment after each try. */
+let PANEL = null, panelTimer = null;
+function panelLine() {
+  if (!PANEL) return 'Panel: no live panel for this unit';
+  if (PANEL.error) return 'Panel: ' + PANEL.error;
+  if (PANEL.running) return 'Panel: being certified now';
+  if (PANEL.valid) return 'Panel: unlocked by ' + (PANEL.unlocked_by === 'command tries' ? 'the command tries'
+    : PANEL.unlocked_by === 'declared' ? 'its declaration' : 'the whole-GUI certificate') + ' — ' + (PANEL.rule || '');
+  return 'Panel: not unlocked — certificate: ' + (PANEL.why || '?') + (PANEL.tries_why ? ' · tries: ' + PANEL.tries_why : '');
+}
+function rereadPanel() {
+  clearTimeout(panelTimer);
+  panelTimer = setTimeout(async () => {
+    try { PANEL = (await (await fetch('/api/instrument/certify?' + qs)).json()).panel || null; } catch (_) { return; }
+    refreshSummary();
+  }, 1500);
+}
 const ROWS = [];
 const MARK = {pass: '✓ certified', fail: '✗ failed', timeout: '⏱ timed out', withheld: '— withheld',
               'not exercised': '— not exercised', expected: '◌ fails, as declared', desync: '⇄ out of step',
@@ -809,6 +844,8 @@ function summarise() {
   box.append(document.createElement('span'),
              certifyAll(ROWS, 'CERTIFY ALL LEFT', 'every command on the page never tried', 'left'), outputs, ' ',
              certifyAll(ROWS, 'RETRY FAILED', 'every command on the page whose last try failed', 'failed'));
+  const rule = document.createElement('div'); rule.className = 'panel-rule';
+  box.append(rule);
   refreshSummary();
 }
 function learn(name, body) {
@@ -823,6 +860,7 @@ function learn(name, body) {
                 counts: body.tries || Object.assign({}, was.counts, {[body.verdict]: (was.counts || {})[body.verdict] + 1 || 1})};
   for (const tr of ROWS) if (tr.certName === name) paint(tr);
   refreshSummary();
+  rereadPanel();
 }
 function refreshSummary() {
   const line = document.getElementById('cert-summary').firstChild;
@@ -835,6 +873,8 @@ function refreshSummary() {
         : k === 'expected' ? 'failing as declared' : k === 'absent' ? 'not fitted' : k)).join(' · ')
     + ' — of ' + ROWS.length + ' commands ';
   line.textContent = text;
+  const rule = document.querySelector('#cert-summary .panel-rule');
+  if (rule) { rule.textContent = panelLine(); rule.classList.toggle('unlocked', !!(PANEL && PANEL.valid)); }
 }
 /* CERTIFY ALL — TIRELESS. Pass after pass, ONE COMMAND AT A TIME, over every
    command whose latest try did not pass (Shift-click: the certified ones too, on
@@ -1255,6 +1295,7 @@ async function commands() {
   try {
     const c = await (await fetch('/api/instrument/certify?' + qs)).json();
     CERT = c.commands || {};
+    PANEL = c.panel || null;
   } catch (_) { CERT = {}; }
   box.textContent = '';
   for (const verb of Object.keys(api.endpoints)) {
