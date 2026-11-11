@@ -221,6 +221,7 @@ BIM_LIBRARY_DIR = os.path.join('bim', 'library')
 # The picker loader (ROAD-3575) is published as picker.js — the name it has on :8160/library/ —
 # with its contract, so a page on the static site calls up the same library.
 BIM_LIBRARY_COPIES = {'picker.js': 'library-picker.js',
+                      'apk-icon-size.js': 'vendor/apk-icon-size/apk-icon-size.js',   # the shared fader (ROAD-3622)
                       'contract/validate.mjs': 'contract/validate.mjs',
                       'contract/library@1/library.schema.json': 'contract/library@1/library.schema.json',
                       'contract/library@1/samples.json': 'contract/library@1/samples.json'}
