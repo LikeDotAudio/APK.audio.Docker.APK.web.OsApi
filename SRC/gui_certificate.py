@@ -62,6 +62,7 @@ Tunables in config.ini [certificates]; APKOS_CERTIFICATES_<KEY> wins.
 import configparser
 import hashlib
 import html
+import itertools
 import json
 import os
 import re
@@ -537,7 +538,16 @@ def clean_edits(edits, commands, endpoints, allow_outputs=False):
 
 # ── talking to the unit (over the VISA plugin, on the bus) ──────────────────
 class BusLink:
-    """Publish a command on the unit's /Write and wait for ITS /Reply (matched by `command`)."""
+    """Publish a command on the unit's /Write and wait for ITS /Reply.
+
+    MATCHED BY THIS ASK'S ID, NOT BY COMMAND TEXT (ROAD-3616): Certify's `*IDN?` beside a page
+    Loop's on the same 33210A took the first /Reply whose command was `*IDN?` — the other
+    asker's answer, or its timeout. Each ask now carries a `correlation_id`, the VISA plugin
+    echoes it, and a /Reply naming another id is never ours. A /Reply with no id is taken by
+    command only from a plugin that has never echoed one (from before the id)."""
+
+    _ids = itertools.count(1)
+    echoes = False                       # set once any /Reply came back with an id
 
     def __init__(self, write_topic, client=None):
         self.write_topic = write_topic
@@ -577,9 +587,19 @@ class BusLink:
         except (ValueError, TypeError):
             return
         if isinstance(env, dict):
+            if env.get('correlation_id'):
+                BusLink.echoes = True
             with self.lock:
                 self.replies.append(env)
                 self.lock.notify_all()
+
+    @staticmethod
+    def answers(r, command, asker):
+        """Is this /Reply the answer to the ask `asker` of `command`?"""
+        theirs = r.get('correlation_id')
+        if theirs:
+            return str(theirs) == asker
+        return not BusLink.echoes and str(r.get('command') or '').strip() == command
 
     def ask(self, command, timeout=REPLY_TIMEOUT_S):
         """The /Reply envelope for this command, or {'error': 'no reply …'}."""
@@ -587,19 +607,21 @@ class BusLink:
         # under that, so `DISP:TEXT ` (an empty value written back) was never matched and
         # its try read as hung after 15 s (33210A, 2026-11-06).
         command = str(command).strip()
+        asker = f'gui-certificate-{os.getpid()}-{next(BusLink._ids)}'
         with self.lock:
             self.replies = [r for r in self.replies if str(r.get('command') or '').strip() != command]
         started = time.time()
         # Through the recorder agent's one-exchange-per-unit gate (ROAD-3558): never sent
         # after this ask has given up waiting.
         import capture_store
-        topic, payload = capture_store.gate(self.write_topic, command, 'gui-certificate', timeout)
+        topic, payload = capture_store.gate(self.write_topic, command, 'gui-certificate', timeout,
+                                            correlation_id=asker)
         self.client.publish(topic, payload, qos=1, retain=False)
         deadline = started + timeout
         with self.lock:
             while True:
                 for i, r in enumerate(self.replies):
-                    if str(r.get('command') or '').strip() == command:
+                    if self.answers(r, command, asker):
                         self.replies.pop(i)
                         r.setdefault('elapsed_ms', int((time.time() - started) * 1000))
                         return r

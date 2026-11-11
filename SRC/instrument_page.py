@@ -32,6 +32,7 @@ NOT FOUND IS AN ANSWER. A box whose retained document is absent is reported as
 """
 
 import html
+import itertools
 import re
 import json
 import os
@@ -458,6 +459,7 @@ SAFETY_S = _tunable('safety_s')
 # by its `/Read` for a query, or by the broker's ack for a set. Learned, not
 # declared: a prefix joins the moment it is heard on `/Reply`.
 _speaks_reply = set()
+_SEND_IDS = itertools.count(1)            # each send's correlation_id (ROAD-3616)
 READ_GRACE_S = _tunable('read_grace_s')
 
 
@@ -488,7 +490,11 @@ def send(payload):
     # Through the recorder agent's one-exchange-per-unit gate for a VISA unit (ROAD-3558);
     # any other protocol's /Write is published as it was.
     import capture_store
-    gated_topic, gated_payload = capture_store.gate(prefix + '/Write', command, 'instrument-page', SAFETY_S)
+    # WHO ASKED (ROAD-3616): this send's own id, echoed on /Reply — another asker's same
+    # query (Certify's *IDN? beside this page's Loop) is not this send's answer.
+    asker = f'instrument-page-{os.getpid()}-{next(_SEND_IDS)}'
+    gated_topic, gated_payload = capture_store.gate(prefix + '/Write', command, 'instrument-page', SAFETY_S,
+                                                    correlation_id=asker)
 
     def on_subscribe(c, *_a):
         published.append(c.publish(gated_topic, gated_payload, qos=1, retain=False))
@@ -503,7 +509,9 @@ def send(payload):
                     envelope = json.loads(msg.payload)
                 except ValueError:
                     return
-                if isinstance(envelope, dict) and envelope.get('command') == command:
+                theirs = envelope.get('correlation_id') if isinstance(envelope, dict) else None
+                if isinstance(envelope, dict) and (str(theirs) == asker if theirs
+                                                   else envelope.get('command') == command):
                     _speaks_reply.add(prefix)
                     got['reply'] = envelope
                     lock.notify_all()

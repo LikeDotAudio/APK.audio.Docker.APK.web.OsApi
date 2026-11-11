@@ -1294,6 +1294,30 @@ class StringSettingTest(unittest.TestCase):
         link = gc.BusLink('not/a/visa/unit/Write', client=Client())
         self.assertTrue(link.ask('DISP:TEXT ', timeout=0.5).get('done'))
 
+    def test_an_ask_takes_only_the_reply_with_its_own_id(self):
+        # ROAD-3616: Certify's *IDN? beside a page Loop's on the 33210A took the other's answer
+        import capture_store
+        sent = []
+
+        class Client:                                 # the plugin: another asker's *IDN? answered first
+            def publish(_c, topic, payload, **_kw):
+                sent.append((topic, payload))
+                doc = json.loads(payload)
+                link.feed(json.dumps({'command': '*IDN?', 'raw': 'theirs', 'correlation_id': 'page-loop-1'}))
+                link.feed(json.dumps({'command': '*IDN?', 'raw': 'no id'}))
+                link.feed(json.dumps({'command': '*IDN?', 'raw': 'mine', 'correlation_id': doc['correlation_id']}))
+        was, gc.BusLink.echoes = gc.BusLink.echoes, False
+        running, capture_store.agent_running = capture_store.agent_running, lambda now=None: False
+        try:
+            link = gc.BusLink('APK.audio/System/Protocols/visa/Device/Generator/33210A/DevX/Write', client=Client())
+            self.assertEqual(link.ask('*IDN?', timeout=0.5).get('raw'), 'mine')
+            topic, payload = sent[0]
+            self.assertTrue(topic.endswith('/DevX/Write'))
+            self.assertEqual(json.loads(payload)['command'], '*IDN?')
+            self.assertTrue(gc.BusLink.echoes)
+        finally:
+            gc.BusLink.echoes, capture_store.agent_running = was, running
+
 
 STEPS = (0.02, 0.2, 1.0, 10.0, 100.0)
 

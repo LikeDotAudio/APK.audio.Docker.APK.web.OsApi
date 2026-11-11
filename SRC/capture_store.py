@@ -285,27 +285,36 @@ def unit_of_write_topic(topic):
     return 'visa/' + rest if rest.count('/') == 2 and all(rest.split('/')) else None
 
 
-def gate(topic, command, by, ttl_s=None, running=None):
+def gate(topic, command, by, ttl_s=None, running=None, correlation_id=None):
     """(topic, payload) for a publish to `topic` (contracts gateUnitWrite): a VISA unit's
     `…/Write` goes through the gate; any other topic is returned unchanged."""
     device = unit_of_write_topic(topic)
     if device is None:
         return topic, command
-    return write_to(device, command, by, ttl_s, running)
+    return write_to(device, command, by, ttl_s, running, correlation_id)
 
 
-def write_to(device, command, by, ttl_s=None, running=None):
+def write_to(device, command, by, ttl_s=None, running=None, correlation_id=None):
     """(topic, payload) for a write to a VISA unit, through the GPIB golden rule's one gate.
 
     The agent running: a request on RELAY_TOPIC, which it queues behind every exchange
     already in flight on that unit, sends first in line, and drops when not sendable
     within `ttl_s` (a catch-up after its moment is a wrong reading). The agent not
     running: the unit's own `…/Write` — no asker is talking to it then, so there is no
-    exchange to collide with, and ⏻ ALL OFF must still reach the bench."""
+    exchange to collide with, and ⏻ ALL OFF must still reach the bench.
+
+    WHO ASKED (ROAD-3616): with `correlation_id`, the unit's `/Reply` carries it back, so
+    the asker matches its own answer by id — the relay passes it on, and the plugin's own
+    `/Write` takes it as `{"command", "correlation_id"}`."""
     running = agent_running() if running is None else running
     if running:
         doc = {'device': device, 'command': command, 'by': by}
         if ttl_s is not None:
             doc['ttl_s'] = float(ttl_s)
+        if correlation_id:
+            doc['correlation_id'] = str(correlation_id)
         return RELAY_TOPIC, json.dumps(doc)
-    return f"{os_topics.PROTOCOLS_ROOT}/visa/Device/{device.split('/', 1)[1]}/Write", command
+    topic = f"{os_topics.PROTOCOLS_ROOT}/visa/Device/{device.split('/', 1)[1]}/Write"
+    if correlation_id:
+        return topic, json.dumps({'command': command, 'correlation_id': str(correlation_id)})
+    return topic, command
