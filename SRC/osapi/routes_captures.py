@@ -9,6 +9,7 @@ these routes read its SQLite file, read-only, through capture_store.py.
     GET /api/captures/rigs?device=&since=      one device's rigs over time: [{ts, readings}]
     GET /api/captures/rig?device=&ts=          the whole rig as it was at ts (the last one at or before it)
     GET /api/captures/reads?device=&since=&leaf=   the live reads themselves
+    GET /api/captures/sessions?since=&until=   when RECORD was on: [{from, to, open, why}] (ROAD-3744)
     GET /api/captures/attention?since=         attention items, newest first
     GET /api/captures/selftests?device=&full=1  the unit's hourly self-tests and calibration, newest
                                                  first — never pruned (owner, 2026-11-07); no device: the
@@ -119,6 +120,14 @@ def get_capture_reads(self, path, qs):
         args.append(leaf)
     rows = rec.query(sql + ' ORDER BY ts DESC LIMIT ?', (*args, _limit(qs)))
     return self.send_json({'device': device, 'reads': [{'ts': t, 'leaf': lf, 'value': v} for t, lf, v in reversed(rows)]})
+
+
+@GET.route('/api/os/captures/sessions', '/api/captures/sessions')
+def get_capture_sessions(self, path, qs):
+    rec = _recorder(self)
+    if rec is None:
+        return None
+    return self.send_json(rec.sessions(_time(qs, 'since', time.time() - 86400), _time(qs, 'until', time.time() + 1)))
 
 
 @GET.route('/api/os/captures/selftests', '/api/captures/selftests')

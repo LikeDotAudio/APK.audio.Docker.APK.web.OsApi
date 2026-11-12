@@ -55,21 +55,46 @@ class Gate(unittest.TestCase):
             self.assertEqual(json.loads(payload) if isinstance(want, dict) else payload, want, c['why'])
 
 
+class Sessions(unittest.TestCase):
+    def test_edges_pair_into_sessions_and_a_repeat_adds_nothing(self):
+        got = cs.sessions_of([(10, 1, 'RECORD'), (12, 1, 'RECORD'), (20, 0, 'STOP'), (25, 0, 'STOP'), (30, 1, 'RECORD')],
+                             said=38, running=True, now=40)
+        self.assertEqual(got, [{'from': 10, 'to': 20, 'open': False, 'why': 'STOP'},
+                               {'from': 30, 'to': 40, 'open': True, 'why': None}])
+
+    def test_an_open_session_with_the_agent_silent_ends_at_its_last_status(self):
+        got = cs.sessions_of([(30, 1, 'RECORD')], said=55, running=False, now=900)
+        self.assertEqual((got[0]['to'], got[0]['open'], got[0]['unproven']), (55, False, True))
+
+    def test_a_stop_before_any_record_is_no_session(self):
+        self.assertEqual(cs.sessions_of([(5, 0, 'STOP')], now=9), [])
+
+
 class File(unittest.TestCase):
     def setUp(self):
         self.path = os.path.join(tempfile.mkdtemp(), 'captures.sqlite')
         db = sqlite3.connect(self.path)
         db.executescript('''
             CREATE TABLE rigs (ts REAL NOT NULL, device TEXT NOT NULL, readings INTEGER NOT NULL, state TEXT NOT NULL);
-            CREATE TABLE agent (name TEXT PRIMARY KEY, ts REAL NOT NULL, doc TEXT NOT NULL);''')
+            CREATE TABLE agent (name TEXT PRIMARY KEY, ts REAL NOT NULL, doc TEXT NOT NULL);
+            CREATE TABLE sessions (ts REAL NOT NULL, recording INTEGER NOT NULL, why TEXT);''')
         now = time.time()
         db.execute('INSERT INTO rigs VALUES (?,?,?,?)', (now - 5, 'visa/DMM/34401A/Dev7', 2, zlib.compress(b'{"a": "b"}')))
         db.execute('INSERT INTO rigs VALUES (?,?,?,?)', (now - 9999, 'visa/DMM/34401A/Dev8', 2, '{}'))
         db.execute('INSERT INTO agent VALUES (?,?,?)', ('recorder', now - 3, json.dumps(
             {'nabs': {'visa/DMM/34401A/Dev7': {'settings': ['Get_Function'], 'good': 1}}, 'note': 'recording'})))
+        for ts, on, why in ((now - 500, 1, 'RECORD'), (now - 400, 0, 'STOP'), (now - 100, 1, 'RECORD')):
+            db.execute('INSERT INTO sessions VALUES (?,?,?)', (ts, on, why))
         db.commit()
         db.close()
         self.store = cs.Store(self.path)
+        self.now = now
+
+    def test_the_sessions_in_a_window_start_from_the_edge_in_force_before_it(self):
+        got = self.store.sessions(since=self.now - 450, now=self.now)
+        self.assertEqual([(round(self.now - s['from']), s['open']) for s in got['sessions']], [(500, False), (100, True)])
+        self.assertTrue(got['running'])
+        self.assertEqual(self.store.sessions(since=self.now - 300, now=self.now)['sessions'][0]['from'], self.now - 100)
 
     def test_status_is_the_agents_row_with_its_age(self):
         s = self.store.status()

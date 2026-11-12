@@ -13,6 +13,7 @@ THE FILE (one writer: the agent; tables as they always were)
 
   reads, rigs, attention, screens, blobs, nab_known   the recordings
   agent                                               the agent's status, every 10 s
+  sessions                                            every RECORD / STOP edge with its time (ROAD-3744)
 
 `rigs.state` is a contracts/proto/capture_rig.proto `RigSnapshot`, zlib'd;
 rows the Python recorder wrote before ROAD-3532 are zlib'd JSON (or plain JSON),
@@ -150,6 +151,36 @@ def unpack(stored):
     return snapshot(raw)['rig']
 
 
+# ---------------------------------------------------------------- RECORD sessions
+
+def sessions_of(edges, said=None, running=False, now=None):
+    """RECORD / STOP edges [(ts, on, why)] (oldest first) into sessions:
+    [{from, to, open, why}] — `why` is what ended it.
+
+    An edge that says what was already so adds nothing. A session still on at the
+    last edge is OPEN only while the agent is running (its status fresh), and then
+    it runs to `now`; with the agent not running it ends at `said`, the agent's last
+    status — the last moment it was proven recording — and nothing past it is
+    claimed (`unproven: true`): haze until proven."""
+    now = time.time() if now is None else now
+    out, cur = [], None
+    for ts, on, why in edges:
+        on = bool(on)
+        if on and cur is None:
+            cur = {'from': ts, 'to': None, 'open': False, 'why': None}
+            out.append(cur)
+        elif not on and cur is not None:
+            cur.update(to=ts, why=why or 'STOP')
+            cur = None
+    if cur is not None:
+        if running:
+            cur.update(to=now, open=True)
+        else:
+            cur.update(to=max(cur['from'], said or cur['from']), unproven=True,
+                       why='the recorder agent has not said it is recording since')
+    return out
+
+
 # ---------------------------------------------------------------- the library
 
 def model_endpoints(library, device):
@@ -213,6 +244,18 @@ class Store:
         if not status['running']:
             status['note'] = f'the recorder agent last wrote {now - ts:.0f} s ago — is Agent-CAPTURE_RECORDER up?'
         return status
+
+    def sessions(self, since=0.0, until=None, now=None):
+        """The RECORD sessions touching [since, until]: the edge in force at `since` and
+        every edge after it (sessions_of), with the agent's status. [] before the first edge."""
+        now = time.time() if now is None else now
+        until = now + 1 if until is None else until
+        before = self.query('SELECT ts, recording, why FROM sessions WHERE ts<? ORDER BY ts DESC LIMIT 1', (since,))
+        rows = self.query('SELECT ts, recording, why FROM sessions WHERE ts>=? AND ts<=? ORDER BY ts', (since, until))
+        st = self.status(now)
+        out = sessions_of(before + rows, st.get('said'), bool(st.get('running')), now)
+        return {'sessions': [s for s in out if s['to'] >= since],
+                'recording': st.get('recording'), 'running': bool(st.get('running')), 'said': st.get('said')}
 
     def devices(self):
         """Every device the file has a rig of: {device: newest ts}."""
