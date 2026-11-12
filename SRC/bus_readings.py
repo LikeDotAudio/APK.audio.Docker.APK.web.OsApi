@@ -56,6 +56,7 @@ import time
 import bus
 import os_topics
 from os_topics import sanitize_segment              # noqa: F401 — re-exported, the contract's rule
+import report  # noqa: E402 — say it on the bus too (ROAD-3695)
 
 BROKER_HOST = bus.BROKER_HOST
 BROKER_PORT = bus.BROKER_PORT
@@ -111,7 +112,7 @@ class BusReadings:
             self.client = client
         except Exception as exc:                     # noqa: BLE001 — reported, never fatal
             self.error = f'{type(exc).__name__}: {exc}'
-            print(f'⚠️  [READINGS] cannot reach the broker at {self.host}:{self.port}: {self.error}')
+            report.log('warn', f'⚠️  [READINGS] cannot reach the broker at {self.host}:{self.port}: {self.error}')
 
     def _on_connect(self, client, _userdata, _flags, reason, _properties=None):
         failed = getattr(reason, 'is_failure', None)

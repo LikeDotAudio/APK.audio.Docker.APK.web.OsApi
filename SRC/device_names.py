@@ -43,6 +43,7 @@ import re
 from collections import Counter
 
 import os_roots
+import report  # noqa: E402 — say it on the bus too (ROAD-3695)
 
 # Not this file's folder: system/ is web-static's APK:OS. See os_roots.
 OS_ROOT = os_roots.OS_ROOT
@@ -76,7 +77,7 @@ def _load(path):
     except OSError:
         if path not in _CACHE:
             _CACHE[path] = (None, {})
-            print(f'⚠️  [NAMES] not available, device tabs keep their folder names: {path}')
+            report.log('warn', f'⚠️  [NAMES] not available, device tabs keep their folder names: {path}')
         return {}
     cached = _CACHE.get(path)
     if cached and cached[0] == stamp:
@@ -85,7 +86,7 @@ def _load(path):
         with open(path, 'r', encoding='utf-8') as handle:
             table = json.load(handle)
     except (OSError, ValueError) as exc:
-        print(f'⚠️  [NAMES] unreadable, device tabs keep their folder names: {path}: {exc}')
+        report.log('warn', f'⚠️  [NAMES] unreadable, device tabs keep their folder names: {path}: {exc}')
         table = {}
     _CACHE[path] = (stamp, table)
     return table

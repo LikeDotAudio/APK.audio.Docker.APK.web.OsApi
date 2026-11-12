@@ -10,12 +10,13 @@
 """
 
 from osapi.routing import GET, POST
+import report  # noqa: E402 — say it on the bus too (ROAD-3695)
 
 try:
     import tone_stepper
 except Exception as _err:                        # noqa: BLE001 — reported, never fatal
     tone_stepper = None
-    print(f'⚠️  [STEPPER] not available: {_err}')
+    report.log('warn', f'⚠️  [STEPPER] not available: {_err}')
 
 
 def _stepper():
@@ -26,7 +27,7 @@ def _stepper():
 def get_stepper(self, path, qs):
     s = _stepper()
     if s is None:
-        return self.send_json({'error': 'the tone stepper is not running'}, 503)
+        return self.send_json({'error': 'the tone stepper is not running', 'code': 'service_unreachable'}, 503)
     try:
         limit = max(1, min(200, int((qs.get('limit') or ['20'])[0])))
     except ValueError:
@@ -40,7 +41,7 @@ def get_stepper(self, path, qs):
 def post_stepper(self, path, payload):
     s = _stepper()
     if s is None:
-        return self.send_json({'error': 'the tone stepper is not running'}, 503)
+        return self.send_json({'error': 'the tone stepper is not running', 'code': 'service_unreachable'}, 503)
     payload = payload if isinstance(payload, dict) else {}
     action = str(payload.get('action') or '').strip().lower()
     if action == 'stop':

@@ -223,7 +223,7 @@ def test_health_and_time(served):
 
 def test_unknown_api_is_json_404_and_shell_is_served(served):
     status, headers, body = ask(served, 'GET', '/api/no/such/thing')
-    assert status == 404 and body == {'ok': False, 'error': 'no such endpoint: /api/no/such/thing'}
+    assert status == 404 and body == {'ok': False, 'error': 'no such endpoint: /api/no/such/thing', 'code': 'http_not_found'}
     status, headers, body = ask(served, 'GET', '/')
     assert status == 200 and b'<title>shell</title>' in body
     status, _h, _b = ask(served, 'GET', '/APK:OS/index.html')

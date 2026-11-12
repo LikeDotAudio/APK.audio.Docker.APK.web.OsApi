@@ -11,6 +11,7 @@ import time
 import urllib.request
 
 from osapi.context import REPO_ROOT
+import report  # noqa: E402 — say it on the bus too (ROAD-3695)
 
 
 # ---------------------------------------------------------------- the clock
@@ -48,7 +49,7 @@ try:
     import bus_readings
 except Exception as _readings_error:              # noqa: BLE001 — reported, never fatal
     bus_readings = None
-    print(f'⚠️  [CLOCK] bus readings not available: {_readings_error}')
+    report.log('warn', f'⚠️  [CLOCK] bus readings not available: {_readings_error}')
 
 
 def kernel_boot_id():

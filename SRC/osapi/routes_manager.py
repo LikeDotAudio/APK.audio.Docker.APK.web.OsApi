@@ -234,12 +234,12 @@ def get_endpoints(self, path, qs):
     except urllib.error.HTTPError as answer:
         upstream = answer                         # DockTor's own error is an answer
     except (urllib.error.URLError, OSError, ValueError):
-        return self.send_json({'error': 'docktor unreachable'}, 503)
+        return self.send_json({'error': 'docktor unreachable', 'code': 'service_unreachable'}, 503)
     with upstream:
         try:
             raw = upstream.read(ENDPOINTS_MAX_BYTES + 1)
         except OSError:
-            return self.send_json({'error': 'docktor unreachable'}, 503)
+            return self.send_json({'error': 'docktor unreachable', 'code': 'service_unreachable'}, 503)
         status = upstream.status
     if len(raw) > ENDPOINTS_MAX_BYTES:
         return self.send_json({'error': 'docktor answered more than 4 MB'}, 502)
@@ -275,12 +275,12 @@ def get_stack_containers(self, path, qs):
     except urllib.error.HTTPError as answer:
         upstream = answer
     except (urllib.error.URLError, OSError, ValueError):
-        return self.send_json({'error': 'docktor unreachable'}, 503)
+        return self.send_json({'error': 'docktor unreachable', 'code': 'service_unreachable'}, 503)
     with upstream:
         try:
             raw = upstream.read(ENDPOINTS_MAX_BYTES + 1)
         except OSError:
-            return self.send_json({'error': 'docktor unreachable'}, 503)
+            return self.send_json({'error': 'docktor unreachable', 'code': 'service_unreachable'}, 503)
         status = upstream.status
     if len(raw) > ENDPOINTS_MAX_BYTES:
         return self.send_json({'error': 'docktor answered more than 4 MB'}, 502)

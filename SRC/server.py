@@ -102,6 +102,7 @@ CODE_ROOT = os.path.dirname(os.path.abspath(__file__))
 if CODE_ROOT not in sys.path:
     sys.path.insert(0, CODE_ROOT)
 
+import report  # noqa: E402 — the OS API's voice on the report contract (ROAD-3695)
 from osapi.context import (  # noqa: E402
     DEFAULT_PORT, ENGINE_ROOT, OS_ROOT, PORTAL_ROOT, REPO_ROOT,
     capture_store, device_panels, discovery_sweep, env_switched_off, hour_chime)
@@ -515,6 +516,13 @@ class ApkOsHandler(BaseHTTPRequestHandler):
 
     # -- helpers -----------------------------------------------------------
     def send_json(self, payload, status=200):
+        # EVERY ERROR REPLY CARRIES A CATALOGUE CODE (ROAD-3695): a `{'error': …}`
+        # that names none gets report.error_code's — the reader looks the words
+        # up in contracts/problems/problems.json — and a 5xx is said as an error
+        # LogLine on System/Log/osapi/error.
+        if status >= 400:
+            payload = report.with_code(payload, status)
+            report.reply_failed(status, getattr(self, 'path', ''), payload)
         body = json.dumps(payload).encode('utf-8')
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
@@ -1007,6 +1015,8 @@ def main():
 
     if routes_stepper.tone_stepper is not None and capture_store and not args.no_captures:
         print(f'    Stepper     : {routes_stepper.tone_stepper.start()}')
+
+    print(f'    Reports     : {report.start()["note"]}')
 
     if routes_red_flags.red_flags is not None and not args.no_captures:
         state = routes_red_flags.red_flags.start()

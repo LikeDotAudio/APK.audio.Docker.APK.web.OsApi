@@ -83,6 +83,7 @@ from datetime import datetime, timedelta
 import bus
 import os_roots
 import os_topics
+import report  # noqa: E402 — say it on the bus too (ROAD-3695)
 
 # FOUND, NOT COUNTED, AND THE WITNESS IS A DIRECTORY THAT STILL EXISTS.
 #
@@ -227,7 +228,7 @@ def vocabulary(model):
                 with open(path, 'r', encoding='utf-8') as fh:
                     found = json.load(fh)
             except (OSError, ValueError) as exc:
-                print(f'⚠️  [CHIME] {model}: {exc}')
+                report.log('warn', f'⚠️  [CHIME] {model}: {exc}')
                 found = {}
             break
     _vocabularies[model] = found
@@ -794,7 +795,7 @@ def _connect(name):
         return client
     except Exception as err:                      # noqa: BLE001 — any broker fault
         _broker_muted_until[0] = time.time() + BROKER_MUTE_S
-        print(f'⚠️  [CHIME] broker did not take the hour: {err} '
+        report.log('warn', f'⚠️  [CHIME] broker did not take the hour: {err} '
               f'— muted for {BROKER_MUTE_S}s')
         _set(note=f'broker did not take the hour: {err}')
         return None
@@ -950,7 +951,7 @@ def _loop():
         try:
             chime(trigger)
         except Exception as exc:                  # noqa: BLE001 — an hour never kills the loop
-            print(f'⚠️  [CHIME] {type(exc).__name__}: {exc}')
+            report.log('warn', f'⚠️  [CHIME] {type(exc).__name__}: {exc}')
             _set(state='idle', note=f'{type(exc).__name__}: {exc}',
                  next_at=int(next_hour_at()))
         # A requested chime must not consume the hour it was rung inside of.

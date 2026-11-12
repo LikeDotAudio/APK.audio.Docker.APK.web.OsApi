@@ -116,7 +116,7 @@ class EndpointsRelay(unittest.TestCase):
 
     def test_docktor_down_is_503(self):
         status, body = self.ask('GET', '/api/endpoints', f'http://127.0.0.1:{free_port()}')
-        self.assertEqual((status, body), (503, {'error': 'docktor unreachable'}))
+        self.assertEqual((status, body), (503, {'error': 'docktor unreachable', 'code': 'service_unreachable'}))
 
     def test_the_timeout_is_two_seconds_and_the_default_is_host_loopback(self):
         self.assertEqual(routes_manager.ENDPOINTS_TIMEOUT_S, 2)

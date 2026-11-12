@@ -29,7 +29,7 @@ def post_all_off(self, path, payload):
         return None
     mod, rec, panels, library, bus = parts
     if not bus.available():
-        return self.send_json({'error': 'no bus: nothing could be sent'}, 503)
+        return self.send_json({'error': 'no bus: nothing could be sent', 'code': 'broker_unreachable'}, 503)
     # One connection for the whole press, not one per unit.
     batch = []
     result = mod.all_off(lambda t, c, r: batch.append({'topic': t, 'payload': c, 'retain': r}), library,

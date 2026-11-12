@@ -33,6 +33,7 @@ import threading
 
 import bus
 import os_topics
+import report  # noqa: E402 — say it on the bus too (ROAD-3695)
 
 BROKER_HOST = bus.BROKER_HOST
 BROKER_PORT = bus.BROKER_PORT
@@ -78,7 +79,7 @@ class DevicePanels:
             self.client = client
         except Exception as exc:                     # noqa: BLE001 — reported, never fatal
             self.error = f'{type(exc).__name__}: {exc}'
-            print(f'⚠️  [PANELS] cannot reach the broker at {self.host}:{self.port}: {self.error}')
+            report.log('warn', f'⚠️  [PANELS] cannot reach the broker at {self.host}:{self.port}: {self.error}')
 
     def consoles(self):
         """The console tree to walk. Starts the feed on first use."""

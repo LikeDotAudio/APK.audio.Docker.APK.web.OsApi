@@ -66,11 +66,12 @@ try:
     import network_candidates
 except Exception as _candidates_error:            # noqa: BLE001 — reported, never fatal
     network_candidates = None
-    print(f'⚠️  [SWEEP] candidates not available: {_candidates_error}')
+    report.log('warn', f'⚠️  [SWEEP] candidates not available: {_candidates_error}')
 
 import bus
 import os_roots
 import os_topics
+import report  # noqa: E402 — say it on the bus too (ROAD-3695)
 
 # The reachability PLUGIN.PING publishes. Soft, like every optional import here:
 # without it the sweep still derives points, and every verdict says it cannot tell.
@@ -78,7 +79,7 @@ try:
     import bus_readings
 except Exception as _readings_error:              # noqa: BLE001 — reported, never fatal
     bus_readings = None
-    print(f'⚠️  [SWEEP] bus readings not available: {_readings_error}')
+    report.log('warn', f'⚠️  [SWEEP] bus readings not available: {_readings_error}')
 
 # Not this file's folder: the display trees are web-static's. See os_roots.
 OS_ROOT = os_roots.OS_ROOT
@@ -207,7 +208,7 @@ def builder():
         _builder = module
     except Exception as exc:                      # noqa: BLE001 — reported, never fatal
         _builder_error = f'{type(exc).__name__}: {exc}'
-        print(f'⚠️  [SWEEP] cannot load {BUILDER_PATH}: {_builder_error}')
+        report.log('warn', f'⚠️  [SWEEP] cannot load {BUILDER_PATH}: {_builder_error}')
     return _builder
 
 
@@ -386,7 +387,7 @@ def _publish(messages):
         return None
     except Exception as err:                      # noqa: BLE001 — any broker fault
         _broker_muted_until[0] = time.time() + BROKER_MUTE_S
-        print(f'⚠️  [SWEEP] broker did not take the sweep: {err} '
+        report.log('warn', f'⚠️  [SWEEP] broker did not take the sweep: {err} '
               f'— muted for {BROKER_MUTE_S}s')
         return f'broker did not take the sweep: {err}'
 
@@ -457,14 +458,14 @@ def _publish_candidates():
     try:
         rows = network_candidates.candidates()
     except Exception as err:                      # noqa: BLE001 — never fatal
-        print(f'⚠️  [SWEEP] candidates not announced: {err}')
+        report.log('warn', f'⚠️  [SWEEP] candidates not announced: {err}')
         return None
     messages = []
     for row in rows:
         try:
             topic = candidate_topic(row['id'])
         except os_topics.TopicError as err:      # an interface name the contract refuses
-            print(f'⚠️  [SWEEP] candidate {row.get("id")!r} not announced: {err}')
+            report.log('warn', f'⚠️  [SWEEP] candidate {row.get("id")!r} not announced: {err}')
             continue
         messages.append({'topic': topic, 'payload': json.dumps(row), 'retain': True})
     return _publish(messages)
@@ -977,7 +978,7 @@ def _loop():
             try:
                 recheck_due()
             except Exception as exc:      # noqa: BLE001 — never kills the loop
-                print(f'⚠️  [SWEEP] re-probe: {type(exc).__name__}: {exc}')
+                report.log('warn', f'⚠️  [SWEEP] re-probe: {type(exc).__name__}: {exc}')
             module = builder()
             if not module:
                 continue
@@ -989,7 +990,7 @@ def _loop():
         try:
             sweep_once(trigger)
         except Exception as exc:                  # noqa: BLE001 — a sweep never kills the loop
-            print(f'⚠️  [SWEEP] {type(exc).__name__}: {exc}')
+            report.log('warn', f'⚠️  [SWEEP] {type(exc).__name__}: {exc}')
             _set(state='idle', note=f'{type(exc).__name__}: {exc}',
                  next_at=int(time.time()) + SWEEP_INTERVAL_S)
 

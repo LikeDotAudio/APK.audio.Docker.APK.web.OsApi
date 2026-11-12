@@ -36,6 +36,7 @@ import time
 import zlib
 
 import os_topics
+import report  # noqa: E402 — say it on the bus too (ROAD-3695)
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _CONFIG = configparser.ConfigParser()
@@ -258,7 +259,7 @@ class Store:
                 lambda topic, payload, retain: bus.publish_one(topic, payload, retain=retain, client_id='apkos-captures'),
                 kind, doc)
         except Exception as err:                    # noqa: BLE001 — a lost broadcast is not a lost setup
-            print(f'⚠️  [CAPTURES] {kind} slot not filled: {err}')
+            report.log('warn', f'⚠️  [CAPTURES] {kind} slot not filled: {err}')
             return None
 
 

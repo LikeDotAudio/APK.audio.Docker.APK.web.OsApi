@@ -104,6 +104,7 @@ import subprocess
 from datetime import datetime
 
 import os_roots
+import report  # noqa: E402 — say it on the bus too (ROAD-3695)
 
 # netgear-agent's leaves, held by the one bus subscriber in this process. Soft:
 # without it every read says so, and the inventory still answers.
@@ -111,7 +112,7 @@ try:
     import bus_readings
 except Exception as _readings_error:              # noqa: BLE001 — reported, never fatal
     bus_readings = None
-    print(f'⚠️  [NETGEAR] bus readings not available: {_readings_error}')
+    report.log('warn', f'⚠️  [NETGEAR] bus readings not available: {_readings_error}')
 
 
 def _switched_off(name):

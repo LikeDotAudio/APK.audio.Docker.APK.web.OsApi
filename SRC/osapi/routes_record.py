@@ -36,9 +36,9 @@ def post_record(self, path, payload):
     try:
         import bus
     except Exception as err:                        # noqa: BLE001
-        return self.send_json({'error': f'no bus: {err}'}, 501)
+        return self.send_json({'error': f'no bus: {err}', 'code': 'osapi_module_missing'}, 501)
     if not bus.available():
-        return self.send_json({'error': 'no bus: the recorder could not be told'}, 503)
+        return self.send_json({'error': 'no bus: the recorder could not be told', 'code': 'broker_unreachable'}, 503)
     on = bool((payload or {}).get('on'))
     try:
         bus.publish_one(RECORD_TOPIC, '1' if on else '0', retain=True, qos=1, client_id='apkos-record')
