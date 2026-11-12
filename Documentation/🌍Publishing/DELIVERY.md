@@ -272,5 +272,29 @@ push; bare-metal runs are started by hand; the snapshot step runs only inside a 
   separate read-only listener for that one route that MANAGER.Docktor has been asked to add
   (handoff to W06). Until then the container's answer is the 503.
 
+## Delivered 2026-11-11 – 2026-11-12
+
+From this repository's own commits (the commit message is the record):
+
+- Certificates: a try with no answer keeps the last real one (ROAD-3615); every command certified on the page unlocks the panel, and the page says which rule did (ROAD-3608) (`f57bed1`)
+- ROAD-3622: the BIM library snapshot carries the icon-size fader (apk-icon-size.js beside library.html) (`dc24c0e`)
+- Certify and the instrument page match their own /Reply by id, not by command text (ROAD-3616) (`79ea647`)
+- Decorations: every save is appended to decorations.csv (at, iso, action, text, emoji, note) beside the store; GET /api/decorations/log (?format=csv); words typed into the emoji box are kept as the note, not refused (`d9ed4d9`)
+- 🐞 Retry with debug: POST /api/os/captures/red-flags/retry {id} (`8616d9a`)
+- Certify: a clear round while the OS API restarts reads 'the OS API did not answer (HTTP n, restarting?)', not a SyntaxError about '<'; a later clear that works settles 'last reset' (`fdccb6e`)
+- Failures first: every failed command is a red-flag ticket AND an error log line; ⬇ Failures report and per-run 'download failures' on the instrument page (`8379db3`)
+- ROAD-3686: routes_record.py builds RECORD_TOPIC from os_topics (CAPTURE_RECORD), not a literal root (`9752965`)
+- Instrument page: light green when the unit is approved (its panel unlocked — certificate, every command's passing try, or declaration) (`59b0143`)
+- ROAD-3682: [contracts] version 2.4.0 — follows the contracts bump (report contract, DeviceRecord.services) (`00bb7f2`)
+- test(capture_store): the gate's vectors carry correlation_id too (ROAD-3684) (`ade0e14`)
+- Certify makes a command's own prerequisite first (arg.before, e.g. PWM:DEViation:DCYCle under FUNCtion PULSe) and puts it back; a failures report finds every ticket of the unit in any resource spelling (`aa9b0b7`)
+- OsApi reports through the SDK: every error reply carries a catalogue code; 5xx and warnings are LogLines (ROAD-3695 step 5) (`b89170e`)
+- builder: every job output line and the job's end are LogLines (ROAD-3695 step 8) (`1d52892`)
+- bench_asker: Tests pages ask their units while open, one plain qualified query at a time; Power controls through the gate (ROAD-3674/3675/3676) (`6d485a3`)
+- A full pass is every command it ran passing: commands withheld by policy (calibration, security, comms, files, memory, actions a certificate never takes) no longer hold a certificate at PARTIAL or keep the tries rule from unlocking (`c99a5f5`)
+- Instrument page: CLEAR FAILURES and a 'never certified' button (`f831b76`)
+- Certify: CALCulate, a child :FORMat, DELay and <arg names> no longer read as CAL/FORM/DEL/SEC — the 4263A's parameter pair and its six rigs were withheld for good (`377d8ed`)
+- red flags: a flag PLUGIN.VISA blames on the gateway is one visa/gateway/<host> ticket (ROAD-3732) (`8234239`)
+
 ## Releases
 - **Released `2.0.0`, tag `v2.0.0`** (2026-11-01, ROAD-3452, the owner's V2) — no SDK pin; every manifest says 2.0.0; GitHub release `v2.0.0`.
