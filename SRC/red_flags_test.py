@@ -32,6 +32,22 @@ class RedFlagsTest(unittest.TestCase):
     def tearDown(self):
         self.dir.cleanup()
 
+    def test_a_gateway_that_drops_every_link_is_one_gateway_ticket(self):
+        # ROAD-3732: four units behind one E5810, the plugin blames the gateway
+        units = ['Power/66101A/Dev730-0', 'Power/66103A/Dev730-3', 'Oscilloscope/54641D/Dev76', 'LCR/4263A/Dev711']
+        for unit in units:
+            body = json.loads(reply(why='gateway closed the connection — the gateway 44.44.44.222 failed, not the unit'))
+            body['red_flag'].update(scope='gateway', gateway='44.44.44.222')
+            t = self.book.feed(f'{red_flags.os_topics.PROTOCOLS_ROOT}/visa/Device/{unit}/Reply', json.dumps(body).encode())
+        tickets = self.book.tickets()
+        self.assertEqual(len(tickets), 1, [x['device'] for x in tickets])
+        self.assertEqual((t['device'], t['command'], t['count']), ('visa/gateway/44.44.44.222', '(the gateway)', 4))
+        self.assertIn('LCR/4263A/Dev711', t['why'])
+        self.assertNotIn('not answering', t['why'])
+        # a unit's own failure still gets its own ticket
+        self.book.feed(TOPIC, reply())
+        self.assertEqual(len(self.book.tickets()), 2)
+
     def test_device_is_the_recorders_key(self):
         self.assertEqual(red_flags.device_of(TOPIC), 'visa/DMM/34401A/DevttyUSB0')
         self.assertIsNone(red_flags.device_of(TOPIC[:-len('/Reply')] + '/Read'))

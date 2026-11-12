@@ -21,7 +21,9 @@ ONE TICKET PER CAUSE, NOT PER COUNT. A ticket is (device, command, kind); while
 it is open the same flag again bumps its `count`, `last` and latest `why` /
 `elapsed_ms` (and keeps the slowest seen), so a meter polled once a second that
 keeps timing out is one ticket that says 3600, not 3600 tickets. A closed
-ticket stays closed: the same flag after it opens a new one.
+ticket stays closed: the same flag after it opens a new one. A flag the plugin
+found to be the GATEWAY's (`scope: gateway`) is filed on `visa/gateway/<host>`:
+one ticket for every unit behind it (ROAD-3732).
 
 Read by /api/os/captures/red-flags (osapi/routes_red_flags.py). Tunables in
 config.ini [red_flags]; APKOS_RED_FLAGS_<KEY> wins.
@@ -88,6 +90,17 @@ def device_of(topic):
     return '/'.join([parts[0]] + parts[2:])
 
 
+GATEWAY_COMMAND = '(the gateway)'
+
+
+def gateway_of(flag):
+    """The gateway a flag is filed against (`scope: gateway`, PLUGIN.VISA), else None."""
+    if flag.get('scope') != 'gateway':
+        return None
+    gateway = str(flag.get('gateway') or '').strip().lower()
+    return gateway if gateway and '/' not in gateway else None
+
+
 class Tickets:
     """The ticket book. `feed()` is the whole behaviour; the rest is plumbing."""
 
@@ -129,7 +142,17 @@ class Tickets:
         flag = env.get('red_flag') if isinstance(env, dict) else None
         if not isinstance(flag, dict):
             return None
-        return self.flag(device, env.get('resource'), str(env.get('command') or ''), flag)
+        command = str(env.get('command') or '')
+        gateway = gateway_of(flag)
+        if gateway:
+            # ONE GATEWAY TICKET (ROAD-3732): the plugin found the GATEWAY at
+            # fault (no connection, no link, every link closed), so every unit's
+            # flag bumps one ticket for it — "the gateway failed N×", not N
+            # tickets each saying an instrument is not answering. Its why names
+            # the latest unit and command.
+            flag = dict(flag, why=f"{flag.get('why') or ''} [last: {command!r} on {device}]")
+            return self.flag(f'visa/gateway/{gateway}', env.get('resource'), GATEWAY_COMMAND, flag)
+        return self.flag(device, env.get('resource'), command, flag)
 
     def flag(self, device, resource, command, flag):
         now = self.clock()
