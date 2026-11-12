@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS tickets (
   count INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'open', note TEXT);
 CREATE INDEX IF NOT EXISTS tickets_open ON tickets (status, device, command, kind);
 CREATE INDEX IF NOT EXISTS tickets_last ON tickets (last);
+CREATE TABLE IF NOT EXISTS retries (
+  ticket INTEGER PRIMARY KEY, at REAL NOT NULL, doc TEXT NOT NULL);
 """
 
 COLUMNS = ('id', 'opened', 'last', 'closed', 'device', 'resource', 'command', 'kind', 'code', 'why',
@@ -181,13 +183,54 @@ class Tickets:
             if self.db is None:
                 return []
             rows = self.db.execute(sql + ' ORDER BY last DESC LIMIT ?', args + [limit]).fetchall()
-        return [dict(zip(COLUMNS, r)) for r in rows]
+            out = [dict(zip(COLUMNS, r)) for r in rows]
+            # 🐞 the last Retry with debug of each ticket, said on its row (retry_debug.py)
+            ids = [t['id'] for t in out]
+            kept = {}
+            if ids:
+                marks = ','.join('?' * len(ids))
+                for ticket, doc in self.db.execute(f'SELECT ticket, doc FROM retries WHERE ticket IN ({marks})', ids):
+                    try:
+                        kept[ticket] = json.loads(doc)
+                    except ValueError:
+                        pass
+        for t in out:
+            if t['id'] in kept:
+                d = kept[t['id']]
+                t['last_retry'] = {k: d.get(k) for k in ('retry', 'started', 'finished', 'ok', 'verdict')}
+        return out
+
+    def ticket(self, ticket_id):
+        """One ticket by its number, or None."""
+        with self.lock:
+            return self._ticket(int(ticket_id)) if self.db is not None else None
+
+    def save_retry(self, ticket_id, doc):
+        """Keep `doc` (one finished Retry with debug, its whole trace) as this ticket's last."""
+        with self.lock:
+            if self.db is None:
+                return
+            self.db.execute('INSERT OR REPLACE INTO retries (ticket, at, doc) VALUES (?,?,?)',
+                            (int(ticket_id), self.clock(), json.dumps(doc)))
+            self.db.commit()
+
+    def last_retry(self, ticket_id):
+        """The last Retry with debug of this ticket (its whole trace), or None."""
+        with self.lock:
+            if self.db is None:
+                return None
+            row = self.db.execute('SELECT doc FROM retries WHERE ticket=?', (int(ticket_id),)).fetchone()
+        try:
+            return json.loads(row[0]) if row else None
+        except ValueError:
+            return None
 
     def prune(self):
         with self.lock:
             if self.db is not None:
                 self.db.execute("DELETE FROM tickets WHERE status='closed' AND closed < ?",
                                 (self.clock() - KEEP_CLOSED_DAYS * 86400,))
+                self.db.execute('DELETE FROM retries WHERE ticket NOT IN (SELECT id FROM tickets)')
                 self.db.commit()
 
     def status(self):

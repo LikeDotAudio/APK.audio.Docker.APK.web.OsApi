@@ -285,16 +285,16 @@ def unit_of_write_topic(topic):
     return 'visa/' + rest if rest.count('/') == 2 and all(rest.split('/')) else None
 
 
-def gate(topic, command, by, ttl_s=None, running=None, correlation_id=None):
+def gate(topic, command, by, ttl_s=None, running=None, correlation_id=None, trace=False):
     """(topic, payload) for a publish to `topic` (contracts gateUnitWrite): a VISA unit's
     `…/Write` goes through the gate; any other topic is returned unchanged."""
     device = unit_of_write_topic(topic)
     if device is None:
         return topic, command
-    return write_to(device, command, by, ttl_s, running, correlation_id)
+    return write_to(device, command, by, ttl_s, running, correlation_id, trace)
 
 
-def write_to(device, command, by, ttl_s=None, running=None, correlation_id=None):
+def write_to(device, command, by, ttl_s=None, running=None, correlation_id=None, trace=False):
     """(topic, payload) for a write to a VISA unit, through the GPIB golden rule's one gate.
 
     The agent running: a request on RELAY_TOPIC, which it queues behind every exchange
@@ -305,7 +305,11 @@ def write_to(device, command, by, ttl_s=None, running=None, correlation_id=None)
 
     WHO ASKED (ROAD-3616): with `correlation_id`, the unit's `/Reply` carries it back, so
     the asker matches its own answer by id — the relay passes it on, and the plugin's own
-    `/Write` takes it as `{"command", "correlation_id"}`."""
+    `/Write` takes it as `{"command", "correlation_id"}`.
+
+    DEBUG (🐞 Retry with debug, retry_debug.py): `trace=True` with an id adds `"trace": true`,
+    and PLUGIN.VISA says that one exchange step by step on `<unit>/Trace/<id>`. Never by default."""
+    trace = bool(trace and correlation_id)
     running = agent_running() if running is None else running
     if running:
         doc = {'device': device, 'command': command, 'by': by}
@@ -313,8 +317,13 @@ def write_to(device, command, by, ttl_s=None, running=None, correlation_id=None)
             doc['ttl_s'] = float(ttl_s)
         if correlation_id:
             doc['correlation_id'] = str(correlation_id)
+        if trace:
+            doc['trace'] = True
         return RELAY_TOPIC, json.dumps(doc)
     topic = f"{os_topics.PROTOCOLS_ROOT}/visa/Device/{device.split('/', 1)[1]}/Write"
     if correlation_id:
-        return topic, json.dumps({'command': command, 'correlation_id': str(correlation_id)})
+        env = {'command': command, 'correlation_id': str(correlation_id)}
+        if trace:
+            env['trace'] = True
+        return topic, json.dumps(env)
     return topic, command

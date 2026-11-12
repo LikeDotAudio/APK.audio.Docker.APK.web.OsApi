@@ -4,6 +4,9 @@
 
     GET  /api/os/captures/red-flags?status=open&device=&since=&limit=   tickets, most recent first
     POST /api/os/captures/red-flags/close  {id, note?}                   close one: the cause is dealt with
+    POST /api/os/captures/red-flags/retry  {id}                          🐞 Retry with debug: the ticket's own
+                                                                         command once, traced (retry_debug.py)
+    GET  /api/os/captures/red-flags/retry?retry=<id> | ?ticket=<n>       that retry's steps so far / the last kept
 
 Under /api/os/ because the portal (:8080) and the gateway already forward that prefix.
 """
@@ -16,6 +19,10 @@ try:
     import red_flags
 except Exception as _err:                          # noqa: BLE001 — reported by the route, never fatal
     red_flags = None
+try:
+    import retry_debug
+except Exception as _err:                          # noqa: BLE001 — reported by the route, never fatal
+    retry_debug = None
 
 
 def _arg(qs, name, default=''):
@@ -72,3 +79,31 @@ def post_red_flag_close(self, path, payload):
     if ticket is None:
         return self.send_json({'error': f'no open ticket #{ticket_id}'}, 404)
     return self.send_json(ticket)
+
+
+@POST.route('/api/os/captures/red-flags/retry', '/api/captures/red-flags/retry')
+def post_red_flag_retry(self, path, payload):
+    """🐞 Retry with debug — ONLY the ticket's own command (read from the book by its number)."""
+    if red_flags is None or retry_debug is None:
+        return self.send_json({'error': 'the red-flag book is not available'}, 501)
+    try:
+        ticket_id = int((payload or {}).get('id'))
+    except (TypeError, ValueError):
+        return self.send_json({'error': 'id: the ticket number to retry'}, 400)
+    doc, status = retry_debug.start(ticket_id)
+    return self.send_json(doc, status)
+
+
+@GET.route('/api/os/captures/red-flags/retry', '/api/captures/red-flags/retry')
+def get_red_flag_retry(self, path, qs):
+    if retry_debug is None:
+        return self.send_json({'error': 'the red-flag book is not available'}, 501)
+    ticket = _arg(qs, 'ticket')
+    try:
+        doc = retry_debug.session(retry_id=_arg(qs, 'retry') or None,
+                                  ticket_id=int(ticket) if ticket else None)
+    except ValueError:
+        return self.send_json({'error': 'ticket: a ticket number'}, 400)
+    if doc is None:
+        return self.send_json({'error': 'no such retry'}, 404)
+    return self.send_json(doc)
