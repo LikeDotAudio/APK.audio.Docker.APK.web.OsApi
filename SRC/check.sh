@@ -8,5 +8,5 @@
 #                           because a stack root keeps no loose files — naming.sh)
 set -euo pipefail
 cd "$(dirname "$0")"
-python3 -m py_compile *.py osapi/*.py
+python3 -m py_compile *.py osapi/*.py gui_certificate/*.py instrument_page/*.py
 python3 -m pytest -q -p no:cacheprovider . "$@"

@@ -34,15 +34,16 @@ RETAINED = {
 class PanelsTest(unittest.TestCase):
     def setUp(self):
         self.asked = []
-        self.real = instrument_page._collect
+        # panels() reads _collect from its own module (instrument_page/lookup.py)
+        self.real = instrument_page.lookup._collect
 
         def fake(topic_filter, seconds):
             self.asked.append(topic_filter)
             return dict(RETAINED)
-        instrument_page._collect = fake
+        instrument_page.lookup._collect = fake
 
     def tearDown(self):
-        instrument_page._collect = self.real
+        instrument_page.lookup._collect = self.real
 
     def test_every_box_of_the_model_comes_back_whole(self):
         body, status = instrument_page.panels('6060B')
