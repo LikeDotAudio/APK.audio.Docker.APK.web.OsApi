@@ -13,6 +13,7 @@ import threading
 import time
 
 from osapi.context import OS_ROOT, REPO_ROOT, TASKS_FILE
+import report  # noqa: E402 — every job line is a LogLine too (ROAD-3695)
 
 
 # --------------------------------------------------------------------------
@@ -152,6 +153,9 @@ def start_job(task):
                 stderr=subprocess.STDOUT, text=True, bufsize=1)
             for line in process.stdout:
                 job['log'].append(line.rstrip('\n'))
+                # The Jobs / Builder panes' twin, said once at the source (debug:
+                # a compile is hundreds of lines), whoever is watching.
+                report.log('debug', line.rstrip('\n') or '(blank)', subject=job_id, app='builder', echo=False)
                 if len(job['log']) > 5000:
                     del job['log'][:1000]
             process.wait()
@@ -162,6 +166,9 @@ def start_job(task):
             job['state'] = 'failed'
             job['exit_code'] = -1
         job['finished'] = time.time()
+        report.log('info' if job['state'] == 'ok' else 'error',
+                   f"{job['label']}: {job['state']} (exit {job['exit_code']})", subject=job_id, app='builder',
+                   code=None if job['state'] == 'ok' else 'job_failed', echo=False)
 
     threading.Thread(target=run, daemon=True).start()
     return JOBS[job_id]
