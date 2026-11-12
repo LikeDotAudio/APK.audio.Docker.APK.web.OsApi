@@ -311,6 +311,8 @@ def certify(payload, api_of):
                                                  slow_try_s=_tunable('certify_slow_try_s'),
                                                  declared=declared)
     except Exception as err:                         # noqa: BLE001 — a try that could not finish says so
+        _ticket(prefix, device.get('resource') or resource, command, 'failed', 'gui_certificate_aborted',
+                f'Certify {verb} {command} aborted: {type(err).__name__}: {err}')
         return {'error': f'aborted: {type(err).__name__}: {err}', 'verdict': 'aborted'}, 500
     finally:
         link.close()                                 # hung or not, this try's link is closed
@@ -343,6 +345,11 @@ def certify(payload, api_of):
         said.append(result['why'])
     result['steps'] = [f"{s.get('send')} → {s.get('got', s.get('error'))}" for s in t['steps']]
     if result['verdict'] in ('fail', 'timeout', 'desync'):
+        # Logged as an error every time (owner, 2026-11-11), whether or not the plugin flagged the reply:
+        # a readback that disagreed or a -222 found in the error queue is a failure the wire never saw.
+        _ticket(prefix, device.get('resource') or resource, t.get('scpi') or command, 'failed', 'gui_certificate_failed',
+                f"Certify {verb} {command}: {result['verdict']} — {result.get('why') or ''}",
+                sum(int(st.get('ms') or 0) for st in t.get('steps') or []))
         return {**result, 'error': ' · '.join([result['verdict'] + ' · ' + str(result.get('why') or '')]
                                               + said[1:-1 if result.get('why') else None])}, 422
     return {**result, 'reply': ' · '.join(said)}, 200
@@ -463,6 +470,18 @@ _SEND_IDS = itertools.count(1)            # each send's correlation_id (ROAD-361
 READ_GRACE_S = _tunable('read_grace_s')
 
 
+def _ticket(prefix, resource, command, kind, code, why, elapsed_ms=0):
+    """A failure the plugin did not flag itself still gets a red-flag ticket (and so an
+    error log line): filed under the same device key the plugin's own tickets use."""
+    try:
+        import red_flags
+        device = red_flags.device_of(prefix + '/Reply') or prefix.split('/Device/', 1)[-1]
+        return red_flags.TICKETS.flag(device, resource, command or 'unknown',
+                                      {'kind': kind, 'code': code, 'why': why, 'elapsed_ms': int(elapsed_ms or 0)})
+    except Exception:                                # noqa: BLE001 — the answer stands; only the ticket is lost
+        return None
+
+
 def send(payload):
     """Publish one command on the box's own Write topic and block on its answer."""
     protocol = str(payload.get('protocol') or '').strip()
@@ -528,6 +547,7 @@ def send(payload):
     started = time.time()
     try:
         if not ready.wait(BROKER_ACK_S):
+            _ticket(prefix, resource, command, 'failed', 'visa_command_failed', 'broker never took the command')
             return {'error': 'broker never took the command'}, 502
         try:
             published[0].wait_for_publish(BROKER_ACK_S)
@@ -541,9 +561,9 @@ def send(payload):
             while got['reply'] is None:
                 now = time.time()
                 if now - started > SAFETY_S:
-                    return {'error': f'nothing answered in {SAFETY_S:g} s from {where} — '
-                                     'is its agent running?', 'topic': prefix + '/Write',
-                            'command': command}, 504
+                    why = f'nothing answered in {SAFETY_S:g} s from {where} — is its agent running?'
+                    _ticket(prefix, resource, command, 'timeout', 'visa_command_failed', why, SAFETY_S * 1000)
+                    return {'error': why, 'topic': prefix + '/Write', 'command': command}, 504
                 if not speaks:
                     if not query and now - started > READ_GRACE_S:
                         break                        # a set, to a device with no /Reply
@@ -564,9 +584,10 @@ def send(payload):
     ran_on = str((envelope or {}).get('resource') or '')
     if ran_on and not (same_resource(ran_on, resource)
                        or (own_lan_host(resource) and own_lan_host(ran_on) == own_lan_host(resource))):
-        return {**base, 'sent': True,
-                'error': f'ran on {ran_on}, not {resource} — {where} pointed at another '
-                         'instrument; nothing from it is shown'}, 409
+        why = (f'ran on {ran_on}, not {resource} — {where} pointed at another '
+               'instrument; nothing from it is shown')
+        _ticket(prefix, resource, command, 'failed', 'visa_command_failed', why, took * 1000)
+        return {**base, 'sent': True, 'error': why}, 409
     if envelope is None:
         return {**base, 'sent': True, 'reply': got['read']}, 200
     if envelope.get('error'):
@@ -631,6 +652,7 @@ output.cert { white-space: nowrap; font-weight: bold; }
 
 <h2>Commands</h2>
 <p id="cert-summary"></p>
+<p id="cert-failures"><button type="button" id="failures-dl" title="Every failure on this unit: each command whose last Certify try failed, and every red-flag ticket (Send, Loop, Certify, the bench) — .txt and .csv">⬇ Failures report</button> <output id="failures-note"></output></p>
 <p id="cert-logs"></p>
 <div id="commands">…</div>
 
@@ -1029,12 +1051,18 @@ async function saveLog(me) {
   } catch (_) { /* the run goes on; the next save carries everything */ }
 }
 const clock = t => new Date(t * 1000).toLocaleTimeString();
-function logText(run) {
-  const L = [(run.label || 'CERTIFY ALL') + ' · ' + Q.model + ' · ' + Q.resource,
+/* A FAILED ENTRY: a try whose verdict is not a pass and not a deliberate hold, or a
+   reset that did not come back (owner, 2026-11-11: "focus more on failures"). */
+const NOT_FAILED = new Set(['pass', 'certified', 'qualified', 'withheld', 'not exercised', 'expected', 'absent']);
+const isFailure = e => e.reset ? !e.ok : !NOT_FAILED.has(e.verdict);
+function logText(run, onlyFailures) {
+  const all = run.entries || run.log || [];
+  const shown = onlyFailures ? all.filter(isFailure) : all;
+  const L = [(onlyFailures ? 'FAILURES · ' : '') + (run.label || 'CERTIFY ALL') + ' · ' + Q.model + ' · ' + Q.resource,
              'started ' + new Date(run.started * 1000).toLocaleString()
              + (run.finished ? ' · finished ' + new Date(run.finished * 1000).toLocaleString() : ' · (still running or cut short)'),
-             run.summary || '', ''];
-  for (const e of run.entries || run.log || []) {
+             run.summary || '', onlyFailures ? shown.length + ' failed entr' + (shown.length === 1 ? 'y' : 'ies') + ' of ' + all.length : '', ''];
+  for (const e of shown) {
     if (e.reset) {
       L.push(clock(e.at) + '  pass ' + e.pass + '  ⟲ ' + (e.gentle ? 'CLEAR' : 'RESET') + ' round ' + e.reset + ' — ' + (e.ok ? 'back in step' : 'not back: ' + e.why)
              + (e.steps.length ? '  [' + e.steps.join(' · ') + ']' : '')
@@ -1063,10 +1091,51 @@ function showLog(box, run) {
   const dl = document.createElement('a'); dl.textContent = 'download .txt';
   dl.href = URL.createObjectURL(new Blob([text], {type: 'text/plain'}));
   dl.download = 'certify-' + Q.model + '-' + (run.id || 'run') + '.txt';
-  sum.append(dl);
+  const bad = (run.entries || run.log || []).filter(isFailure).length;
+  const fdl = document.createElement('a'); fdl.textContent = 'download failures (' + bad + ')';
+  fdl.href = URL.createObjectURL(new Blob([logText(run, true)], {type: 'text/plain'}));
+  fdl.download = 'certify-' + Q.model + '-' + (run.id || 'run') + '-failures.txt';
+  fdl.style.marginLeft = '1em'; if (bad) fdl.style.color = '#c33';
+  sum.append(dl, fdl);
   const pre = document.createElement('pre'); pre.className = 'shmoo'; pre.textContent = text;
   d.append(sum, pre); box.append(d);
 }
+/* ⬇ FAILURES REPORT: everything that failed on this unit, in one download —
+   the commands whose LAST Certify try failed (with why and when), and every red-flag
+   ticket the bench holds for this resource (Send, Loop, Certify, recorder, plugin). */
+const csvCell = v => { const t = String(v == null ? '' : v); return /[",\\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+async function failuresReport() {
+  const note = document.getElementById('failures-note');
+  note.textContent = 'gathering…';
+  let tickets = [];
+  try {
+    const b = await (await fetch('/api/os/captures/red-flags?limit=5000&resource=' + encodeURIComponent(Q.resource))).json();
+    tickets = b.tickets || [];
+  } catch (_) { note.textContent = 'the red-flag book did not answer — the report has the Certify failures only'; }
+  const tries = Object.entries(CERT).filter(([, r]) => r && r.last && !NOT_FAILED.has(r.last))
+    .map(([name, r]) => ({name, verdict: r.last, why: r.why || '', ts: r.ts || 0}))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const when = t => t ? new Date(t * 1000).toLocaleString() : '';
+  const L = ['FAILURES REPORT · ' + Q.model + ' · ' + Q.resource, 'made ' + new Date().toLocaleString(), '',
+             'COMMANDS WHOSE LAST CERTIFY TRY FAILED — ' + tries.length, ''];
+  for (const t of tries) L.push(when(t.ts) + '  ' + t.name + '  ' + (MARK[t.verdict] || t.verdict) + '  ' + t.why);
+  L.push('', 'RED-FLAG TICKETS FOR THIS RESOURCE — ' + tickets.length + ' (open first)', '');
+  tickets.sort((a, b) => (a.status === 'open' ? 0 : 1) - (b.status === 'open' ? 0 : 1) || (b.last || 0) - (a.last || 0));
+  for (const k of tickets) L.push('#' + k.id + '  ' + (k.status || '') + '  ' + when(k.last) + '  ' + k.kind + '  ' + k.command
+                                  + '  ' + (k.count || 1) + 'x  ' + (k.elapsed_ms || 0) + ' ms  ' + (k.code || '') + '  ' + (k.why || ''));
+  const csv = [['source', 'when', 'command', 'verdict_or_kind', 'count', 'elapsed_ms', 'code', 'status', 'why'].join(',')]
+    .concat(tries.map(t => ['certify', when(t.ts), t.name, t.verdict, '', '', '', '', t.why].map(csvCell).join(',')))
+    .concat(tickets.map(k => ['red-flag #' + k.id, when(k.last), k.command, k.kind, k.count || 1, k.elapsed_ms || 0,
+                              k.code || '', k.status || '', k.why || ''].map(csvCell).join(','))).join('\\n');
+  const stem = 'failures-' + Q.model + '-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '');
+  for (const [text, ext, type] of [[L.join('\\n'), '.txt', 'text/plain'], [csv, '.csv', 'text/csv']]) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], {type}));
+    a.download = stem + ext; document.body.append(a); a.click(); a.remove();
+  }
+  note.textContent = tries.length + ' failed command' + (tries.length === 1 ? '' : 's') + ', ' + tickets.length + ' red-flag ticket' + (tickets.length === 1 ? '' : 's') + ' — downloaded .txt and .csv';
+}
+document.getElementById('failures-dl').onclick = failuresReport;
 async function pastLogs() {
   const box = document.getElementById('cert-logs');
   if (!box) return;

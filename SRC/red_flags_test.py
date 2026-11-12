@@ -49,6 +49,19 @@ class RedFlagsTest(unittest.TestCase):
         self.assertIn('RedFlag', topic)
         self.assertEqual(body['id'], t['id'])
 
+    def test_every_flag_is_also_an_error_log_line_on_the_sdk_contract(self):
+        if red_flags.contract_report is None:
+            self.skipTest('this SDK has no report contract')
+        self.book.feed(TOPIC, reply())
+        self.book.feed(TOPIC, reply())                      # bumped: logged again
+        logs = [(t, b, r) for t, b, r in self.sent if '/System/Log/' in t]
+        self.assertEqual(len(logs), 2)
+        topic, body, retain = logs[0]
+        self.assertTrue(topic.endswith('/System/Log/red-flags/error'))
+        self.assertFalse(retain)
+        self.assertEqual((body['level'], body['code'], body['subject']), ('error', 'visa_command_failed', 'visa/DMM/34401A/DevttyUSB0'))
+        self.assertIn('1×', logs[0][1]['message']); self.assertIn('2×', logs[1][1]['message'])
+
     def test_the_same_cause_bumps_one_ticket_and_keeps_the_worst(self):
         self.book.feed(TOPIC, reply(elapsed=5000))
         self.now[0] += 5

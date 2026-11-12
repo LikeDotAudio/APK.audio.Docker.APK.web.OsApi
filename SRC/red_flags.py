@@ -37,6 +37,10 @@ import time
 import bus
 import os_topics
 from apkaudio_contracts import capture_rule
+try:
+    from apkaudio_contracts import report as contract_report     # LogLine (contracts/src/report.ts)
+except ImportError:                                               # an older bundled SDK: tickets still work
+    contract_report = None
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _CONFIG = configparser.ConfigParser()
@@ -159,7 +163,27 @@ class Tickets:
         self.say(f'🚩 [RED FLAG] ticket #{ticket_id} {verb} ({ticket["count"]}×): {kind} {command!r} on '
                  f'{device} — {elapsed} ms — {ticket["why"]}')
         self._broadcast(device, ticket)
+        self._log_error(device, ticket)
         return ticket
+
+    def _log_error(self, device, ticket):
+        """EVERY FAILURE IS LOGGED AS AN ERROR (owner, 2026-11-11: "be sure that all the
+        commands will be logged as errors"): each ticket opened or bumped is also one
+        LogLine at level error on System/Log/red-flags/error — the SDK's log contract,
+        so the Log and Problems softapps hear every failed command, not only this book."""
+        if self.publish is None or contract_report is None:
+            return
+        try:
+            out = contract_report.log_line(
+                'red-flags', 'error',
+                f"{ticket.get('kind') or 'failed'} {ticket.get('command')!r} on {device} "
+                f"({ticket.get('count')}×) — {ticket.get('why') or ''}",
+                code=ticket.get('code') or None, subject=device,
+                detail=json.dumps({k: ticket.get(k) for k in ('id', 'resource', 'command', 'kind',
+                                                              'elapsed_ms', 'worst_ms', 'count')}))
+            self.publish(out['topic'], out['payload'], out['retain'])
+        except Exception as err:                    # noqa: BLE001 — a lost log line is not a lost ticket
+            self.note = f'error log line not sent: {err}'
 
     def close(self, ticket_id, note=None):
         """Close a ticket (the cause is dealt with). Returns it, or None if there is no such open ticket."""
