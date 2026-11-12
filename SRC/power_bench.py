@@ -18,11 +18,16 @@ kinds (66101A 8 V/16 A, 66102A 20 V/7.5 A, 66103A 35 V/4.5 A, 66104A
 60 V/2.5 A) and two 6060B electronic loads. This module listens there and
 publishes, retained, the rows the frame's two OcaTables subscribe to:
 
-    Tests/Power/PSUArray/Table    one row per Power device
-    Tests/Power/DCLoads/Table     one row per Load device
+    System/Protocols/test-bench/Tables/Power/PSU      one row per Power device
+    System/Protocols/test-bench/Tables/Power/Loads    one row per Load device
 
-It never asks an instrument anything — the GPIB golden rule is one exchange in
-flight per unit, and the askers are PLUGIN.VISA's. It only folds what was said.
+(Until 2026-11-11 they were `APK.audio/Tests/Power/…`, which no frame subscribes
+to: a frame hears Gui/# and System/#, so the page said "Waiting for the first
+retained message" over two tables that were there all along — ROAD-3674.)
+
+It asks nothing itself. While Tests → Power is OPEN, bench_asker.py asks the
+units through the gate, one exchange at a time, and hands each answer here
+(`heard`); every other reading arrives from the bus as before.
 
 TRUST DECAYS (owner rule: unreachable is dead; nothing unverified for 5 min is
 trusted). A unit whose presence was not restated for FRESH_S is `offline` and
@@ -63,8 +68,8 @@ PUBLISH_EVERY_S = float(_setting('publish_every_s', '5'))
 SINK_A = float(_setting('sink_a', '0.05'))
 
 DEVICE_ROOT = f'{os_topics.PROTOCOLS_ROOT}/visa/Device'
-PSU_TABLE = f'{os_topics.ROOT}/Tests/Power/PSUArray/Table'
-LOAD_TABLE = f'{os_topics.ROOT}/Tests/Power/DCLoads/Table'
+PSU_TABLE = os_topics.test_bench('Tables', 'Power', 'PSU')
+LOAD_TABLE = os_topics.test_bench('Tables', 'Power', 'Loads')
 KINDS = {'Power': PSU_TABLE, 'Load': LOAD_TABLE}
 
 # Which readings answer which column, freshest first among equals.
@@ -81,7 +86,7 @@ LOAD_FIELDS = {
     'meas_v': ('Measure_All/voltage', 'Measure_Voltage'),
     'meas_a': ('Measure_All/current', 'Measure_Current'),
     'meas_w': ('Measure_All/power', 'Measure_Power'),
-    'input': ('Get_Input_Status', 'Get_Input_State'),
+    'input': ('Get_Inp_Stat', 'Get_Input_Status', 'Get_Input_State'),
 }
 
 # STATus:OPERation:CONDition bits on the 66000 modules (and the 6060B).
@@ -178,6 +183,15 @@ class Bench:
                 unit['readings'][reading] = (body.get('value'), _ts(body.get('ts')))
                 unit['units'] = unit.get('units', {})
                 unit['units'][reading] = body.get('unit') or ''
+
+    def heard(self, kind, model, dev, reading, value, unit='', ts=None):
+        """One answer the open page's asker (bench_asker.py) heard on the unit's `/Reply`."""
+        if kind not in KINDS:
+            return
+        with self.lock:
+            entry = self.units.setdefault((kind, model, dev), {'presence': None, 'heard': None, 'readings': {}})
+            entry['readings'][reading] = (value, ts if ts is not None else self.clock())
+            entry.setdefault('units', {})[reading] = unit or ''
 
     def _pick(self, unit, names):
         """The freshest of the readings that answer one column: (value, ts)."""

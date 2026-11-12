@@ -1029,6 +1029,15 @@ def main():
     except Exception as err:                        # noqa: BLE001 — a missing table is not a dead server
         print(f'    Power bench : off — {err}')
 
+    # The Tests pages ask their units only while open (ROAD-3674/3676), through the gate.
+    if capture_store and not args.no_captures:
+        try:
+            import bench_asker
+            state = bench_asker.start()
+            print(f'    Bench asker : {state["note"]}')
+        except Exception as err:                    # noqa: BLE001
+            print(f'    Bench asker : off — {err}')
+
     if hour_chime and not args.no_chime:
         roll = hour_chime.roster()
         state = hour_chime.start()

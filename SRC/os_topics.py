@@ -112,3 +112,16 @@ WRITES = families.topic('systemWrites')
 def gui_display(name):
     """The default bus subject of one OS display (a manifest may name its own)."""
     return families.topic('gui', segments=['Display', name])
+
+
+# The Tests pages (bench_asker.py, power_bench.py): `…/Protocols/test-bench/…`, under
+# System/# because that is what a frame subscribes to — the old `APK.audio/Tests/…`
+# tables were published retained and never reached a single page.
+def test_bench(*path):
+    """`APK.audio/System/Protocols/test-bench/<path…>`."""
+    return families.topic('protocols', proto='test-bench', path=[str(p) for p in path])
+
+
+TEST_BENCH_OPEN_FILTER = test_bench('incoming', 'open') + '/+'
+TEST_BENCH_CONTROL_FILTER = test_bench('Device') + '/+/Control/+'
+VISA_REPLY_FILTER = families.topic('protocols', proto='visa', path=['Device']) + '/+/+/+/Reply'
