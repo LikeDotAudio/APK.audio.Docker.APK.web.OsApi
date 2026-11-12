@@ -524,3 +524,32 @@ def test_a_value_is_named_one_at_a_time_and_a_rename_keeps_every_alias(served, t
     assert capture_setups.auto_alias('Nab/Get_Frequency_Aperture') == 'Frequency Aperture'
     assert capture_setups.auto_alias('Reading/meter_reading/value') == 'meter_reading value'.replace('_', ' ')
     capture_setups._STORE = None
+
+
+# ------------------------------------------------------------- F (FOCUS) and K (KILL) on a capture track
+
+def test_focus_and_kill_are_retained_per_unit_and_letting_go_clears_the_topic(served):
+    import bus
+    sent, was = [], (bus.publish_one, bus.available)
+    bus.publish_one = lambda t, p, retain=False, **_k: sent.append((t, p, retain))
+    bus.available = lambda: True
+    device = 'visa/DMM/34401A/DevttyUSB0'
+    try:
+        assert ask(served, 'POST', '/api/os/captures/focus', {'on': True})[0] == 400
+        assert ask(served, 'POST', '/api/os/captures/kill', {'device': '44.44.44.222', 'on': True})[0] == 400
+        status, _h, body = ask(served, 'POST', '/api/os/captures/focus', {'device': device, 'on': True})
+        assert status == 200 and body['sent'] is True and body['focus'] is True
+        status, _h, body = ask(served, 'POST', '/api/os/captures/kill', {'device': device, 'on': True})
+        assert status == 200 and body['kill'] is True
+        ask(served, 'POST', '/api/captures/focus', {'device': device, 'on': False})
+    finally:
+        bus.publish_one, bus.available = was
+    root = 'APK.audio/System/Protocols/capture-recorder/incoming'
+    assert [(t, r) for t, _p, r in sent] == [(f'{root}/focus/visa-DMM-34401A-DevttyUSB0', True),
+                                            (f'{root}/kill/visa-DMM-34401A-DevttyUSB0', True),
+                                            (f'{root}/focus/visa-DMM-34401A-DevttyUSB0', True)]
+    on = json.loads(sent[0][1])
+    assert on['device'] == device and on['on'] is True and on['ts'] > 0
+    assert sent[2][1] == '', 'let go: the retained topic is cleared, nothing left behind'
+    status, _h, body = ask(served, 'GET', '/api/os/captures/controls')
+    assert status == 200 and set(body) >= {'focus', 'killed', 'running'}

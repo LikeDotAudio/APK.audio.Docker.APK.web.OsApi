@@ -8,7 +8,23 @@
 Owner, 2026-11-07: "how is that still looping? I don't recall hitting record". The
 recorder's own askers (NAB ALL, READ ALWAYS, ROUND ROBIN, screens, traces) run only
 while recording; it starts stopped. The gate (relay) serves pages and Certify either way.
+
+F (FOCUS) and K (KILL), the two buttons beside a Capture Timeline track (owner 2026-11-12),
+each held retained per unit on the recorder's own topic — so every open page and a restarted
+recorder agree; the recorder honours them (CAPTURE.Recorder src/bench.rs):
+
+    GET  /api/os/captures/controls                   {focus: [unit], killed: [unit], running, recording}
+                                                     — what the recorder SAYS it honours (its status)
+    POST /api/os/captures/focus {device, on: bool}   that unit's reads back to back, one in flight
+    POST /api/os/captures/kill  {device, on: bool}   nothing asked of it, nothing it says kept
+
+`device` is the recorder's key for the unit (visa/<Family>/<Model>/<Dev…>: its port or GPIB
+address, never an IP). On is `{device, on: true, by, ts}` retained; off clears the retained
+topic (an empty retained payload), so nothing is left behind for a unit let go.
 """
+
+import json
+import time
 
 import os_topics
 from osapi.routing import GET, POST
@@ -45,3 +61,63 @@ def post_record(self, path, payload):
     except Exception as err:                        # noqa: BLE001
         return self.send_json({'error': f'not sent: {err}'}, 502)
     return self.send_json({**_state(), 'recording': on, 'sent': True})
+
+
+# ------------------------------------------------------- F (FOCUS) and K (KILL)
+
+CONTROLS = {'focus': os_topics.CAPTURE_FOCUS, 'kill': os_topics.CAPTURE_KILL}
+
+
+def control_topic(which, device):
+    """`…/capture-recorder/incoming/<focus|kill>/<capture segment>` (contracts capture_rule)."""
+    from apkaudio_contracts.capture_rule import capture_segment
+    return f'{CONTROLS[which]}/{capture_segment(device)}'
+
+
+def _controls():
+    try:
+        import capture_store
+        st = capture_store.STORE.status()
+    except Exception as err:                        # noqa: BLE001
+        return {'focus': [], 'killed': [], 'running': False, 'recording': None, 'error': str(err)}
+    return {'focus': list(st.get('focus') or []), 'killed': list(st.get('killed') or []),
+            'skipped': st.get('skipped') or {}, 'running': bool(st.get('running')),
+            'recording': st.get('recording'), 'said': st.get('said')}
+
+
+@GET.route('/api/os/captures/controls', '/api/captures/controls')
+def get_controls(self, path, qs):
+    return self.send_json(_controls())
+
+
+def _post_control(self, which, payload):
+    payload = payload if isinstance(payload, dict) else {}
+    device = str(payload.get('device') or '').strip()
+    if device.count('/') < 3 or not device.startswith('visa/'):
+        return self.send_json({'error': 'device is required: the recorder\'s unit key, visa/<Family>/<Model>/<Dev>',
+                               'code': 'bad_request'}, 400)
+    try:
+        import bus
+    except Exception as err:                        # noqa: BLE001
+        return self.send_json({'error': f'no bus: {err}', 'code': 'osapi_module_missing'}, 501)
+    if not bus.available():
+        return self.send_json({'error': 'no bus: the recorder could not be told', 'code': 'broker_unreachable'}, 503)
+    on = bool(payload.get('on'))
+    body = json.dumps({'device': device, 'on': True, 'by': str(payload.get('by') or 'capture-timeline')[:64],
+                       'ts': time.time()}) if on else ''
+    try:
+        bus.publish_one(control_topic(which, device), body, retain=True, qos=1, client_id=f'apkos-{which}')
+    except Exception as err:                        # noqa: BLE001
+        return self.send_json({'error': f'not sent: {err}'}, 502)
+    # `sent`, not honoured: the page shows it hazed until the recorder's status says so
+    return self.send_json({**_controls(), 'device': device, which: on, 'sent': True})
+
+
+@POST.route('/api/os/captures/focus', '/api/captures/focus')
+def post_focus(self, path, payload):
+    return _post_control(self, 'focus', payload)
+
+
+@POST.route('/api/os/captures/kill', '/api/captures/kill')
+def post_kill(self, path, payload):
+    return _post_control(self, 'kill', payload)

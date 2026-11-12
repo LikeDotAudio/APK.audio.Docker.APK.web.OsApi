@@ -106,6 +106,10 @@ CAPTURE_FILED = families.topic('captureFiled')
 CAPTURE_POINT_POKE = families.topic('capturePointPoke')
 # CAPTURE.Recorder src/topic.rs RECORD_TOPIC — ⏺ RECORD / ⏹ STOP (routes_record.py)
 CAPTURE_RECORD = families.topic('protocols', proto='capture-recorder', path=['incoming', 'record'])
+# CAPTURE.Recorder src/topic.rs FOCUS_ROOT / KILL_ROOT — F / K beside a Capture Timeline
+# track (routes_record.py): one retained topic per unit, `<root>/<capture segment>`
+CAPTURE_FOCUS = families.topic('protocols', proto='capture-recorder', path=['incoming', 'focus'])
+CAPTURE_KILL = families.topic('protocols', proto='capture-recorder', path=['incoming', 'kill'])
 WRITES = families.topic('systemWrites')
 
 
