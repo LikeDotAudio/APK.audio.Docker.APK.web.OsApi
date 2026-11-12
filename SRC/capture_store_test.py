@@ -48,7 +48,8 @@ class Gate(unittest.TestCase):
             v = json.load(fh)
         self.assertEqual(cs.RELAY_TOPIC, v['gate_topic'])
         for c in v['cases']:
-            topic, payload = cs.gate(c['topic'], c['command'], c['by'], c.get('ttl_s'), running=c['online'])
+            topic, payload = cs.gate(c['topic'], c['command'], c['by'], c.get('ttl_s'), running=c['online'],
+                                     correlation_id=c.get('correlation_id'))
             self.assertEqual(topic, c['out']['topic'], c['why'])
             want = c['out']['payload']
             self.assertEqual(json.loads(payload) if isinstance(want, dict) else payload, want, c['why'])
