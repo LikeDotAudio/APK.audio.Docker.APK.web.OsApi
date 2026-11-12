@@ -295,6 +295,7 @@ From this repository's own commits (the commit message is the record):
 - Instrument page: CLEAR FAILURES and a 'never certified' button (`f831b76`)
 - Certify: CALCulate, a child :FORMat, DELay and <arg names> no longer read as CAL/FORM/DEL/SEC — the 4263A's parameter pair and its six rigs were withheld for good (`377d8ed`)
 - red flags: a flag PLUGIN.VISA blames on the gateway is one visa/gateway/<host> ticket (ROAD-3732) (`8234239`)
+- Certify: a fetch with no fresh reading (-230) is triggered and asked again; *RST settles on *OPC? before its error queue (ROAD-3741) (`23b5ee5`)
 
 ## Releases
 - **Released `2.0.0`, tag `v2.0.0`** (2026-11-01, ROAD-3452, the owner's V2) — no SDK pin; every manifest says 2.0.0; GitHub release `v2.0.0`.
