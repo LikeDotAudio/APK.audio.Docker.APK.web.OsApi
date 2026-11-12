@@ -296,6 +296,16 @@ From this repository's own commits (the commit message is the record):
 - Certify: CALCulate, a child :FORMat, DELay and <arg names> no longer read as CAL/FORM/DEL/SEC — the 4263A's parameter pair and its six rigs were withheld for good (`377d8ed`)
 - red flags: a flag PLUGIN.VISA blames on the gateway is one visa/gateway/<host> ticket (ROAD-3732) (`8234239`)
 - Certify: a fetch with no fresh reading (-230) is triggered and asked again; *RST settles on *OPC? before its error queue (ROAD-3741) (`23b5ee5`)
+- Certify tries everything the 4263A drives: one-value sets, options that need another state, coupled pairs, rigs with fixed parts, nabs on their rig (`f8033cb`)
+- Certify: a command the GUI no longer drives leaves the certificate on a retry (the 4263A's retired Fetch_Existing stayed on as a failure) (`62aaddd`)
+- /api/os/captures/{focus,kill,controls}: the Capture Timeline's F / K, retained per unit on the recorder's own topics (`aef19e4`)
+- gui_certificate becomes a package; its 1,696-line test split by class group (ROAD-3754) (`102fc4c`)
+- instrument_page becomes a package; the 850-line page string in three script parts (ROAD-3754) (`875440e`)
+- server.py: the search index and /api/search move to osapi/routes_search.py (ROAD-3755) (`08b486e`)
+- hour_chime.py: the roll call, cast roll and their inputs move to hour_roster.py (ROAD-3755) (`0d3a4b1`)
+- discovery_sweep.py: remembered verdicts and the address clocks move to sweep_verdicts.py (ROAD-3755) (`5f8c880`)
+- red_flags.py: a slow reply is not an error — summed per unit, one warn line per window, one ProblemRecord per unit (ROAD-3739) (`0e008be`)
+- /api/os/captures/sessions: the recorder's RECORD / STOP edges as sessions; an open one the agent stopped saying is ended at its last status, unproven (ROAD-3744) (`e522cf1`)
 
 ## Releases
 - **Released `2.0.0`, tag `v2.0.0`** (2026-11-01, ROAD-3452, the owner's V2) — no SDK pin; every manifest says 2.0.0; GitHub release `v2.0.0`.
