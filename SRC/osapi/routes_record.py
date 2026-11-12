@@ -10,10 +10,11 @@ recorder's own askers (NAB ALL, READ ALWAYS, ROUND ROBIN, screens, traces) run o
 while recording; it starts stopped. The gate (relay) serves pages and Certify either way.
 """
 
+import os_topics
 from osapi.routing import GET, POST
 
-# CAPTURE.Recorder src/topic.rs RECORD_TOPIC
-RECORD_TOPIC = 'APK.audio/System/Protocols/capture-recorder/incoming/record'
+# CAPTURE.Recorder src/topic.rs RECORD_TOPIC, built from the contract (os_topics)
+RECORD_TOPIC = os_topics.CAPTURE_RECORD
 
 
 def _state():

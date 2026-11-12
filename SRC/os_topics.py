@@ -104,6 +104,8 @@ HOUR_CHIME_STRUCK = families.topic('hourChimeStruck')
 
 CAPTURE_FILED = families.topic('captureFiled')
 CAPTURE_POINT_POKE = families.topic('capturePointPoke')
+# CAPTURE.Recorder src/topic.rs RECORD_TOPIC — ⏺ RECORD / ⏹ STOP (routes_record.py)
+CAPTURE_RECORD = families.topic('protocols', proto='capture-recorder', path=['incoming', 'record'])
 WRITES = families.topic('systemWrites')
 
 
