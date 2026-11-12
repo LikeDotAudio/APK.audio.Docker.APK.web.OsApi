@@ -44,6 +44,11 @@ class FakeUnit:
         if u == '*RST':
             self.state.update({'VOLT': '0.0', 'OUTP': '0'})
             return None
+        if u == '*OPC?':
+            return '1'
+        if u == '*TRG':
+            self.errors.append('-211,"Trigger ignored"')
+            return None
         head, _, value = c.partition(' ')
         head_u = head.upper().lstrip(':').rstrip('?')
         if head_u not in self.state:
@@ -691,7 +696,8 @@ class SweepDeadlineTest(BookTest):
         seen = self.hang_on('nothing hangs')
         self.certify(allow_outputs=True)
         self.assertEqual(self.book.latest('M1_MY123')['verdict'], 'certified')
-        self.assertEqual(set(seen['timeouts']), {8, 35})
+        # the *OPC? after *RST has its own settle limit (ROAD-3741)
+        self.assertEqual(set(seen['timeouts']) - {gc.RESET_REPLY_S}, {8, 35})
 
 
 class SweepHoldTest(unittest.TestCase):
@@ -1235,6 +1241,39 @@ class TirelessTest(unittest.TestCase):
             r['finished'] += 10
             book.save_try(r)
             self.assertEqual(book.record('MY123')['Get_Volt']['answer'], 'abc')
+
+    def test_a_fetch_with_no_fresh_reading_is_triggered_and_asked_again(self):
+        # ROAD-3741, the 4263A 2026-11-12: :FETCh? straight after *TST? said -230 | -420
+        unit = FakeUnit()
+        real, calls = unit.ask, []
+        def ask(c, timeout=None):
+            calls.append(c)
+            if c == 'VOLT?' and calls.count('VOLT?') == 1:
+                return {'command': c, 'error': 'read error 15 — instrument says: -230,"Data corrupt" | -420,"Query UNTERMINATED"'}
+            return real(c, timeout)
+        unit.ask = ask
+        r = gc.certify_command(unit, DEVICE, API, 'get', 'Get_Volt')
+        self.assertEqual(r['verdict'], 'pass', r.get('why'))
+        self.assertEqual(r['answer'], '1.0')
+        self.assertIn('*TRG', calls)
+        self.assertLess(calls.index('*TRG'), len(calls) - 1 - calls[::-1].index('VOLT?'))
+        self.assertTrue(any('-230' in n for n in r['test'].get('notes', [])))
+
+    def test_a_fetch_still_stale_after_a_fresh_reading_fails(self):
+        unit = FakeUnit()
+        real = unit.ask
+        unit.ask = lambda c, timeout=None: ({'command': c, 'error': 'timed out — instrument says: -230,"Data stale"'}
+                                            if c == 'VOLT?' else real(c, timeout))
+        r = gc.certify_command(unit, DEVICE, API, 'get', 'Get_Volt')
+        self.assertEqual(r['verdict'], 'fail')
+        self.assertEqual(unit.sent.count('*TRG'), 1)
+
+    def test_a_reset_settles_on_opc_before_its_error_queue_is_asked(self):
+        unit = FakeUnit()
+        r = gc.certify_command(unit, DEVICE, API, 'do', 'Reset_Device')
+        self.assertEqual(r['verdict'], 'pass', r.get('why'))
+        i = unit.sent.index('*RST')
+        self.assertEqual(unit.sent[i + 1], '*OPC?')
 
     def test_the_shmoo_log_is_saved_as_it_goes_and_kept_whole(self):
         with tempfile.TemporaryDirectory() as d:

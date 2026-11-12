@@ -156,6 +156,17 @@ SWEEP_SLOW_TRY_S = float(_instrument('certify_slow_try_s', str(SWEEP_TRY_S)))
 # ignored") — the unit understood it. Either is written on the certificate as a note.
 COUPLED = {int(c) for c in re.findall(r'[+-]?\d+', _setting('coupled_codes', '-221'))}
 IGNORED = {int(c) for c in re.findall(r'[+-]?\d+', _setting('ignored_codes', '-211, -213'))}
+# NO FRESH READING IS NOT A BAD QUERY (ROAD-3741): a fetch hands back the last reading and
+# never takes one, so straight after *TST? or *RST the unit has none and says -230 "Data
+# corrupt or stale" (the 4263A, 2026-11-12: :FETCh? 200 ms after *TST?). A query that meets
+# a STALE code gets a reading taken — `fresh_sequence`, actions a certificate already runs —
+# and is asked once more; only the second answer counts. From the code, never a model list.
+STALE = {int(c) for c in re.findall(r'[+-]?\d+', _setting('stale_codes', '-230'))}
+FRESH_SEQUENCE = tuple(c.strip() for c in _setting('fresh_sequence', '*TRG, *OPC?').split(',') if c.strip())
+# A RESET SETTLES BEFORE IT IS JUDGED (ROAD-3741): after *RST the unit is asked *OPC? with
+# this long to answer, then its error queue — not the queue straight away, which the 4263A
+# left unanswered for 25 s and the run called hung.
+RESET_REPLY_S = float(_setting('reset_reply_s', '40'))
 # A setting refused IN THIS STATE (a COUPLED code, and it did not take or the queue says
 # so) is tried again under each of the GUI's own enum settings, at most this many times.
 SETUP_TRIES = int(_setting('setup_tries', '40'))
@@ -165,6 +176,14 @@ REFUSED = {int(c) for c in re.findall(r'[+-]?\d+', _setting('refused_codes', '-2
 # connector, asked OUTP:REL?). The command is right and this unit has no such part:
 # the test is `absent` — settled, not a failure, and no red flag.
 ABSENT = {int(c) for c in re.findall(r'[+-]?\d+', _setting('absent_codes', '-241'))}
+
+
+def stale_code(why):
+    """The STALE code an error text carries (`-230,"Data corrupt"`), else None."""
+    for m in re.finditer(r'(?<![\w.])([+-]\d+)\s*,\s*"', str(why or '')):
+        if int(m.group(1)) in STALE:
+            return int(m.group(1))
+    return None
 
 
 def absent_code(why):
@@ -694,7 +713,7 @@ class Run:
         }
 
     # -- the steps
-    def exchange(self, command):
+    def exchange(self, command, timeout=None):
         """The unit's answer — never the bench's. A write HELD (the hour: every instrument shut
         down and reconnecting) or BOUNCED (no connected resource right now) did not reach the
         unit, so it is waited out and asked again; an answer lost on the way is asked once more.
@@ -702,7 +721,7 @@ class Run:
         waited, retried = 0.0, False
         sweep = getattr(self.link, 'per_test', False)
         while True:
-            env = self.link.ask(command)
+            env = self.link.ask(command, timeout) if timeout else self.link.ask(command)
             why = str(env.get('error') or '')
             if sweep and HELD.match(why):
                 # Under the sweep's deadline only THE HOUR is waited out (and the bounce of its
@@ -737,9 +756,9 @@ class Run:
             return str(command).strip()
         return f'{head} "' + value.replace('"', '""') + '"'
 
-    def ask(self, command):
+    def ask(self, command, timeout=None):
         command = self.quoted(command)
-        env = self.exchange(command)
+        env = self.exchange(command, timeout)
         step = {'send': command, 'ms': env.get('elapsed_ms')}
         if env.get('error'):
             step['error'] = str(env['error'])
@@ -1009,6 +1028,8 @@ class Run:
             return self.step_done()
         s = self.ask(q)
         t['steps'].append(s)
+        if s.get('error') and stale_code(s['error']) is not None:
+            s = self.fresh_reading(t, q, stale_code(s['error']))
         # WHAT THE UNIT SAID, shown on the page — only ever what it said: a try that got no
         # answer (`timed out — instrument says: -230`) has none, and its why already says so
         # (ROAD-3615: the error text was kept as the answer and overwrote the last real one).
@@ -1028,6 +1049,22 @@ class Run:
             if t['verdict'] == 'pass' and ';' in q:
                 self.credit_stack(t, q, s.get('got'))
         self.step_done()
+
+    def fresh_reading(self, t, q, code):
+        """STALE (ROAD-3741): take a reading with FRESH_SEQUENCE, then ask `q` once more."""
+        self.drain()
+        if hasattr(self.link, 'extend'):
+            self.link.extend()                 # the first ask spent the budget on an empty buffer
+        for c in FRESH_SEQUENCE:
+            if RUN_ACTIONS.match(c) or RECOVER_SAFE.match(c):
+                t['steps'].append(self.ask(c))
+        self.drain()                           # -211 when nothing was armed for the trigger
+        s = self.ask(q)
+        t['steps'].append(s)
+        t.setdefault('notes', []).append(
+            f'{code}: there was no fresh reading to hand back, so one was taken '
+            f'({"; ".join(FRESH_SEQUENCE)}) and it was asked again — only that answer counts')
+        return s
 
     def credit_stack(self, t, q, answer):
         """A BIG NAB THAT PASSES QUALIFIES ALL THE COMMANDS IN IT (owner, 2026-11-09). The unit
@@ -1376,6 +1413,9 @@ class Run:
                 self.fail(t, s['error'])
             if '*RST' in scpi.upper():
                 self.sleep(1.0)
+                if hasattr(self.link, 'extend'):
+                    self.link.extend()
+                t['steps'].append(self.ask('*OPC?', timeout=RESET_REPLY_S))
             self.errors_clear(t, IGNORED, 'understood; nothing was armed for it in this state')
         self.step_done()
 
@@ -1518,7 +1558,7 @@ class Deadline:
         if left <= 0:
             raise TryTimeout(f'no answer within {self.try_s:g} s (stuck at {self.last or command})')
         self.last = command
-        wait = min(self.limit(command), left)
+        wait = min(timeout or self.limit(command), left)
         env = self.link.ask(command, wait)
         # NO REPLY IS HUNG: the agent answers every write, an error included; silence
         # means the unit or its link is stuck, and asking again only waits again.
