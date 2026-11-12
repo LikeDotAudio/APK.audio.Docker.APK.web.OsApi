@@ -1736,7 +1736,14 @@ CREATE TABLE IF NOT EXISTS certify_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, started REAL NOT NULL, finished REAL, serial TEXT, model TEXT,
   resource TEXT, label TEXT, summary TEXT, doc TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS certify_runs_unit ON certify_runs (serial, started);
+CREATE TABLE IF NOT EXISTS failure_clears (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, serial TEXT, model TEXT, resource TEXT);
+CREATE INDEX IF NOT EXISTS failure_clears_unit ON failure_clears (serial, ts);
 """
+
+# A verdict no retry can change: everything else (fail, timeout, desync, error, aborted)
+# is a FAILURE, and CLEAR FAILURES sets it aside. The instrument page's SETTLED is the same set.
+SETTLED_VERDICTS = frozenset(('pass', 'withheld', 'expected', 'not exercised', 'absent'))
 
 
 def _answered(verdict, answer, test):
@@ -1913,13 +1920,42 @@ class Book:
             row = self.db.execute('SELECT doc FROM certify_runs WHERE id=?', (run_id,)).fetchone()
         return json.loads(row[0]) if row else None
 
-    def tries(self, serial, command, model=None, resource=None):
-        """{verdict: n} of every try this unit has had of this command."""
+    def clear_failures(self, serial, model=None, resource=None):
+        """CLEAR FAILURES (owner, 2026-11-11): every failed try this unit has had so far is set
+        aside — kept in the book, never deleted, but no longer its record: a command whose
+        tries were all failures reads "never certified" again, one that passed before its
+        failures reads its pass. Returns how many tries were set aside."""
+        where, args = unit_where(serial, model, resource)
+        settled = tuple(SETTLED_VERDICTS)
+        now = self.clock()
+        with self.lock:
+            hidden = self.db.execute(
+                f'SELECT COUNT(*) FROM command_tries WHERE {where} AND ts <= ? '
+                f'AND verdict NOT IN ({",".join("?" * len(settled))})', args + (now,) + settled).fetchone()[0]
+            self.db.execute('INSERT INTO failure_clears (ts, serial, model, resource) VALUES (?,?,?,?)',
+                            (now, serial, model, resource))
+            self.db.commit()
+        return hidden
+
+    def cleared_at(self, serial, model=None, resource=None):
+        """When this unit's failures were last cleared (0: never)."""
         where, args = unit_where(serial, model, resource)
         with self.lock:
-            rows = self.db.execute(f'SELECT verdict, COUNT(*) FROM command_tries WHERE {where} AND command=? '
-                                   'GROUP BY verdict', args + (command,)).fetchall()
-        return dict(rows)
+            row = self.db.execute(f'SELECT MAX(ts) FROM failure_clears WHERE {where}', args).fetchone()
+        return (row and row[0]) or 0
+
+    def tries(self, serial, command, model=None, resource=None):
+        """{verdict: n} of every try this unit has had of this command (failures cleared before excepted)."""
+        where, args = unit_where(serial, model, resource)
+        cleared = self.cleared_at(serial, model, resource)
+        with self.lock:
+            rows = self.db.execute(f'SELECT verdict, ts FROM command_tries WHERE {where} AND command=?',
+                                   args + (command,)).fetchall()
+        out = {}
+        for verdict, ts in rows:
+            if verdict in SETTLED_VERDICTS or ts > cleared:
+                out[verdict] = out.get(verdict, 0) + 1
+        return out
 
     def record(self, serial, model=None, resource=None):
         """{command: {last, why, ts, counts, allow_outputs}} — every command this unit has been tried on,
@@ -1933,6 +1969,10 @@ class Book:
             where, args = unit_where(serial, model, resource)
         else:
             where, args = 'serial IS ? AND (? IS NULL OR model=?)', (serial, model, model)
+        # CLEAR FAILURES: a failure from before this unit's last clear is not its record —
+        # nor is another unit's, shown here as inherited.
+        cleared = self.cleared_at(serial, model, resource)
+        kept = lambda verdict, ts: verdict in SETTLED_VERDICTS or ts > cleared  # noqa: E731
         with self.lock:
             rows = self.db.execute(
                 f'SELECT command, verdict, why, ts, doc FROM command_tries WHERE {where} '
@@ -1941,6 +1981,8 @@ class Book:
                 f'SELECT command, verdict, why, ts, doc, serial, resource FROM command_tries '
                 f'WHERE model IS ? AND NOT ({where}) ORDER BY ts', (model,) + args).fetchall() if model else []
         out = {}
+        rows = [r for r in rows if kept(r[1], r[3])]
+        others = [r for r in others if kept(r[1], r[3])]
         for command, verdict, why, ts, doc in rows:
             _fold(out.setdefault(command, {'counts': {}}), verdict, why, ts, doc)
         # the other units of this model, each kept apart; the one tried most recently gives the result

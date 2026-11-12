@@ -975,6 +975,30 @@ class CertifyOneCommandTest(unittest.TestCase):
             rec = book.record('MY123')['Set_Volt']
             self.assertEqual((rec['last'], rec['counts']), ('fail', {'pass': 2, 'fail': 1}))
 
+    def test_clear_failures_sets_them_aside_and_keeps_them(self):
+        # owner 2026-11-11: CLEAR FAILURES on the instrument page — a command that only ever
+        # failed reads never certified again; one that passed before its failures reads the pass
+        with tempfile.TemporaryDirectory() as tmp:
+            now = [10.0]
+            book = gc.Book(database=os.path.join(tmp, 'c.sqlite'), clock=lambda: now[0]).open()
+            row = {'verb': 'set', 'serial': 'MY123', 'model': '4263A', 'resource': 'R'}
+            book.save_try({**row, 'finished': 1.0, 'command': 'Set_Curr', 'verdict': 'fail'})
+            book.save_try({**row, 'finished': 2.0, 'command': 'Set_Curr', 'verdict': 'timeout'})
+            book.save_try({**row, 'finished': 3.0, 'command': 'Get_Read', 'verdict': 'pass'})
+            book.save_try({**row, 'finished': 4.0, 'command': 'Get_Read', 'verdict': 'fail'})
+            book.save_try({**row, 'finished': 5.0, 'command': 'Set_Lim', 'verdict': 'withheld'})
+            self.assertEqual(book.clear_failures('MY123', '4263A', 'R'), 3)
+            rec = book.record('MY123', '4263A', 'R')
+            self.assertNotIn('Set_Curr', rec)
+            self.assertEqual((rec['Get_Read']['last'], rec['Get_Read']['counts']), ('pass', {'pass': 1}))
+            self.assertEqual(rec['Set_Lim']['last'], 'withheld')
+            self.assertEqual(book.tries('MY123', 'Get_Read'), {'pass': 1})
+            book.save_try({**row, 'finished': 11.0, 'command': 'Set_Curr', 'verdict': 'fail'})
+            self.assertEqual(book.record('MY123', '4263A', 'R')['Set_Curr']['counts'], {'fail': 1})
+            with book.lock:
+                kept = book.db.execute('SELECT COUNT(*) FROM command_tries').fetchone()[0]
+            self.assertEqual(kept, 6)                                   # nothing deleted
+
     def test_serial_0_is_no_identity_the_units_are_kept_apart(self):
         # 2026-11-07: a 66104A, a 66102A and two 34401As all answer serial 0, and the
         # 66104A's *ESR? showed "2 fail, 3 pass" — the 34401A's fails among them

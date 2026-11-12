@@ -97,6 +97,15 @@ def post_instrument_certify_log(self, path, payload):
     return self.send_json(body, status)
 
 
+@POST.route('/api/instrument/certify/clear')
+def post_instrument_certify_clear(self, path, payload):
+    """CLEAR FAILURES: set aside this unit's failed Certify tries (kept in the book)."""
+    if not instrument_page:
+        return self.send_json({'error': 'the instrument page module is not available'}, 501)
+    body, status = instrument_page.clear_failures(payload or {})
+    return self.send_json(body, status)
+
+
 @GET.route('/api/instrument/certify/log')
 def get_instrument_certify_log(self, path, qs):
     """This unit's CERTIFY ALL logs, or one of them whole."""

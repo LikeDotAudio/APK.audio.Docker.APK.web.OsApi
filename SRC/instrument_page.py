@@ -19,6 +19,7 @@ are the ONE box in the rack, named the way its container is labelled:
     GET  /api/instrument/certify/log?protocol=…&resource=…&model=…[&id=]
                                 -> CERTIFY ALL's shmoo logs: the list, or one run whole
     POST /api/instrument/recover {protocol, resource, model}
+    POST /api/instrument/certify/clear {protocol, resource, model} -> {cleared: n}
                                 -> one round of *CLS, *RST, *OPC?, *CLS and an in-step *IDN?
 
 GENERIC ON PURPOSE. Nothing here knows a model. The box is found by the one
@@ -381,6 +382,24 @@ def certified(protocol, resource, model=''):
             'panel': panel}, 200
 
 
+def clear_failures(payload):
+    """{cleared} — CLEAR FAILURES: this unit's failed Certify tries so far are set aside
+    (kept in the book, no longer its record), so its commands read as before they failed."""
+    protocol = str(payload.get('protocol') or '').strip()
+    resource = str(payload.get('resource') or '').strip()
+    model = str(payload.get('model') or '').strip()
+    prefix, fields = find(protocol, resource, model)
+    if prefix is None:
+        return {'error': fields}, 404
+    try:
+        import gui_certificate
+        n = gui_certificate.book().clear_failures(fields.get('serial'), fields.get('model') or model or None,
+                                                  fields.get('resource') or resource)
+    except Exception as err:                         # noqa: BLE001
+        return {'error': f'GUI certificates are not available: {err}'}, 501
+    return {'cleared': n}, 200
+
+
 def certify_log_save(payload):
     """{id} — the page's CERTIFY ALL log (every try, value and reset), saved in the
     certificate book; sent again with its `id` as the run goes, and once more at the end."""
@@ -638,6 +657,7 @@ button.stop { background: #d00; color: #fff; border-color: #900; }
 output.cert { white-space: nowrap; font-weight: bold; }
 .cert.pass { color: #080; } .cert.fail { color: #c00; } .cert.timeout, .cert.desync { color: #b60; }
 .cert.withheld, .cert.not-exercised, .cert.never, .cert.expected, .cert.absent { color: #777; font-weight: normal; }
+.cert.never button { color: #555; font-weight: normal; }
 .cert.inherited { font-style: italic; }   /* the same model's result, not tried on this unit yet */
 #cert-summary { margin: 4px 0 10px; }
 #cert-summary label.outputs { margin-left: 8px; }
@@ -857,7 +877,16 @@ const MARK = {pass: '✓ certified', fail: '✗ failed', timeout: '⏱ timed out
 function paint(tr) {
   const rec = CERT[tr.certName];
   const el = tr.certState;
-  if (!rec) { el.className = 'cert never'; el.textContent = 'never certified'; el.title = ''; return; }
+  /* NEVER CERTIFIED IS A BUTTON (owner, 2026-11-11): one Certify try of this command. */
+  if (!rec) {
+    el.className = 'cert never'; el.textContent = ''; el.title = '';
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = 'never certified';
+    b.title = 'certify ' + tr.certName + ' on this unit — one try';
+    b.onclick = async () => { b.disabled = true; b.textContent = 'certifying…';
+      try { await tr.certifyTry(); } finally { if (b.isConnected) { b.disabled = false; b.textContent = 'never certified'; } } };
+    el.append(b);
+    return;
+  }
   el.className = 'cert ' + rec.last.replace(/ /g, '-');
   const n = Object.values(rec.counts || {}).reduce((a, b) => a + b, 0);
   el.textContent = (MARK[rec.last] || rec.last) + ' · ' + (rec.counts.pass || 0) + '/' + n
@@ -885,10 +914,39 @@ function summarise() {
   outputs.append(OUTPUTS, ' nothing is connected — outputs may switch on');
   box.append(document.createElement('span'),
              certifyAll(ROWS, 'CERTIFY ALL LEFT', 'every command on the page never tried', 'left'), outputs, ' ',
-             certifyAll(ROWS, 'RETRY FAILED', 'every command on the page whose last try failed', 'failed'));
+             certifyAll(ROWS, 'RETRY FAILED', 'every command on the page whose last try failed', 'failed'),
+             ' ', clearFailures());
   const rule = document.createElement('div'); rule.className = 'panel-rule';
   box.append(rule);
   refreshSummary();
+}
+/* CLEAR FAILURES (owner, 2026-11-11): this unit's failed tries so far are set aside on the
+   server — kept in the book, gone from the record — and the page reads the record again:
+   a command that only ever failed reads "never certified", one that passed before reads its pass. */
+function clearFailures() {
+  const wrap = document.createElement('span');
+  const button = document.createElement('button'); button.type = 'button'; button.textContent = 'CLEAR FAILURES';
+  button.title = 'set aside every failed try on this unit (kept in the book, no longer shown or counted)';
+  const note = document.createElement('output');
+  wrap.append(button, ' ', note);
+  button.onclick = async () => {
+    button.disabled = true; note.textContent = 'clearing…';
+    try {
+      const r = await fetch('/api/instrument/certify/clear', {method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({protocol: Q.protocol, resource: Q.resource, model: Q.model, family: Q.family})});
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.error || ('HTTP ' + r.status));
+      const c = await (await fetch('/api/instrument/certify?' + qs)).json();
+      CERT = c.commands || {};
+      PANEL = c.panel || PANEL;
+      for (const tr of ROWS) paint(tr);
+      refreshSummary();
+      note.textContent = body.cleared + ' failed tr' + (body.cleared === 1 ? 'y' : 'ies') + ' cleared';
+    } catch (e) { note.textContent = 'not cleared — ' + e.message; }
+    button.disabled = false;
+  };
+  return wrap;
 }
 function learn(name, body) {
   if (!body.verdict || body.verdict === 'aborted') return;
