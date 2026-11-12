@@ -99,6 +99,27 @@ NEVER_RUN = re.compile(_setting('never_run',
     r'CAL|SEC|SANIT|ERAS|PURG|DEL|FORM|MMEM|NVOL|MEM(ory)?:STAT|\*SAV|\*RCL|DEB|PASS|LOCK|KLOC|RWL'
     r'|LAN|COMM|IPAD|DHCP|DNS|SMAS|HOST|TELN|MAC|SYST(em)?:(LOC|REM|PRES|DATE|TIME|BEEP:IMM|SHUT|UPD|FIRM)'
     r'|FACT|UPD|FIRM|BOOT|REB|SHUT|LIC'), re.I)
+
+
+class _NeverRun:
+    """NEVER_RUN asked of a command with its measurement lookalikes masked first.
+
+    The guard reads substrings, which is what makes it safe (SEC catches every
+    spelling of SECurity); it also caught CALCulate as CAL(ibration), a child
+    :FORMat (CALCulate1:FORMat) as the data FORMat root, and DELay as DELete, so the
+    4263A's parameter pair and every rig built on it were withheld for ever (owner,
+    2026-11-12). Only `never_run_lookalikes` is masked; everything else is asked as is.
+    """
+
+    def __init__(self, guard, lookalikes):
+        self.guard, self.lookalikes = guard, lookalikes
+
+    def search(self, text):
+        return self.guard.search(self.lookalikes.sub(' ', str(text)))
+
+
+NEVER_RUN = _NeverRun(NEVER_RUN, re.compile(_setting('never_run_lookalikes',
+    r'(?<![A-Za-z])CALC(ULATE)?\d*(?![A-Za-z])|(?<=[A-Za-z0-9]):FORM(AT)?(?![A-Za-z])|(?<![A-Za-z])DELAY(?![A-Za-z])|<[^<>]*>'), re.I))
 # The only actions a certificate takes: status, triggering, and *RST (every value is
 # put back after it). Matched on the action's whole SCPI, case-insensitive.
 RUN_ACTIONS = re.compile(_setting('run_actions',

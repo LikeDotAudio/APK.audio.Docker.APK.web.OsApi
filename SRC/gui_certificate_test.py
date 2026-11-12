@@ -1441,5 +1441,24 @@ class SnappedStepsTest(unittest.TestCase):
         self.assertFalse(r['test'].get('snaps'))
 
 
+
+class NeverRunLookalikesTest(unittest.TestCase):
+    """A measurement header that only looks like a NEVER_RUN family is asked, not withheld
+    (the 4263A's CALCulate1:FORMat and every rig on it, 2026-11-12); the families stay shut."""
+
+    def test_measurement_lookalikes_are_not_withheld(self):
+        for scpi in (':CALCulate1:FORMat <param>', ':CALCulate2:FORMat D', ':CALCulate1:LIMit:UPPer <limit>',
+                     ':TRIGger:DELay <seconds>', 'Trigger_Delay', ':CALC:FUNC?',
+                     ':SENSe:FUNCtion "FIMP";:TRIGger:SOURce BUS;:CALCulate1:FORMat LS;:CALCulate2:FORMat Q;'
+                     ':SOURce:FREQuency <freq>;:SOURce:VOLTage <level>'):
+            self.assertIsNone(gc.NEVER_RUN.search(scpi), scpi)
+
+    def test_the_families_stay_withheld(self):
+        for scpi in (':CALibration:SECure:STATe OFF', ':CAL:CABL 1', ':FORMat:DATA ASCii', ':FORM ASC',
+                     '*CLS;:FORMat ASCii', ":MMEMory:DELete 'x'", ":DEL 'x'", ':TRIG:DEL 0.5',
+                     ':SYSTem:SECurity:IMMediate', ':SYSTem:KLOCk ON', '*SAV 1'):
+            self.assertIsNotNone(gc.NEVER_RUN.search(scpi), scpi)
+
+
 if __name__ == '__main__':
     unittest.main()
