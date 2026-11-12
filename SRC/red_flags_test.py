@@ -78,6 +78,47 @@ class RedFlagsTest(unittest.TestCase):
         self.assertEqual((body['level'], body['code'], body['subject']), ('error', 'visa_command_failed', 'visa/DMM/34401A/DevttyUSB0'))
         self.assertIn('1×', logs[0][1]['message']); self.assertIn('2×', logs[1][1]['message'])
 
+    def test_slow_flags_are_one_warn_line_per_unit_per_window_and_one_problem_per_unit(self):
+        # ROAD-3739: four 34401As, every command slow — not 225 error lines
+        if red_flags.contract_report is None:
+            self.skipTest('this SDK has no report contract')
+        units = [f'{red_flags.os_topics.PROTOCOLS_ROOT}/visa/Device/DMM/34401A/Dev{n}/Reply' for n in (22, 23, 24, 25)]
+        for i in range(40):
+            for topic in units:
+                self.book.feed(topic, reply(command=(':READ?', ':FUNC?', ':VOLT:RANG?')[i % 3], kind='slow',
+                                            elapsed=1600 + i, why='took 1600 ms'))
+            self.now[0] += 1                                       # 40 s: still inside one window
+        logs = [b for t, b, r in self.sent if '/System/Log/' in t]
+        self.assertEqual(logs, [], 'no line until the window closes')
+        problems = [(t, b) for t, b, r in self.sent if '/System/Problems/' in t]
+        self.assertEqual(len({t for t, _ in problems}), 4, 'one ProblemRecord topic per unit')
+        self.assertEqual(len(problems), 4, 'raised once each at the window start')
+        self.assertTrue(all(r for t, _b, r in self.sent if '/System/Problems/' in t))
+        self.now[0] += 30
+        self.assertEqual(self.book.flush_slow(), 4)
+        logs = [(t, b) for t, b, r in self.sent if '/System/Log/' in t]
+        self.assertEqual(len(logs), 4, 'one line per unit for the window')
+        topic, body = logs[0]
+        self.assertTrue(topic.endswith('/System/Log/red-flags/warn'))
+        self.assertEqual((body['level'], body['code']), ('warn', 'visa_command_slow'))
+        self.assertIn('40 slow command(s)', body['message'])
+        self.assertEqual(json.loads(body['detail'])['commands'], {':READ?': 14, ':FUNC?': 13, ':VOLT:RANG?': 13})
+        problems = [(t, b) for t, b, r in self.sent if '/System/Problems/' in t]
+        self.assertEqual(len({t for t, _ in problems}), 4)
+        self.assertEqual(problems[-1][1]['count'], 2, 'the same record raised again, not a new one')
+        self.assertEqual(problems[-1][1]['ttl_s'], red_flags.SLOW_PROBLEM_TTL_S)
+        self.assertEqual(self.book.flush_slow(), 0, 'nothing left to say')
+        # the tickets are still kept per command: Retry with debug names one command
+        self.assertEqual(len(self.book.tickets()), 12)
+
+    def test_a_failure_is_still_an_error_line_every_time_beside_slow_ones(self):
+        if red_flags.contract_report is None:
+            self.skipTest('this SDK has no report contract')
+        self.book.feed(TOPIC, reply(kind='slow', elapsed=2100, why='took 2100 ms'))
+        self.book.feed(TOPIC, reply())
+        logs = [(t, b) for t, b, r in self.sent if '/System/Log/' in t]
+        self.assertEqual([b['level'] for _t, b in logs], ['error'])
+
     def test_a_resource_finds_its_tickets_in_any_spelling_of_the_same_box(self):
         self.book.flag('visa/Generator/33220A/DevMY1', 'TCPIP::44.44.44.170::INSTR', 'X?', {'kind': 'failed', 'why': 'w'})
         self.book.flag('visa/Power/66102A/Dev730-1', 'TCPIP::44.44.44.222::gpib7,30,1::INSTR', 'Y?', {'kind': 'failed', 'why': 'w'})

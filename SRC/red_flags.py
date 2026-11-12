@@ -25,6 +25,16 @@ ticket stays closed: the same flag after it opens a new one. A flag the plugin
 found to be the GATEWAY's (`scope: gateway`) is filed on `visa/gateway/<host>`:
 one ticket for every unit behind it (ROAD-3732).
 
+A SLOW REPLY IS NOT AN ERROR (ROAD-3739). A failed command is a LogLine at
+error, every time. A slow one still WORKED, and a meter on NPLC 10 is slow on
+every command: 225 error lines every few minutes for four 34401As. So a slow
+flag is SUMMED PER UNIT — one LogLine at `slow_level` (warn) per
+`slow_window_s` that says how many and which commands, and one retained
+ProblemRecord per unit (`System/Problems/red-flags/<visa_command_slow-…>`)
+refreshed with each window and left to decay (its ttl) once the unit is quick
+again. The ticket itself is still kept per command, so Retry with debug and the
+page's ticket list say which command was slow.
+
 Read by /api/os/captures/red-flags (osapi/routes_red_flags.py). Tunables in
 config.ini [red_flags]; APKOS_RED_FLAGS_<KEY> wins.
 """
@@ -60,6 +70,10 @@ DATABASE = _setting('database', '/data/captures/red_flags.sqlite')
 FALLBACK_DATABASE = os.path.join(os.path.expanduser('~'), '.cache', 'apkaudio', 'red_flags.sqlite')
 KEEP_CLOSED_DAYS = float(_setting('keep_closed_days', '30'))
 SOURCE_FILTER = _setting('source', f'{os_topics.PROTOCOLS_ROOT}/visa/Device/#')
+SLOW_WINDOW_S = float(_setting('slow_window_s', '60'))
+SLOW_LEVEL = _setting('slow_level', 'warn')
+SLOW_PROBLEM_TTL_S = int(float(_setting('slow_problem_ttl_s', '300')))
+REPORT_SOURCE = 'red-flags'
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tickets (
@@ -113,6 +127,9 @@ class Tickets:
         self.db = None
         self.note = 'not started'
         self.counts = {'flags': 0, 'opened': 0, 'bumped': 0}
+        # ROAD-3739: slow flags summed per unit until their window closes
+        self.slow = {}          # device -> {'since', 'count', 'commands': {cmd: n}, 'worst_ms', 'code', 'why'}
+        self.slow_problems = {}  # device -> the last ProblemRecord raised for it (count + raised_at kept)
 
     def open(self):
         path = self.database
@@ -186,11 +203,75 @@ class Tickets:
         self.say(f'🚩 [RED FLAG] ticket #{ticket_id} {verb} ({ticket["count"]}×): {kind} {command!r} on '
                  f'{device} — {elapsed} ms — {ticket["why"]}')
         self._broadcast(device, ticket)
-        self._log_error(device, ticket)
+        if kind == 'slow':
+            self._slow(device, ticket, now)
+        else:
+            self._log_error(device, ticket)
         return ticket
 
+    def _slow(self, device, ticket, now):
+        """Sum one slow flag into its unit's window; the first of a window raises (refreshes) its problem at once."""
+        with self.lock:
+            w = self.slow.get(device)
+            first = w is None
+            if first:
+                w = self.slow[device] = {'since': now, 'count': 0, 'commands': {}, 'worst_ms': 0,
+                                         'code': ticket.get('code') or 'visa_command_slow'}
+            command = str(ticket.get('command') or '')
+            w['count'] += 1
+            w['commands'][command] = w['commands'].get(command, 0) + 1
+            w['worst_ms'] = max(w['worst_ms'], int(ticket.get('elapsed_ms') or 0))
+            w['why'] = ticket.get('why')
+            w['resource'] = ticket.get('resource')
+        if first:                                   # seen at once; the window's total follows
+            self._raise_slow(device, dict(w))
+        self.flush_slow(now)
+
+    def flush_slow(self, now=None):
+        """Close every unit's window that has run `SLOW_WINDOW_S`: one LogLine with its count, the problem refreshed."""
+        now = self.clock() if now is None else now
+        with self.lock:
+            due = [(d, w) for d, w in self.slow.items() if now - w['since'] >= SLOW_WINDOW_S]
+            for d, _w in due:
+                del self.slow[d]
+        for device, w in due:
+            self._log_slow(device, w, now)
+            self._raise_slow(device, w)
+        return len(due)
+
+    def _log_slow(self, device, w, now):
+        if self.publish is None or contract_report is None:
+            return
+        top = sorted(w['commands'].items(), key=lambda kv: (-kv[1], kv[0]))
+        said = ', '.join(f'{c!r}×{n}' for c, n in top[:5]) + (f' and {len(top) - 5} more' if len(top) > 5 else '')
+        try:
+            out = contract_report.log_line(
+                REPORT_SOURCE, SLOW_LEVEL,
+                f"{w['count']} slow command(s) on {device} in {round(now - w['since'])} s "
+                f"(worst {w['worst_ms']} ms): {said}",
+                code=w['code'], subject=device,
+                detail=json.dumps({'resource': w.get('resource'), 'count': w['count'], 'worst_ms': w['worst_ms'],
+                                   'commands': dict(top), 'window_s': SLOW_WINDOW_S, 'last_why': w.get('why')}))
+            self.publish(out['topic'], out['payload'], out['retain'])
+        except Exception as err:                    # noqa: BLE001 — a lost log line is not a lost ticket
+            self.note = f'slow log line not sent: {err}'
+
+    def _raise_slow(self, device, w):
+        """ONE retained ProblemRecord per unit for its slow commands, however many commands were slow."""
+        if self.publish is None or contract_report is None:
+            return
+        try:
+            out = contract_report.problem_record(
+                REPORT_SOURCE, w['code'], subject=device, ttl_s=SLOW_PROBLEM_TTL_S,
+                previous=self.slow_problems.get(device),
+                detail=f"{w['count']} slow command(s) (worst {w['worst_ms']} ms), latest: {w.get('why') or ''}")
+            self.slow_problems[device] = out['record']
+            self.publish(out['topic'], out['payload'], out['retain'])
+        except Exception as err:                    # noqa: BLE001
+            self.note = f'slow problem not raised: {err}'
+
     def _log_error(self, device, ticket):
-        """EVERY FAILURE IS LOGGED AS AN ERROR (owner, 2026-11-11: "be sure that all the
+        """EVERY FAILURE IS LOGGED AS AN ERROR (a SLOW flag is not a failure: `_slow`, ROAD-3739) (owner, 2026-11-11: "be sure that all the
         commands will be logged as errors"): each ticket opened or bumped is also one
         LogLine at level error on System/Log/red-flags/error — the SDK's log contract,
         so the Log and Problems softapps hear every failed command, not only this book."""
@@ -337,12 +418,21 @@ def start():
         book.note = f'broker did not take the subscription: {err}'
 
     def _loop():
+        # the slow windows close on this tick even when no further flag comes to close them
+        tick = max(1.0, min(SLOW_WINDOW_S / 4, 30.0))
+        last_prune = time.time()
         while True:
-            time.sleep(3600)
+            time.sleep(tick)
             try:
-                book.prune()
+                book.flush_slow()
             except Exception as err:                # noqa: BLE001
-                book.note = f'prune failed: {err}'
+                book.note = f'slow flush failed: {err}'
+            if time.time() - last_prune >= 3600:
+                last_prune = time.time()
+                try:
+                    book.prune()
+                except Exception as err:            # noqa: BLE001
+                    book.note = f'prune failed: {err}'
 
     threading.Thread(target=_loop, name='red-flags', daemon=True).start()
     return book.status()
