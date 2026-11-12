@@ -553,3 +553,27 @@ def test_focus_and_kill_are_retained_per_unit_and_letting_go_clears_the_topic(se
     assert sent[2][1] == '', 'let go: the retained topic is cleared, nothing left behind'
     status, _h, body = ask(served, 'GET', '/api/os/captures/controls')
     assert status == 200 and set(body) >= {'focus', 'killed', 'running'}
+
+
+# ------------------------------------------------------------- MUTE / UNMUTE a repeating reading
+
+def test_mute_is_sent_once_not_retained_and_the_recorders_word_is_served(served):
+    import bus
+    sent, was = [], (bus.publish_one, bus.available)
+    bus.publish_one = lambda t, p, retain=False, **_k: sent.append((t, p, retain))
+    bus.available = lambda: True
+    device, leaf = 'visa/DMM/34401A/DevttyUSB3', 'Reading/Get_Math_Stats/minimum'
+    try:
+        assert ask(served, 'POST', '/api/os/captures/mute', {'device': device, 'on': True})[0] == 400
+        assert ask(served, 'POST', '/api/os/captures/mute', {'device': device, 'leaf': 'status', 'on': True})[0] == 400
+        status, _h, body = ask(served, 'POST', '/api/os/captures/mute', {'device': device, 'leaf': leaf, 'on': True, 'by': 'test'})
+        assert status == 200 and body['sent'] is True and body['mute'] is True
+        ask(served, 'POST', '/api/captures/mute', {'device': device, 'leaf': leaf, 'on': False})
+    finally:
+        bus.publish_one, bus.available = was
+    topic = 'APK.audio/System/Protocols/capture-recorder/incoming/mute'
+    assert [(t, r) for t, _p, r in sent] == [(topic, False), (topic, False)], 'a command, never retained'
+    on, off = json.loads(sent[0][1]), json.loads(sent[1][1])
+    assert (on['device'], on['leaf'], on['on'], on['by']) == (device, leaf, True, 'test') and off['on'] is False
+    status, _h, body = ask(served, 'GET', '/api/os/captures/repeats')
+    assert status == 200 and set(body) >= {'repeating', 'muted', 'running'}

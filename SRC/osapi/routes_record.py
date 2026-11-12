@@ -18,6 +18,15 @@ recorder agree; the recorder honours them (CAPTURE.Recorder src/bench.rs):
     POST /api/os/captures/focus {device, on: bool}   that unit's reads back to back, one in flight
     POST /api/os/captures/kill  {device, on: bool}   nothing asked of it, nothing it says kept
 
+REPEATING READINGS (owner 2026-11-12; CAPTURE.Recorder src/repeats.rs): the recorder says
+which readings stored the same value repeat_count times in a row and which a person muted;
+this only relays a press and serves what the recorder said — it asks no instrument:
+
+    GET  /api/os/captures/repeats                    {repeating: [...], muted: [...], running, said}
+    POST /api/os/captures/mute {device, leaf, on}    MUTE (changes only + an hourly proof row,
+                                                     asked alone on a slow cadence) / UNMUTE —
+                                                     NOT retained: the recorder's `muted` table holds it
+
 `device` is the recorder's key for the unit (visa/<Family>/<Model>/<Dev…>: its port or GPIB
 address, never an IP). On is `{device, on: true, by, ts}` retained; off clears the retained
 topic (an empty retained payload), so nothing is left behind for a unit let go.
@@ -121,3 +130,51 @@ def post_focus(self, path, payload):
 @POST.route('/api/os/captures/kill', '/api/captures/kill')
 def post_kill(self, path, payload):
     return _post_control(self, 'kill', payload)
+
+
+# ------------------------------------------------------- MUTE / UNMUTE a repeating reading
+
+MUTE_TOPIC = os_topics.CAPTURE_MUTE
+_DATA_LEAF = ('Reading/', 'Nab/', 'Trace/')
+
+
+def _repeats():
+    try:
+        import capture_store
+        st = capture_store.STORE.status()
+    except Exception as err:                        # noqa: BLE001
+        return {'repeating': [], 'muted': [], 'running': False, 'error': str(err)}
+    said = st.get('repeats') or {}
+    return {'repeating': list(said.get('repeating') or []), 'muted': list(said.get('muted') or []),
+            'repeat_count': said.get('repeat_count'), 'proof_every_s': said.get('proof_every_s'),
+            'ask_every_s': said.get('ask_every_s'), 'running': bool(st.get('running')), 'said': st.get('said')}
+
+
+@GET.route('/api/os/captures/repeats', '/api/captures/repeats')
+def get_repeats(self, path, qs):
+    return self.send_json(_repeats())
+
+
+@POST.route('/api/os/captures/mute', '/api/captures/mute')
+def post_mute(self, path, payload):
+    payload = payload if isinstance(payload, dict) else {}
+    device = str(payload.get('device') or '').strip()
+    leaf = str(payload.get('leaf') or '').strip()
+    if device.count('/') < 3 or not device.startswith('visa/') or not leaf.startswith(_DATA_LEAF):
+        return self.send_json({'error': "device and leaf are required: the recorder's unit key (visa/<Family>/<Model>/<Dev>) "
+                                        'and a reading of it (Reading/…, Nab/…, Trace/…)', 'code': 'bad_request'}, 400)
+    try:
+        import bus
+    except Exception as err:                        # noqa: BLE001
+        return self.send_json({'error': f'no bus: {err}', 'code': 'osapi_module_missing'}, 501)
+    if not bus.available():
+        return self.send_json({'error': 'no bus: the recorder could not be told', 'code': 'broker_unreachable'}, 503)
+    on = bool(payload.get('on'))
+    body = json.dumps({'device': device, 'leaf': leaf, 'on': on, 'by': str(payload.get('by') or 'os')[:64],
+                       'why': str(payload.get('why') or '')[:200], 'ts': time.time()})
+    try:
+        bus.publish_one(MUTE_TOPIC, body, retain=False, qos=1, client_id='apkos-mute')
+    except Exception as err:                        # noqa: BLE001
+        return self.send_json({'error': f'not sent: {err}'}, 502)
+    # `sent`, not honoured: a page shows it hazed until the recorder's word says so
+    return self.send_json({**_repeats(), 'device': device, 'leaf': leaf, 'mute': on, 'sent': True})

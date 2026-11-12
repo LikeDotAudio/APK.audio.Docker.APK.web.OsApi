@@ -110,6 +110,10 @@ CAPTURE_RECORD = families.topic('protocols', proto='capture-recorder', path=['in
 # track (routes_record.py): one retained topic per unit, `<root>/<capture segment>`
 CAPTURE_FOCUS = families.topic('protocols', proto='capture-recorder', path=['incoming', 'focus'])
 CAPTURE_KILL = families.topic('protocols', proto='capture-recorder', path=['incoming', 'kill'])
+# CAPTURE.Recorder src/topic.rs MUTE_TOPIC (NOT retained: its `muted` table holds a mute) and
+# REPEATS_TOPIC (retained: its word on repeating / muted readings) — routes_record.py
+CAPTURE_MUTE = families.topic('protocols', proto='capture-recorder', path=['incoming', 'mute'])
+CAPTURE_REPEATS = families.topic('protocols', proto='capture-recorder', path=['incoming', 'repeats'])
 WRITES = families.topic('systemWrites')
 
 
