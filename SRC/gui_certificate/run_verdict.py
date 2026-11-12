@@ -8,7 +8,7 @@ from .settings import IGNORED, RESET_REPLY_S
 from .guard import NEVER_RUN, RUN_ACTIONS
 from .plan import find_endpoint, header_of
 from .replies import advice
-from .verdict import judge, score
+from .verdict import judge, role_backing, score
 
 
 class RunVerdict:
@@ -93,20 +93,7 @@ class RunVerdict:
 
     def t_roles(self):
         t = self.new_test('SDK roles', what="thing.json's roles, each backed by a passing command")
-        # IEEE common, system, status and calibration commands answer on every instrument;
-        # they prove the link, not the role. A status register is not a measurement.
-        common = re.compile(r'^\s*:?(\*|SYST|STAT|CAL)', re.I)
-        measures = re.compile(r'(^|[:;])\s*(MEAS|READ|FETC)', re.I)
-        passed = [x for x in self.tests if x['verdict'] == 'pass' and x.get('command')
-                  and not common.match(x.get('scpi') or '')]
-        backing = {
-            'metering': [x['command'] for x in passed
-                         if x.get('numeric') or measures.search(x.get('scpi') or '')],
-            # A setting the unit took and read back is the proof of a source, whether or
-            # not the unit could say what its range is.
-            'source': [x['command'] for x in passed if x.get('range_from') or x['verb'] in ('set', 'rig')],
-            'monitoring': [x['command'] for x in passed if x['verb'] in ('get', 'nab')],
-        }
+        backing = role_backing(self.tests)   # verdict.py: one rule for a run and for a read-back
         # A role its command never reached is unproven, not failed.
         now = score(dict(self.cert, tests=self.tests))
         unfinished = now['pending'] or now['by'].get('timeout')

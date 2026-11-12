@@ -2,6 +2,8 @@
 # MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
 """GUI certificates: the verdict of a whole GUI, and its score."""
 
+import re
+
 
 # ── the certificate, as a page ──────────────────────────────────────────────
 UNTESTED = 'not tested'                                  # Book.untested: drawn, never a stored verdict
@@ -31,8 +33,55 @@ def judge(cert):
     return 'certified'
 
 
+# ── roles: derived from the results, never measured ─────────────────────────
+_COMMON = re.compile(r'^\s*:?(\*|SYST|STAT|CAL)', re.I)
+_MEASURES = re.compile(r'(^|[:;])\s*(MEAS|READ|FETC)', re.I)
+
+
+def role_backing(tests):
+    """{role: [passing commands that prove it]} — one rule for a run and for a certificate
+    read back. IEEE common, system, status and calibration commands answer on every
+    instrument; they prove the link, not the role (a status register is not a measurement).
+    A setting the unit took (set / rig) proves a source, whether or not it named its range."""
+    passed = [x for x in tests if x.get('verdict') == 'pass' and x.get('command')
+              and not _COMMON.match(x.get('scpi') or '')]
+    return {
+        'metering': [x['command'] for x in passed if x.get('numeric') or _MEASURES.search(x.get('scpi') or '')],
+        'source': [x['command'] for x in passed if x.get('range_from') or x.get('verb') in ('set', 'rig')],
+        'monitoring': [x['command'] for x in passed if x.get('verb') in ('get', 'nab')],
+    }
+
+
+def _rederive_roles(cert):
+    """An 'SDK roles' test stored by an older rule is judged again from the certificate's own
+    results (a 66101A read 31/31 pass and FAILED: the 2026-11-09 rule did not count its
+    passing Set_Levels / Set_Output as a source). Only a failed one is lifted; a role still
+    unbacked stays failed."""
+    t = next((x for x in cert.get('tests') or [] if x.get('name') == 'SDK roles'), None)
+    if not t or t.get('verdict') not in ('fail', 'failed') or not isinstance(t.get('roles'), dict):
+        return
+    backing = role_backing([x for x in cert['tests'] if x is not t])
+    roles, missing = {}, []
+    for role, said in t['roles'].items():
+        if role == 'inputs':
+            roles[role] = said
+            continue
+        proof = backing.get(role)
+        if proof:
+            roles[role] = 'backed by ' + ', '.join(proof[:6])
+        else:
+            roles[role] = 'NOT backed by any passing command'
+            missing.append(role)
+    if not missing:
+        t['roles'], t['verdict_was'], t['verdict'] = roles, t['verdict'], 'pass'
+        t['why'] = 'every role is backed by a passing command (judged again by today\'s rule)'
+        t['help'] = []
+
+
 def rejudged(cert):
     """A certificate read back from the book, its verdict judged by today's rule."""
+    if isinstance(cert, dict) and cert.get('tests'):
+        _rederive_roles(cert)
     if isinstance(cert, dict) and cert.get('tests') and cert.get('verdict') not in (None, UNTESTED, 'declared'):
         was = cert.get('verdict')
         cert['verdict'] = judge(cert)
