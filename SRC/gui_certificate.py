@@ -1443,17 +1443,7 @@ class Run:
         for t in self.tests:
             counts[t['verdict']] = counts.get(t['verdict'], 0) + 1
         self.cert['counts'] = counts
-        if counts.get('fail'):
-            self.cert['verdict'] = 'failed'
-        elif counts.get('not exercised') or counts.get('timeout') or score(self.cert)['pending'] \
-                or any(t['verdict'] == 'withheld' and 'energise' in str(t.get('why') or '') for t in self.tests):
-            # Finishing a stopped run part way is not finished, and an output left off could
-            # still be proven by ticking "nothing is connected".
-            self.cert['verdict'] = 'partial'
-        elif counts.get('withheld'):
-            self.cert['verdict'] = 'qualified'
-        else:
-            self.cert['verdict'] = 'certified'
+        self.cert['verdict'] = judge(self.cert)
 
 
 # ── one command, tried again and again ───────────────────────────────────────
@@ -1825,7 +1815,7 @@ class Book:
         with self.lock:
             row = self.db.execute('SELECT doc FROM certificates WHERE slug=? ORDER BY ts DESC LIMIT 1',
                                   (slug,)).fetchone() if self.db is not None else None
-        return json.loads(row[0]) if row else None
+        return rejudged(json.loads(row[0])) if row else None
 
     def untested(self, slug):
         """The test GUI for a unit with no certificate yet: what a run would test, none of it
@@ -2037,6 +2027,8 @@ class Book:
             r = record.get(command)
             if not r:
                 short.setdefault('never tried', []).append(command)
+            elif r.get('last') == 'withheld' and 'energise' not in str(r.get('why') or ''):
+                continue   # withheld by policy (calibration, security, …): nothing it could earn — not a gap
             elif r.get('last') != 'pass':
                 short.setdefault(f"last try {r.get('last')}", []).append(command)
             elif now - (r.get('ts') or 0) > VALID_DAYS * 86400:
@@ -2163,6 +2155,38 @@ class Book:
 UNTESTED = 'not tested'                                  # Book.untested: drawn, never a stored verdict
 TONE = {'aborted': 'warn', 'pass': 'ok', 'certified': 'ok', 'qualified': 'ok', 'fail': 'bad', 'failed': 'bad', 'partial': 'warn',
         'withheld': 'warn', 'not exercised': 'warn', 'n/a': 'na', 'absent': 'na', UNTESTED: 'warn', 'timeout': 'bad'}
+
+
+def judge(cert):
+    """The whole-GUI verdict, from the tests alone — one rule for a new run and for every
+    certificate read back from the book (an older one keeps its tests, not its old word).
+
+    A FULL PASS IS EVERY COMMAND IT RAN PASSING (owner, 2026-11-11: "34 out of 34 is a full
+    pass, not a partial pass"): a command withheld BY POLICY — calibration, security, comms,
+    files, memory, an action a certificate never takes — has no result it could earn and does
+    not hold the verdict back. Still partial: a test not exercised, timed out, never reached
+    (pending), or an output left off for want of "nothing is connected" (that one the run CAN
+    still prove). A stopped run keeps 'aborted'."""
+    if cert.get('aborted'):
+        return 'aborted'
+    tests = cert.get('tests') or []
+    verdicts = [t.get('verdict') for t in tests]
+    if any(v in ('fail', 'failed') for v in verdicts):
+        return 'failed'
+    if any(v in ('not exercised', 'timeout') for v in verdicts) or score(cert)['pending'] \
+            or any(t.get('verdict') == 'withheld' and 'energise' in str(t.get('why') or '') for t in tests):
+        return 'partial'
+    return 'certified'
+
+
+def rejudged(cert):
+    """A certificate read back from the book, its verdict judged by today's rule."""
+    if isinstance(cert, dict) and cert.get('tests') and cert.get('verdict') not in (None, UNTESTED, 'declared'):
+        was = cert.get('verdict')
+        cert['verdict'] = judge(cert)
+        if was != cert['verdict']:
+            cert['verdict_was'] = was
+    return cert
 
 
 def score(cert):

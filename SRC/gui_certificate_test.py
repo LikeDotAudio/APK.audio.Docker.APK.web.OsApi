@@ -265,10 +265,11 @@ class GuiCertificateTest(unittest.TestCase):
         self.assertEqual(named(cert, 'Calibrate')['verdict'], 'withheld')
         self.assertNotIn(':CAL:ALL', unit.sent)
 
-    def test_only_never_sent_commands_left_is_qualified_and_valid(self):
+    def test_only_never_sent_commands_left_is_a_full_pass_and_valid(self):
+        # owner 2026-11-11: "34 out of 34 is a full pass, not a partial pass"
         cert = run(FakeUnit(), gui=GUI + frames(('do', 'Calibrate')), allow_outputs=True)
         self.assertEqual(named(cert, 'Calibrate')['verdict'], 'withheld')
-        self.assertEqual(cert['verdict'], 'qualified', [(t['name'], t['verdict'], t.get('why')) for t in cert['tests']])
+        self.assertEqual(cert['verdict'], 'certified', [(t['name'], t['verdict'], t.get('why')) for t in cert['tests']])
         self.assertIn('qualified', gc.UNLOCK)
         self.assertEqual(gc.TONE['qualified'], 'ok')
 
@@ -940,6 +941,27 @@ class CertifyOneCommandTest(unittest.TestCase):
         unit = Unit()
         gc.certify_command(unit, DEVICE, api, 'set', 'Set_Volt')
         self.assertNotIn('OUTP ON', unit.sent)
+
+    def test_a_stored_partial_with_only_policy_withheld_reads_back_as_certified(self):
+        cert = run(FakeUnit(), gui=GUI + frames(('do', 'Calibrate')), allow_outputs=True)
+        cert['verdict'] = 'partial'                      # what an older rule stored
+        self.assertEqual(gc.rejudged(cert)['verdict'], 'certified')
+        self.assertEqual(cert['verdict_was'], 'partial')
+        off = run(FakeUnit(), gui=GUI + frames(('do', 'Calibrate')), allow_outputs=False)
+        self.assertEqual(gc.judge(off), 'partial', 'an output left off can still be proven: still partial')
+
+    def test_a_command_withheld_by_policy_does_not_keep_the_tries_rule_from_unlocking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            book = gc.Book(database=os.path.join(tmp, 'c.sqlite')).open()
+            unit = FakeUnit()
+            frames_ = GUI + frames(('do', 'Calibrate'))
+            sdk = 'sdkX'
+            for v, c in gc.gui_commands(frames_):
+                r = gc.certify_command(unit, DEVICE, API, v, c, allow_outputs=True)
+                r['sdk_hash'] = sdk
+                book.save_try(r)
+            self.assertEqual(book.record('MY123')['Calibrate']['last'], 'withheld')
+            self.assertIsNone(book.tries_why(DEVICE, frames_, sdk))
 
     def test_every_try_is_kept_on_the_units_record(self):
         with tempfile.TemporaryDirectory() as tmp:
