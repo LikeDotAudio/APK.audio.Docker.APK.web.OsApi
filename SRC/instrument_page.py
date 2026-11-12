@@ -916,12 +916,17 @@ async function recoverUnit(me, say) {
       const r = await fetch('/api/instrument/recover', {method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({protocol: Q.protocol, resource: Q.resource, model: Q.model, family: Q.family, gentle})});
-      body = await r.json();
-    } catch (e) { body = {ok: false, why: String(e)}; }
+      /* An OS API that is restarting answers with the gateway's HTML error page, not
+         JSON: say that, rather than a SyntaxError about '<' (owner's 33220A run, 2026-11-11). */
+      const text = await r.text();
+      try { body = JSON.parse(text); }
+      catch (_) { body = {ok: false, why: 'the OS API did not answer (HTTP ' + r.status + ', restarting?)'}; }
+    } catch (e) { body = {ok: false, why: 'the OS API did not answer (restarting?)'}; }
     me.resets++;
     me.log.push({at: Date.now() / 1000, pass: me.pass, reset: round + 1, gentle, ok: !!body.ok,
                  why: body.why || body.error || '', steps: body.steps || [], flushed: body.flushed || []});
-    if (body.ok) return true;
+    /* A clear that worked settles the note: "last reset" is only a reset that never came back. */
+    if (body.ok) { me.lastReset = ''; return true; }
     me.lastReset = body.why || body.error || 'no answer';
   }
   return false;
