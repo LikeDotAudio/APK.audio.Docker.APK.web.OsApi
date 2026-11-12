@@ -918,6 +918,29 @@ class CertifyOneCommandTest(unittest.TestCase):
         gc.certify_command(unit, DEVICE, API, 'get', 'Get_Volt', reply_s=8, try_s=45)
         self.assertTrue(seen and max(seen) <= 8)
 
+    def test_the_tables_own_before_is_made_first_and_put_back(self):
+        # 33220A, 2026-11-11: PWM:DEViation:DCYCle's range means something only under FUNCtion PULSe.
+        class Unit(FakeUnit):
+            def one(self, c):
+                if c.upper().startswith('VOLT ') and self.state['FUNC'] != 'RES':
+                    self.errors.append('-221,"Settings conflict"')
+                    return None
+                return super().one(c)
+        api = json.loads(json.dumps(API))
+        unit = Unit()
+        self.assertEqual(gc.certify_command(unit, DEVICE, api, 'set', 'Set_Volt')['verdict'], 'fail')
+        api['endpoints']['set']['Set_Volt']['arg']['before'] = [':FUNC RES']
+        unit = Unit()
+        out = gc.certify_command(unit, DEVICE, api, 'set', 'Set_Volt')
+        self.assertEqual(out['verdict'], 'pass', out.get('why'))
+        self.assertIn(':FUNC RES', unit.sent)
+        self.assertEqual(unit.state['FUNC'], 'VOLT', 'the function is put back after the try')
+        # an output can never be a table's "first"
+        api['endpoints']['set']['Set_Volt']['arg']['before'] = ['OUTP ON']
+        unit = Unit()
+        gc.certify_command(unit, DEVICE, api, 'set', 'Set_Volt')
+        self.assertNotIn('OUTP ON', unit.sent)
+
     def test_every_try_is_kept_on_the_units_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             book = gc.Book(database=os.path.join(tmp, 'c.sqlite')).open()

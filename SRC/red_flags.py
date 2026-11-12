@@ -201,13 +201,23 @@ class Tickets:
             sql, args = sql + ' AND status=?', args + [status]
         if device:
             sql, args = sql + ' AND device=?', args + [device]
+        # ONE BOX, ANY SPELLING: the plugin files `TCPIP::host::INSTR` while a page names
+        # `TCPIP0::host::5025::SOCKET` — the same instrument. Matched as the instrument page
+        # matches its own answers (instrument_page.same_resource / own_lan_host), in Python,
+        # so a failures report finds every ticket for the unit (owner's 33220A, 2026-11-11).
+        match = None
         if resource:
-            sql, args = sql + ' AND resource=?', args + [resource]
+            from instrument_page import same_resource, own_lan_host
+            host = own_lan_host(resource)
+            match = lambda r: bool(r) and (same_resource(r, resource) or (bool(host) and own_lan_host(r) == host))
         with self.lock:
             if self.db is None:
                 return []
-            rows = self.db.execute(sql + ' ORDER BY last DESC LIMIT ?', args + [limit]).fetchall()
+            rows = self.db.execute(sql + ' ORDER BY last DESC' + ('' if match else ' LIMIT ?'),
+                                   args + ([] if match else [limit])).fetchall()
             out = [dict(zip(COLUMNS, r)) for r in rows]
+            if match:
+                out = [t for t in out if match(t.get('resource'))][:limit]
             # 🐞 the last Retry with debug of each ticket, said on its row (retry_debug.py)
             ids = [t['id'] for t in out]
             kept = {}

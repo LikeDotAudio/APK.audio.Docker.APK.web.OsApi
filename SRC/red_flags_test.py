@@ -62,6 +62,15 @@ class RedFlagsTest(unittest.TestCase):
         self.assertEqual((body['level'], body['code'], body['subject']), ('error', 'visa_command_failed', 'visa/DMM/34401A/DevttyUSB0'))
         self.assertIn('1×', logs[0][1]['message']); self.assertIn('2×', logs[1][1]['message'])
 
+    def test_a_resource_finds_its_tickets_in_any_spelling_of_the_same_box(self):
+        self.book.flag('visa/Generator/33220A/DevMY1', 'TCPIP::44.44.44.170::INSTR', 'X?', {'kind': 'failed', 'why': 'w'})
+        self.book.flag('visa/Power/66102A/Dev730-1', 'TCPIP::44.44.44.222::gpib7,30,1::INSTR', 'Y?', {'kind': 'failed', 'why': 'w'})
+        got = self.book.tickets(resource='TCPIP0::44.44.44.170::5025::SOCKET')
+        self.assertEqual([t['command'] for t in got], ['X?'])
+        # behind a gateway the host is shared by every unit: only the exact box matches
+        self.assertEqual([t['command'] for t in self.book.tickets(resource='TCPIP0::44.44.44.222::gpib7,30,1::INSTR')], ['Y?'])
+        self.assertEqual(self.book.tickets(resource='TCPIP0::44.44.44.222::gpib7,6::INSTR'), [])
+
     def test_the_same_cause_bumps_one_ticket_and_keeps_the_worst(self):
         self.book.feed(TOPIC, reply(elapsed=5000))
         self.now[0] += 5

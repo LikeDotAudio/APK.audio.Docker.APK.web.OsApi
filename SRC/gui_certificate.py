@@ -1552,6 +1552,32 @@ def in_step(run, serial):
     return False, stale
 
 
+def _table_before(run, verb, command, allow_outputs=False):
+    """{key: {'before': [...]}} from the SDK arg's own `before`, cleaned like a person's edit,
+    with each setting's present value read into run.before for put-back; {} when there is none,
+    when the person already edited this test, or when a line is not a setting this GUI makes."""
+    key = f'{str(verb).lower()}:{command}'
+    if run.edits.get(key):
+        return {}
+    _v, ep = find_endpoint(run.endpoints, verb, command)
+    wanted = ((ep or {}).get('arg') or {}).get('before') or []
+    if not wanted:
+        return {}
+    commands = [(str(verb).lower(), command)] + [(v, c) for v in ('set', 'rig') for c in (run.endpoints.get(v) or {})]
+    clean, _why = clean_edits({key: {'before': list(wanted)}}, commands, run.endpoints, allow_outputs)
+    if not clean or not clean.get(key, {}).get('before'):
+        return {}
+    for line in clean[key]['before']:
+        head = header_of(line)
+        if head in run.before:
+            continue
+        got = run.exchange(f'{head}?').get('raw')
+        if got is None:
+            return {}                            # cannot know what to put back: do not move it
+        run.before[head] = unquote(got)
+    return clean
+
+
 def certify_command(link, device, api, verb, command, allow_outputs=False, clock=time.time,
                     reply_s=None, try_s=None, putback_s=None, declared=False,
                     slow=(), slow_reply_s=None, slow_try_s=None):
@@ -1615,7 +1641,17 @@ def certify_command(link, device, api, verb, command, allow_outputs=False, clock
                      f'{verb!r} is not a verb a certificate tests ({", ".join(VERBS)})')
         else:
             sent = True
-            test(verb, command)
+            # THE TABLE'S OWN "SET THIS FIRST" (arg.before, e.g. PWM:DEViation:DCYCle needs
+            # FUNCtion PULSe — its MIN/MAX mean nothing in another function; owner's 33220A,
+            # 2026-11-11): made first through the same checked path as a person's edit (only
+            # this GUI's own settings, never an output switched on), each one read first so
+            # put-back returns the unit to what it was.
+            prereq = _table_before(run, verb, command, allow_outputs)
+            if prereq:
+                run.edits = {**run.edits, **prereq}
+                run.edited(verb, command, test)
+            else:
+                test(verb, command)
     except TryTimeout as err:
         t = run.tests[-1] if run.tests else run.new_test(command, verb, command, what='one command')
         t['verdict'], t['why'] = 'timeout', str(err)
