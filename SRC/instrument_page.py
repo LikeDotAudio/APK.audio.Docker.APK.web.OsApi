@@ -606,6 +606,12 @@ def send(payload):
 PAGE = """<!doctype html>
 <html><head><meta charset="utf-8"><title>%(title)s</title>
 <style>
+/* APPROVED = the unit's panel is unlocked (a whole-GUI certificate, every command's own
+   passing try, or its declaration — ROAD-3608): the whole page goes light green
+   (owner, 2026-11-11), so an approved unit is told apart at a glance. */
+body.approved { background: #e6f6e6; }
+body.approved tr:nth-child(odd) { background: #f4fbf4; }
+body.approved tr:nth-child(even) { background: #dff0df; }
 table { border-collapse: collapse; }
 tr:nth-child(odd) { background: #fff; }
 tr:nth-child(even) { background: #eee; }
@@ -823,6 +829,12 @@ let CERT = {};
    the panel drives passing its own Certify try here (same SDK, under valid_days) — or why
    neither does yet. Read from the book again a moment after each try. */
 let PANEL = null, panelTimer = null;
+/* Light green while approved; anything else (not unlocked, being certified, no panel) is the plain page. */
+function paintApproved() {
+  const on = !!(PANEL && PANEL.valid && !PANEL.error);
+  document.body.classList.toggle('approved', on);
+  document.body.title = on ? 'Approved — ' + panelLine() : '';
+}
 function panelLine() {
   if (!PANEL) return 'Panel: no live panel for this unit';
   if (PANEL.error) return 'Panel: ' + PANEL.error;
@@ -905,6 +917,7 @@ function refreshSummary() {
   line.textContent = text;
   const rule = document.querySelector('#cert-summary .panel-rule');
   if (rule) { rule.textContent = panelLine(); rule.classList.toggle('unlocked', !!(PANEL && PANEL.valid)); }
+  paintApproved();
 }
 /* CERTIFY ALL — TIRELESS. Pass after pass, ONE COMMAND AT A TIME, over every
    command whose latest try did not pass (Shift-click: the certified ones too, on
@@ -1378,6 +1391,7 @@ async function commands() {
     const c = await (await fetch('/api/instrument/certify?' + qs)).json();
     CERT = c.commands || {};
     PANEL = c.panel || null;
+    paintApproved();
   } catch (_) { CERT = {}; }
   box.textContent = '';
   for (const verb of Object.keys(api.endpoints)) {
