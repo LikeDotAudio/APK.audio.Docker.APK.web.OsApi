@@ -108,7 +108,8 @@ class _NeverRun:
     spelling of SECurity); it also caught CALCulate as CAL(ibration), a child
     :FORMat (CALCulate1:FORMat) as the data FORMat root, and DELay as DELete, so the
     4263A's parameter pair and every rig built on it were withheld for ever (owner,
-    2026-11-12). Only `never_run_lookalikes` is masked; everything else is asked as is.
+    2026-11-12) — and the command NAME Secondary_Parameter read as SECurity, so its eight
+    sets stayed withheld after that (bench 2026-11-12 05:44). Only `never_run_lookalikes` is masked; everything else is asked as is.
     """
 
     def __init__(self, guard, lookalikes):
@@ -119,7 +120,8 @@ class _NeverRun:
 
 
 NEVER_RUN = _NeverRun(NEVER_RUN, re.compile(_setting('never_run_lookalikes',
-    r'(?<![A-Za-z])CALC(ULATE)?\d*(?![A-Za-z])|(?<=[A-Za-z0-9]):FORM(AT)?(?![A-Za-z])|(?<![A-Za-z])DELAY(?![A-Za-z])|<[^<>]*>'), re.I))
+    r'(?<![A-Za-z])CALC(ULATE)?\d*(?![A-Za-z])|(?<=[A-Za-z0-9]):FORM(AT)?(?![A-Za-z])|(?<![A-Za-z])DELAY(?![A-Za-z])'
+    r'|(?<![A-Za-z])SECOND(ARY)?(?![A-Za-z])|<[^<>]*>'), re.I))
 # The only actions a certificate takes: status, triggering, and *RST (every value is
 # put back after it). Matched on the action's whole SCPI, case-insensitive.
 RUN_ACTIONS = re.compile(_setting('run_actions',
@@ -162,7 +164,12 @@ IGNORED = {int(c) for c in re.findall(r'[+-]?\d+', _setting('ignored_codes', '-2
 # a STALE code gets a reading taken — `fresh_sequence`, actions a certificate already runs —
 # and is asked once more; only the second answer counts. From the code, never a model list.
 STALE = {int(c) for c in re.findall(r'[+-]?\d+', _setting('stale_codes', '-230'))}
-FRESH_SEQUENCE = tuple(c.strip() for c in _setting('fresh_sequence', '*TRG, *OPC?').split(',') if c.strip())
+# INIT FIRST, THEN :TRIGger: a unit whose trigger system is idle (the 4263A after *RST:
+# INIT:CONT 0) ignores a bare *TRG (-211) and has nothing to hand back; INIT arms one cycle
+# (-213 when it already runs) and :TRIGger takes it whatever the trigger source. Not *TRG:
+# under BUS the 4263A answers *TRG with the reading itself, and that unread answer came back
+# as *OPC?'s (and as -410 on the next query). Bench 2026-11-12: a clean reading every time.
+FRESH_SEQUENCE = tuple(c.strip() for c in _setting('fresh_sequence', ':INIT, :TRIG, *OPC?').split(',') if c.strip())
 # A RESET SETTLES BEFORE IT IS JUDGED (ROAD-3741): after *RST the unit is asked *OPC? with
 # this long to answer, then its error queue — not the queue straight away, which the 4263A
 # left unanswered for 25 s and the run called hung.
@@ -698,10 +705,15 @@ class Run:
         # `DISP:TEXT ""` put back as `DISP:TEXT ` is a missing parameter, not the old text.
         # So is an enum whose template quotes it (`OUTP:TTLT:LINK "<value>"`): the 6610xA's
         # link choices are string data — bare `OFF` is -148, read back as `"OFF"` (2026-11-06).
+        # And an enum whose OPTIONS are quoted (the 4263A's `:SENSe:FUNCtion "FADM"`): it reads
+        # back `"FADM"`, and a bare `FADM` put back is -148 "Character data not allowed"
+        # (bench 2026-11-12) — the put-back silently left the unit in the tried function.
         self.strings = {header_of(ep.get('scpi')).upper()
                         for ep in (self.endpoints.get('set') or {}).values()
                         if isinstance(ep, dict) and (str((ep.get('arg') or {}).get('kind') or '') == 'string'
-                                                     or '"<' in str(ep.get('scpi') or ''))}
+                                                     or '"<' in str(ep.get('scpi') or '')
+                                                     or any(str(x).strip().startswith('"')
+                                                            for x in (ep.get('arg') or {}).get('values') or []))}
         self.progress = {'done': 0, 'total': 0, 'now': ''}
         self.stack_proof = {}                 # query_key -> the stack in this run that answered it
         self.cert = {
@@ -1026,6 +1038,21 @@ class Run:
             return self.step_done()
         if self.proven_by_stack(t, verb, command, q, ep):
             return self.step_done()
+        # FRIENDS: a nab grouped with a rig (Nab_All_C with Rig_All_C, the 4263A) reads what the
+        # rig set up — so the rig is made first, with the unit's own values in its placeholders,
+        # and every setting it moved is put back after the read.
+        rigged = None
+        rig_name, rig = self.rig_for(ep) if v == 'nab' else (None, None)
+        if rig:
+            parts = self.rig_parts(str(rig.get('scpi') or ''))
+            if parts:
+                rigged = self.make_rig(t, rig.get('scpi'), parts)
+                if rigged is not None:
+                    clear, why, _code = self.queue(t)
+                    if not clear:
+                        self.fail(t, f'its rig {rig_name} was refused — {why}')
+                    t.setdefault('notes', []).append(
+                        f"asked on its rig {rig_name} (the unit's own values in its placeholders), all put back after")
         s = self.ask(q)
         t['steps'].append(s)
         if s.get('error') and stale_code(s['error']) is not None:
@@ -1045,10 +1072,25 @@ class Run:
             t['numeric'] = as_number((s.get('got') or '').split(',')[0]) is not None
             if '*TST' in q.upper():
                 self.sleep(1.0)
-            self.errors_clear(t)
+            # A stack that triggers (`*TRG;*WAI;:FETCh?`) in a state where nothing is armed for
+            # it draws -211/-213 and still answers: understood, as for the action alone.
+            triggers = any(RUN_ACTIONS.match(p) for p in q.split(';'))
+            self.errors_clear(t, IGNORED if triggers else (), 'understood; nothing was armed for it in this state')
             if t['verdict'] == 'pass' and ';' in q:
                 self.credit_stack(t, q, s.get('got'))
+        if rigged:
+            self.give_back(t, rigged)
         self.step_done()
+
+    def rig_for(self, ep):
+        """(name, rig) of the rig in this nab's group — its friend — or (None, None)."""
+        group = str((ep or {}).get('group') or '')
+        if not group:
+            return None, None
+        for name, rig in sorted((self.endpoints.get('rig') or {}).items()):
+            if isinstance(rig, dict) and str(rig.get('group') or '') == group:
+                return name, rig
+        return None, None
 
     def fresh_reading(self, t, q, code):
         """STALE (ROAD-3741): take a reading with FRESH_SEQUENCE, then ask `q` once more."""
@@ -1104,42 +1146,138 @@ class Run:
         t['numeric'] = as_number(proof['answer'].split(',')[0]) is not None
         return True
 
-    def t_stack(self, t, scpi, arg):
-        """A rig of plain settings (`AM:INT:FUNC <shape>;AM:INT:FREQ <freq>`): each is read, the
-        unit's own values go back through the rig as one line, and each must read the same with
-        the error queue at 0. Nothing moves, so no output is touched. False when the rig is not
-        that shape or a setting cannot be read: nothing has been written."""
+    def rig_parts(self, scpi):
+        """[(head, placeholder or None, fixed value or None)] for a rig of plain settings —
+        `AM:INT:FUNC <shape>` or `:TRIGger:SOURce BUS` — else None (a query, an action, a part
+        with no value, a value only partly a placeholder, or anything a certificate never sets)."""
+        if NEVER_RUN.search(scpi):
+            return None
         parts = []
         for part in scpi.split(';'):
             head, _, value = part.strip().partition(' ')
-            if not (value.startswith('<') and value.endswith('>') and value.count('<') == 1):
-                return False
-            parts.append((head, value[1:-1]))
-        params = arg.get('parameters') or {}
-        kinds, read = {}, {}
-        for head, name in parts:
-            step = self.ask(f'{head}?')
-            t['steps'].append(step)
-            if step.get('got') is None:
-                t['why'] = f"{head}? cannot be read, so its value cannot be written back"
-                self.drain()
-                return False
-            read[head] = unquote(step['got'])
-            kinds[head] = str((params.get(name) or {}).get('kind') or 'unknown')
-        line = ';'.join(f'{head} {read[head]}' for head, _name in parts)
+            value = value.strip()
+            if not head or not value or '?' in head or head.startswith('*'):
+                return None
+            if value.startswith('<') and value.endswith('>') and value.count('<') == 1:
+                parts.append((head, value[1:-1], None))
+            elif '<' in value:
+                return None
+            else:
+                if OUTPUT_STATE.search(head) and unquote(value).upper() in ON_WORDS and not self.allow_outputs:
+                    return None
+                parts.append((head, None, value))
+        return parts
+
+    def hold(self, t, heads):
+        """Each header read now — once a run, into `before` — so it can be put back. The ones
+        read, in order; a header that cannot be read is left out (and so never moved)."""
+        held = []
+        for head in heads:
+            if head not in self.before:
+                got = self.ask(f'{head}?')
+                t['steps'].append(got)
+                if got.get('got') is None:
+                    self.drain()
+                    continue
+                self.before[head] = unquote(got['got'])
+            if head not in held:
+                held.append(head)
+        return held
+
+    def spelled(self, head, value):
+        """`value` as `head` takes it: quoted for string data (`:SENS:FUNC "FADM"`)."""
+        v = str(value)
+        if head.upper() in self.strings and not (len(v) >= 2 and v[0] == v[-1] == '"'):
+            return '"' + v.replace('"', '""') + '"'
+        return v
+
+    def give_back(self, t, heads, key='restored_heads'):
+        """Every held header written back to what it was, in order, and read again. A coupled
+        pair (the 4263A's CALC2 IMAG takes CALC1 to REAL) may need a second pass; one that
+        still reads otherwise fails the test — a unit left moved is said, never hidden."""
+        heads = [h for h in heads if h in self.before]
+        t.setdefault(key, [])
+        t[key] += [[h, self.before[h]] for h in heads if [h, self.before[h]] not in t[key]]
+        for attempt in range(2):
+            for head in heads:
+                t['steps'].append(self.ask(f'{head} {self.spelled(head, self.before[head])}'))
+            moved = []
+            for head in heads:
+                back = self.ask(f'{head}?')
+                t['steps'].append(back)
+                kind = 'numeric' if as_number(self.before[head]) is not None else 'enum'
+                if not same_value(self.before[head], back.get('got'), kind):
+                    moved.append(f"{head} {back.get('got', back.get('error'))} (was {self.before[head]})")
+            if not moved:
+                return True
+            self.drain()
+        self.fail(t, 'not put back: ' + '; '.join(moved))
+        return False
+
+    def make_rig(self, t, scpi, parts):
+        """Send a rig: placeholders take the unit's own present values (read first), fixed parts
+        as written. Its headers, held for put-back; None when one could not be read (nothing sent)."""
+        heads = self.hold(t, [h for h, _n, _f in parts])
+        if len(heads) != len({h for h, _n, _f in parts}):
+            t['why'] = 'a setting of the rig cannot be read, so it cannot be put back'
+            return None
+        t['restored_heads'] = [[h, self.before[h]] for h in heads]   # put back even if the try hangs
+        line = ';'.join(f'{h} {self.spelled(h, self.before[h]) if name else fixed}' for h, name, fixed in parts)
         step = self.ask(line)
         t['steps'].append(step)
         if step.get('error') and not str(step['error']).startswith('no reply'):
             self.fail(t, step['error'])
-        for head, _name in parts:
+        return heads
+
+    def t_stack(self, t, scpi, arg):
+        """A rig of plain settings (`AM:INT:FUNC <shape>;AM:INT:FREQ <freq>`, or with fixed parts
+        as the 4263A's `:SENS:FUNC "FADM";:TRIG:SOUR BUS;…;:SOUR:FREQ <freq>`): every setting is
+        read, the rig is sent with the unit's own values in its placeholders, each part must
+        read what it was given with the error queue at 0, and every setting is put back. No
+        output is switched on. False when the rig is not that shape: nothing has been written."""
+        parts = self.rig_parts(scpi)
+        if not parts:
+            return False
+        params = arg.get('parameters') or {}
+        heads = self.make_rig(t, scpi, parts)
+        if heads is None:
+            return False
+        for head, name, fixed in parts:
             back = self.ask(f'{head}?')
             t['steps'].append(back)
-            if not same_value(read[head], back.get('got'), kinds[head]):
-                self.fail(t, f"{head} read {read[head]}, then {back.get('got', back.get('error'))} after the rig")
+            want = self.before[head] if name else fixed
+            kind = str((params.get(name) or {}).get('kind') or '') if name else ''
+            kind = kind or ('numeric' if as_number(want) is not None else 'enum')
+            if not same_value(want, back.get('got'), kind):
+                self.fail(t, f"{head} read {back.get('got', back.get('error'))} after the rig, not {want}")
         self.errors_clear(t)
+        self.give_back(t, heads)
         if t['verdict'] == 'pass':
-            t.setdefault('notes', []).append("its settings' own values, written back through the rig")
+            fixed = [f'{h} {f}' for h, _n, f in parts if f is not None]
+            t.setdefault('notes', []).append(
+                "its settings' own values, written back through the rig" if not fixed else
+                f"set {'; '.join(fixed)} with the unit's own values in its placeholders; each read back, then all put back")
         return True
+
+    def selector_of(self, head, value):
+        """The selector a fixed set is one option of — the set with the same header whose
+        arg.values names `value` — or None."""
+        for ep in (self.endpoints.get('set') or {}).values():
+            scpi = str((ep or {}).get('scpi') or '') if isinstance(ep, dict) else ''
+            if '<' in scpi and header_of(scpi).upper() == head.upper() and any(
+                    unquote(x).upper() == unquote(value).upper() for x in ((ep.get('arg') or {}).get('values') or [])):
+                return ep
+        return None
+
+    def safe_setting(self, line):
+        """One `HEADER VALUE` this SDK sets, never one a certificate withholds, never an output ON."""
+        head, _, value = str(line).strip().partition(' ')
+        if not value.strip() or re.search(r'[;\r\n]', line) or NEVER_RUN.search(line):
+            return False
+        if OUTPUT_STATE.search(head) and unquote(value).strip().upper() in ON_WORDS and not self.allow_outputs:
+            return False
+        return any(header_of((ep or {}).get('scpi')).upper() == head.upper()
+                   for v in ('set', 'rig') for ep in (self.endpoints.get(v) or {}).values() if isinstance(ep, dict))
 
     def t_set(self, verb, command):
         v, ep = find_endpoint(self.endpoints, verb, command)
@@ -1159,7 +1297,21 @@ class Run:
         if ';' in scpi or scpi.count('<') > 1 or kind == 'multi':
             t['verdict'], t['why'] = 'not exercised', t.get('why') or 'sets several values in one command'
             return self.step_done()
-        if kind == 'none' or '<' not in scpi:
+        # ONE OPTION, FIXED (`:CALCulate1:FORMat CS`, `:DISPlay:STATe OFF` — a selector's
+        # individual, owner 2026-11-11): the same test as its selector, with that one value —
+        # read, set, read back, queue at 0, put back — and the selector's own needs/couples.
+        _h, _sp, fixed = scpi.strip().partition(' ')
+        fixed = fixed.strip()
+        if '<' not in scpi and fixed and kind in ('none', 'unknown', 'enum', 'bool'):
+            sel = self.selector_of(head, fixed)
+            sel_arg = (sel or {}).get('arg') or {}
+            arg = {**sel_arg, 'values': [fixed]}
+            kind = str(sel_arg.get('kind') or '')
+            kind = kind if kind in ('enum', 'bool') else ('numeric' if as_number(fixed) is not None else 'enum')
+            if kind == 'numeric':
+                kind = 'enum'                    # one value as written, not a range
+            t['what'] = f'its one value {fixed}: set, read back and put back'
+        elif kind == 'none' or '<' not in scpi:
             t['verdict'], t['why'] = 'not exercised', 'the SDK names no value for it to take'
             return self.step_done()
         rb = self.ask(f'{head}?')
@@ -1244,8 +1396,33 @@ class Run:
             withheld = [x for x in values if x.upper() in ON_WORDS]
             values = [x for x in values if x.upper() not in ON_WORDS]
         lo, hi = (t.get('range') or [None, None]) if t.get('range_from') == 'unit' else (None, None)
+        # COUPLED SETTINGS (arg.couples): headers this one moves when set (the 4263A's CALC2
+        # IMAG takes CALC1 to REAL, PHAS to MLIN, and CALC1 moves CALC2 back) — held now, put
+        # back after it. NEEDS (arg.needs {option: [settings]}): an option the unit takes
+        # only in another state (CS/LS under FIMP, CP/LP under FADM; -141 otherwise, bench
+        # 2026-11-12) is tried with those settings made first; they are put back first.
+        couples = self.hold(t, [h for h in (arg.get('couples') or []) if h != head])
+        t['restored_after'] = [[h, self.before[h]] for h in couples]
+        needs = {unquote(k).upper(): v for k, v in (arg.get('needs') or {}).items()}
+        moved = []
         for value in values:
             x = as_number(value) if kind in ('numeric', 'integer') else None
+            pre = [str(ln).strip() for ln in needs.get(unquote(value).upper()) or [] if str(ln).strip()]
+            if pre:
+                unsafe = [ln for ln in pre if not self.safe_setting(ln)]
+                if unsafe:
+                    self.fail(t, f"{value}: its needed setting {unsafe[0]!r} is not one a certificate makes")
+                    continue
+                moved += [h for h in self.hold(t, [header_of(ln) for ln in pre]) if h not in moved]
+                t['restored_first'] = [[h, self.before[h]] for h in moved]
+                for ln in pre:
+                    t['steps'].append(self.ask(ln))
+                clear, why, code = self.queue(t)
+                if not clear:
+                    self.fail(t, f'{value}: the setting it needs was refused — {why}')
+                    self.drain()
+                    continue
+                t.setdefault('notes', []).append(f"{value}: tried under {'; '.join(pre)} (the SDK's needs)")
             if x is not None and lo is not None and hi is not None and not lo - 1e-12 <= x <= hi + 1e-12:
                 self.refusal(t, head, value, kind, lo, hi)
                 continue
@@ -1267,15 +1444,20 @@ class Run:
                 self.fail(t, why)
                 if code not in (0, None):
                     t.setdefault('code', code)
-        # Put it back as it was — and, when a coupled setting moved, every setting before it.
-        s = self.ask(f'{head} {original}')
+        # Put it back as it was — what it needed first, then itself, then what it moves —
+        # and, when a coupled setting moved, every setting before it.
+        if moved:
+            self.give_back(t, moved, 'restored_first')
+        s = self.ask(f'{head} {self.spelled(head, original)}')
         t['steps'].append(s)
         t['restored'] = original
+        if couples:
+            self.give_back(t, couples, 'restored_after')
         if t.get('tolerated'):
             for other, value in self.before.items():
                 if other != head:
-                    t['steps'].append(self.ask(f'{other} {value}'))
-            t['steps'].append(self.ask(f'{head} {original}'))
+                    t['steps'].append(self.ask(f'{other} {self.spelled(other, value)}'))
+            t['steps'].append(self.ask(f'{head} {self.spelled(head, original)}'))
         if not values and t['verdict'] == 'pass':
             t['verdict'], t['why'] = 'not exercised', t.get('why') or f'{kind}: only its own value written back'
         if withheld:
@@ -1368,8 +1550,8 @@ class Run:
                 t['steps'].append(self.ask(f'{other} {ov}'))
                 self.drain()
                 ok, _why, _code = self.try_value(t, head, value, kind)
-                t['steps'].append(self.ask(f'{head} {original}'))
-                t['steps'].append(self.ask(f'{other} {was}'))
+                t['steps'].append(self.ask(f'{head} {self.spelled(head, original)}'))
+                t['steps'].append(self.ask(f'{other} {self.spelled(other, was)}'))
                 self.drain()
                 if ok:
                     return other, ov, was
@@ -1421,10 +1603,17 @@ class Run:
 
     def put_back(self):
         """After a *RST or a failed test: every value this run read first, written again, outputs last."""
-        sets = [t for t in self.tests if t.get('restored') is not None]
-        for t in sets:
-            self.fresh_try(t['scpi'])
-            self.exchange(self.quoted(f"{header_of(t['scpi'])} {t['restored']}"))
+        for t in self.tests:
+            for head, value in t.get('restored_first') or []:
+                self.fresh_try(head)
+                self.exchange(self.quoted(f'{head} {self.spelled(head, value)}'))
+            if t.get('restored') is not None:
+                self.fresh_try(t['scpi'])
+                head = header_of(t['scpi'])
+                self.exchange(self.quoted(f"{head} {self.spelled(head, t['restored'])}"))
+            for head, value in (t.get('restored_after') or []) + (t.get('restored_heads') or []):
+                self.fresh_try(head)
+                self.exchange(self.quoted(f'{head} {self.spelled(head, value)}'))
         for head, value in self.restore:
             self.fresh_try(head)
             self.exchange(self.quoted(f'{head} {value}'))
