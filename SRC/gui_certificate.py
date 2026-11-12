@@ -1626,9 +1626,16 @@ class Run:
             return
         fresh = {(t.get('verb'), t['name']): t for t in self.tests}
         merged, used = [], set()
+        # A COMMAND THE GUI NO LONGER DRIVES LEAVES THE CERTIFICATE: the 4263A's retired
+        # Fetch_Existing stayed on it as a failure through every "try again" after the
+        # panel moved to Measure_Reading (owner, 2026-11-12).
+        driven = {(v, c) for v, c in self.commands}
         for old in self.previous.get('tests') or []:
             key = (old.get('verb'), old['name'])
             if old['name'] in ('Left clean', 'SDK roles'):
+                continue
+            if old.get('command') and old['name'] == old['command'] and key not in fresh \
+                    and (old.get('verb'), old['command']) not in driven:
                 continue
             if key in fresh:
                 merged.append(fresh[key])

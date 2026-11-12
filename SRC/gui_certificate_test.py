@@ -1154,6 +1154,18 @@ class RetryTest(BookTest):
         self.assertFalse(named(cert, 'Get_Volt').get('retried'))
         self.assertTrue(self.book.status('M1_MY123')['valid'])
 
+    def test_a_command_the_gui_no_longer_drives_leaves_the_certificate(self):
+        # the 4263A, 2026-11-12: Fetch_Existing stayed on as a failure through every retry
+        previous = {'tests': [{'name': 'Fetch_Existing', 'verb': 'nab', 'command': 'Fetch_Existing',
+                               'verdict': 'fail', 'steps': []},
+                              {'name': 'Get_Volt', 'verb': 'get', 'command': 'Get_Volt',
+                               'verdict': 'pass', 'steps': []}]}
+        cert = gc.Run('M1_MY123', DEVICE, GUI, API, ['metering'], FakeUnit(), sleep=lambda s: None,
+                      only=['set:Set_Volt'], previous=previous).run()
+        names = [t['name'] for t in cert['tests']]
+        self.assertNotIn('Fetch_Existing', names)
+        self.assertIn('Get_Volt', names)
+
     def test_no_retry_without_a_certificate_or_after_the_gui_changed(self):
         _s, err = self.book.start('M1_MY123', retry=['set:Set_Volt'])
         self.assertIn('test the whole GUI', err)
