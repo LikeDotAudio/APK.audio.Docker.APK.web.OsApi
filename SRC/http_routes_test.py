@@ -544,20 +544,25 @@ def test_focus_and_kill_are_retained_per_unit_and_letting_go_clears_the_topic(se
         ask(served, 'POST', '/api/captures/focus', {'device': device, 'on': False})
         assert ask(served, 'POST', '/api/os/captures/focus', {'device': device, 'on': True, 'scale': 'tall'})[0] == 400
         ask(served, 'POST', '/api/os/captures/focus', {'device': device, 'on': True, 'scale': 40})
+        assert ask(served, 'POST', '/api/os/captures/arm', {'device': device, 'on': True, 'leaves': 'x'})[0] == 400
+        ask(served, 'POST', '/api/os/captures/arm', {'device': device, 'on': True, 'leaves': ['Reading/a/value', 'Reading/a/value']})
     finally:
         bus.publish_one, bus.available = was
     root = 'APK.audio/System/Protocols/capture-recorder/incoming'
     assert [(t, r) for t, _p, r in sent] == [(f'{root}/focus/visa-DMM-34401A-DevttyUSB0', True),
                                             (f'{root}/kill/visa-DMM-34401A-DevttyUSB0', True),
                                             (f'{root}/focus/visa-DMM-34401A-DevttyUSB0', True),
-                                            (f'{root}/focus/visa-DMM-34401A-DevttyUSB0', True)]
+                                            (f'{root}/focus/visa-DMM-34401A-DevttyUSB0', True),
+                                            (f'{root}/arm/visa-DMM-34401A-DevttyUSB0', True)]
     assert json.loads(sent[3][1])['scale'] == 10.0, 'the thickness is clamped to 10×'
+    assert sent[4][0] == f'{root}/arm/visa-DMM-34401A-DevttyUSB0' and sent[4][2] is True
+    assert json.loads(sent[4][1])['leaves'] == ['Reading/a/value']
     on = json.loads(sent[0][1])
     assert on['device'] == device and on['on'] is True and on['ts'] > 0
     assert 'scale' not in on, 'no scale given: none sent (back to back)'
     assert sent[2][1] == '', 'let go: the retained topic is cleared, nothing left behind'
     status, _h, body = ask(served, 'GET', '/api/os/captures/controls')
-    assert status == 200 and set(body) >= {'focus', 'focus_scale', 'killed', 'running'}
+    assert status == 200 and set(body) >= {'focus', 'focus_scale', 'killed', 'armed', 'running'}
 
 
 # ------------------------------------------------------------- MUTE / UNMUTE a repeating reading

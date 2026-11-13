@@ -19,6 +19,10 @@ recorder agree; the recorder honours them (CAPTURE.Recorder src/bench.rs):
                                  scale: 1..10}       height over its normal height; F = 4×, the sash any);
                                                      10× (or no scale) = back to back, one in flight
     POST /api/os/captures/kill  {device, on: bool}   nothing asked of it, nothing it says kept
+    POST /api/os/captures/arm {device, on: bool,     Ⓡ RECORD-ARM: the unit (its listed items; none =
+                               leaves: [leaf]}       the whole track) asked on its cadence; every
+                                                     unarmed unit only while no armed one is in flight
+                                                     (best effort when idle). /controls says `armed`
 
 REPEATING READINGS (owner 2026-11-12; CAPTURE.Recorder src/repeats.rs): the recorder says
 which readings stored the same value repeat_count times in a row and which a person muted;
@@ -76,7 +80,7 @@ def post_record(self, path, payload):
 
 # ------------------------------------------------------- F (FOCUS) and K (KILL)
 
-CONTROLS = {'focus': os_topics.CAPTURE_FOCUS, 'kill': os_topics.CAPTURE_KILL}
+CONTROLS = {'focus': os_topics.CAPTURE_FOCUS, 'kill': os_topics.CAPTURE_KILL, 'arm': os_topics.CAPTURE_ARM}
 
 
 def control_topic(which, device):
@@ -92,7 +96,7 @@ def _controls():
     except Exception as err:                        # noqa: BLE001
         return {'focus': [], 'killed': [], 'running': False, 'recording': None, 'error': str(err)}
     return {'focus': list(st.get('focus') or []), 'focus_scale': dict(st.get('focus_scale') or {}),
-            'killed': list(st.get('killed') or []),
+            'killed': list(st.get('killed') or []), 'armed': dict(st.get('armed') or {}),
             'skipped': st.get('skipped') or {}, 'running': bool(st.get('running')),
             'recording': st.get('recording'), 'said': st.get('said')}
 
@@ -126,6 +130,11 @@ def _post_control(self, which, payload):
             return self.send_json({'error': 'scale is a number: the track height over its normal height, 1..10',
                                    'code': 'bad_request'}, 400)
         doc['scale'] = round(min(10.0, max(1.0, scale)), 2)
+    if which == 'arm':
+        leaves = payload.get('leaves') or []
+        if not isinstance(leaves, list) or not all(isinstance(x, str) for x in leaves):
+            return self.send_json({'error': 'leaves is a list of the track\'s items (Reading/…, Nab/…)', 'code': 'bad_request'}, 400)
+        doc['leaves'] = sorted({x.strip() for x in leaves if x.strip()})[:500]
     body = json.dumps(doc) if on else ''
     try:
         bus.publish_one(control_topic(which, device), body, retain=True, qos=1, client_id=f'apkos-{which}')
@@ -138,6 +147,11 @@ def _post_control(self, which, payload):
 @POST.route('/api/os/captures/focus', '/api/captures/focus')
 def post_focus(self, path, payload):
     return _post_control(self, 'focus', payload)
+
+
+@POST.route('/api/os/captures/arm', '/api/captures/arm')
+def post_arm(self, path, payload):
+    return _post_control(self, 'arm', payload)
 
 
 @POST.route('/api/os/captures/kill', '/api/captures/kill')
