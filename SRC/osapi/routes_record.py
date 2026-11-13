@@ -13,9 +13,11 @@ F (FOCUS) and K (KILL), the two buttons beside a Capture Timeline track (owner 2
 each held retained per unit on the recorder's own topic — so every open page and a restarted
 recorder agree; the recorder honours them (CAPTURE.Recorder src/bench.rs):
 
-    GET  /api/os/captures/controls                   {focus: [unit], killed: [unit], running, recording}
-                                                     — what the recorder SAYS it honours (its status)
-    POST /api/os/captures/focus {device, on: bool}   that unit's reads back to back, one in flight
+    GET  /api/os/captures/controls                   {focus: [unit], focus_scale: {unit: ×}, killed: [unit],
+                                                     running, recording} — what the recorder SAYS it honours
+    POST /api/os/captures/focus {device, on: bool,   that unit read `scale` times as often (the track's
+                                 scale: 1..10}       height over its normal height; F = 4×, the sash any);
+                                                     10× (or no scale) = back to back, one in flight
     POST /api/os/captures/kill  {device, on: bool}   nothing asked of it, nothing it says kept
 
 REPEATING READINGS (owner 2026-11-12; CAPTURE.Recorder src/repeats.rs): the recorder says
@@ -89,7 +91,8 @@ def _controls():
         st = capture_store.STORE.status()
     except Exception as err:                        # noqa: BLE001
         return {'focus': [], 'killed': [], 'running': False, 'recording': None, 'error': str(err)}
-    return {'focus': list(st.get('focus') or []), 'killed': list(st.get('killed') or []),
+    return {'focus': list(st.get('focus') or []), 'focus_scale': dict(st.get('focus_scale') or {}),
+            'killed': list(st.get('killed') or []),
             'skipped': st.get('skipped') or {}, 'running': bool(st.get('running')),
             'recording': st.get('recording'), 'said': st.get('said')}
 
@@ -112,8 +115,18 @@ def _post_control(self, which, payload):
     if not bus.available():
         return self.send_json({'error': 'no bus: the recorder could not be told', 'code': 'broker_unreachable'}, 503)
     on = bool(payload.get('on'))
-    body = json.dumps({'device': device, 'on': True, 'by': str(payload.get('by') or 'capture-timeline')[:64],
-                       'ts': time.time()}) if on else ''
+    doc = {'device': device, 'on': True, 'by': str(payload.get('by') or 'capture-timeline')[:64], 'ts': time.time()}
+    if which == 'focus' and payload.get('scale') is not None:
+        # the track's thickness: read that many times as often (CAPTURE.Recorder src/bench.rs FOCUS_FULL_SCALE)
+        try:
+            scale = float(payload.get('scale'))
+        except (TypeError, ValueError):
+            scale = float('nan')
+        if not scale == scale:                      # NaN
+            return self.send_json({'error': 'scale is a number: the track height over its normal height, 1..10',
+                                   'code': 'bad_request'}, 400)
+        doc['scale'] = round(min(10.0, max(1.0, scale)), 2)
+    body = json.dumps(doc) if on else ''
     try:
         bus.publish_one(control_topic(which, device), body, retain=True, qos=1, client_id=f'apkos-{which}')
     except Exception as err:                        # noqa: BLE001
