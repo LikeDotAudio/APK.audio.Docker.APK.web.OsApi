@@ -417,8 +417,25 @@ Paths below are in `SRC/`. Most `/api/os/captures/*`, `certif*`, `record`, `step
 
 `GET /api/netbox/config` returns the NetBox address and the NetBox token to the browser (`osapi/routes_network.py:46`). A read through the gateway needs no credential.
 
+## Additions: container and configuration
+
+| Contract | Value | Kept at |
+|---|---|---|
+| Container | `Portal-OsApi`, image `portal-os-api:local`, user `apkos` (uid 10001), `EXPOSE 8080` | `Docker/docker-compose.yml`, `Docker/Dockerfile` |
+| Command | `server.py --host 0.0.0.0 --port 8080 --no-tls --no-browser` | `Docker/Dockerfile` |
+| Image paths | `/srv/os-api`, `/srv/portal/{OS,FrontEnd,Instruments}`, `/data/{artifacts,gantt,captures,decorations}` | `Docker/Dockerfile` |
+| Contract pin | the image build stops when `apkaudio_contracts` is not `[contracts] version` | `Docker/Dockerfile` |
+| Container URLs | `APKOS_DOCKTOR_URL` defaults to `http://host.docker.internal:8766` and `APK_DISCOVERY_ORIGIN` to `:8120` there | `Docker/docker-compose.yml` |
+| Host overlay | `APKOS_BROKER_HOST=host.docker.internal` | `Docker/docker-compose.host.yml` |
+| `[bench_asker] page.<Page>` | `Family:Read+Read[, Family:Read]` | `SRC/config.ini`, `SRC/bench_asker.py:96` |
+| `APKOS_BENCH_ASKER_<KEY>` | overrides one `[bench_asker]` key | `SRC/bench_asker.py:80` |
+| Test-bench input | `test-bench/incoming/open/<page>` (not retained), `test-bench/Device/<group>/Control/<name>` (retained presses are ignored; `{value}` or a bare value) | `SRC/bench_asker.py:300` |
+| All-off write | `visa/Device/<Family>/<Model>/<Dev>/Write`, not retained, 60 s life | `SRC/bench_all_off.py:54` |
+
 ## Audit coverage
 
 Read line by line (comments and docstrings removed): all `SRC/osapi/routes_*.py`, `SRC/osapi/context.py`, `SRC/server.py`, `SRC/bus.py`, `SRC/os_topics.py`.
 
-Not read in this audit: the other `SRC/*.py` modules, `SRC/osapi/` modules that are not listed above, `SRC/instrument_page/`, `SRC/gui_certificate/`, the `*_test.py` files, `SRC/check.sh`, `SRC/config.ini`, `Docker/`. Entries above that cite those files come from earlier passes and were not checked again.
+Also read: `Docker/Dockerfile`, both compose files, `SRC/config.ini`, `SRC/bench_all_off.py`, the first part of `SRC/bench_asker.py`.
+
+Not read in this audit: the other `SRC/*.py` modules, `SRC/osapi/` modules that are not listed above, `SRC/instrument_page/`, `SRC/gui_certificate/`, the `*_test.py` files, `SRC/check.sh`. Entries above that cite those files come from earlier passes and were not checked again.
