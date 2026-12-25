@@ -4,11 +4,11 @@
 
 ## HTTP
 
-The server listens on port 8080 in the container and publishes no port. `/api/x` also answers as `/api/os/x`; `/api/os/modules` and `/api/os/sound-modules` have only that spelling (`SRC/server.py:207`). Replies are JSON with `Access-Control-Allow-Origin: *` (`server.py:401`). Every error reply carries a code from `contracts/problems/problems.json` (`server.py:273`). A route that cannot load its helper gives 501. The server has no authentication; the gateway guards writes.
+The server listens on port 8080 in the container and publishes no port. `/api/x` also answers as `/api/os/x`; `/api/os/modules` and `/api/os/sound-modules` have only that spelling (`SRC/server.py:208`). Replies are JSON with `Access-Control-Allow-Origin: *` (`server.py:285`). Every error reply carries a code from `contracts/problems/problems.json` (`server.py:273`). A route that cannot load its helper gives 501. The server has no authentication; the gateway guards writes.
 
 Deprecated: `/api/instruments*` and `/api/device/<model>` (`Sunset` 30 April 2027); `/api/v1/big-picture` is read-only until 1 January 2027, and its `POST` gives 410. The second spellings of each route are in the source.
 
-Also served: `/` (the OS shell), `/engine/`, `/FrontEnd/`, `/repo/` (read only, `server.py:219`), `/APK:…` paths, and `PUT` of one GANTT project (`server.py:406`, `osapi/routes_gantt.py`).
+Also served: `/` (the OS shell), `/engine/`, `/FrontEnd/`, `/repo/` (read only, `server.py:220`), `/APK:…` paths, and `PUT` of one GANTT project (`server.py:406`, `osapi/routes_gantt.py`).
 
 ### `SRC/osapi/routes_all_off.py`
 
@@ -355,3 +355,70 @@ The source holds these names. Each one is not a contract, for the reason given.
 | Name | File and line | Why |
 |---|---|---|
 | `APK.audio/Tests` | `SRC/bench_asker.py:7` | comment only: module docstring about old frame topics that no program drives |
+
+## Additions: aliases, parameters and bodies
+
+Paths below are in `SRC/`. Most `/api/os/captures/*`, `certif*`, `record`, `stepper` and `all-off` routes also have the spelling without `/os` in the decorator. `GET /api/os/captures/asks` is a second name for `/recording` (`osapi/routes_capture_setups.py:98`). `GET /api/chime.wav`, `/api/netbox` and `/api/os/pi-node` are also served. `GET /api/apps` lists the softapps. `POST /api/os/captures/red-flags/retry` starts a retry.
+
+### Query parameters
+
+| Route | Parameters | Kept at |
+|---|---|---|
+| `captures/*` with `since`, `until`, `ts` | epoch seconds; a negative value is relative to now | `osapi/routes_captures.py:42` |
+| `captures/*` with `limit` | default 2000, range 1-20000 | `osapi/routes_captures.py:53` |
+| `captures/rigs`, `rig`, `reads`, `screens` | `device`; `rig` takes `ts`; `reads` takes `leaf` and `since` (default 600 s back) | `osapi/routes_captures.py:77` |
+| `captures/selftests` | `device`, `full=1` adds `report` | `osapi/routes_captures.py:133` |
+| `captures/observations` | `since` (default 1 day), `bucket` (s, default 300, at least 1) | `osapi/routes_captures.py:171` |
+| `captures/timeline` | `since` (default 1 h), `match` (comma list), `readings=1` | `osapi/routes_captures.py:190` |
+| `captures/screen` | `sha`, `as=png`; reply is cached as immutable | `osapi/routes_captures.py:237` |
+| `captures/peak` | `since`, `until`, `device`, `points` (2-2000, default 48), `all=1` | `osapi/routes_captures.py:266` |
+| `captures/setup`, `setups` | `device`, `ts` (404 when no setup is at or before it) | `osapi/routes_capture_setups.py:107` |
+| `captures/qualified` | `model` | `osapi/routes_qualified.py:66` |
+| `captures/graphs` | `device`; the reply is an HTML page that polls `captures/reads` every 3 s | `osapi/routes_round_robin.py:117` |
+| `captures/red-flags` GET | `status`, `device`, `resource`, `since`, `limit` (default 500, at most 5000) | `osapi/routes_red_flags.py:32` |
+| `captures/red-flags/retry` GET | `retry` or `ticket` | `osapi/routes_red_flags.py:97` |
+| `certify`, `certificate` GET | `slug`; `certificate?as=html` gives the report page | `osapi/routes_certificates.py:72` |
+| `decorations/log` | `format=csv` gives `decorations.csv` | `osapi/routes_decorations.py:30` |
+| `fs`, `file` | `root` (`os` or `repo`), `path`; a file over 2 000 000 bytes gives `truncated: true` | `osapi/routes_fs.py:17` |
+| `stepper` GET | `limit` (1-200, default 20), `device` | `osapi/routes_stepper.py:26` |
+| `chime` GET | `roster=0` leaves the roster out | `osapi/routes_bench.py:45` |
+| `tree`, `frame` | `display`; `tree` takes `content=0`; `frame` takes `path` (a `.json` frame) | `osapi/routes_shell.py:67` |
+| `search` | `rebuild=1` | `osapi/routes_search.py:260` |
+| `builder/job` | `id` | `osapi/routes_builder.py:25` |
+| `stack-containers` | one `stack`, `[A-Za-z0-9][A-Za-z0-9._-]{0,99}` | `osapi/routes_manager.py:266` |
+
+### Bodies
+
+| Route | Body | Kept at |
+|---|---|---|
+| `POST /api/os/certify` | `{slug, allow_outputs?, retry?: ["verb:command"], edits?}`; 202 when it starts | `osapi/routes_certificates.py:56` |
+| `POST …/captures/red-flags` | `{device?="gui", resource, command, kind?="timeout", why?, elapsed_ms?}` | `osapi/routes_red_flags.py:54` |
+| `POST …/red-flags/close`, `/retry` | `{id, note?}`; `{id}` | `osapi/routes_red_flags.py:70` |
+| `POST /api/chime` | `{hour?}` (taken modulo 24) | `osapi/routes_bench.py:115` |
+| `POST /api/builder/run` | `{task}` (id from `system/builder.tasks.json`) | `osapi/routes_builder.py:41` |
+| `POST /api/name-devices` | a frame tree object; the reply is the same tree with names | `osapi/routes_shell.py:154` |
+| `PUT …/TIME/TIME.gantt/<file>.json` | a JSON body of at most 32 MiB; atomic write; reply `{saved, bytes}` | `osapi/routes_gantt.py:46` |
+| Capture focus / kill / arm on the bus | `{device, on: true, by, ts, scale?, leaves?}`; `scale` 1-10; at most 500 `leaves`; off is an empty retained payload | `osapi/routes_record.py:109` |
+| Capture mute on the bus | `{device, leaf, on, by, why, ts}` | `osapi/routes_record.py:185` |
+| `POST /api/os/bench/all-off` | no fields; `GET` returns the same plan with `dry_run: true` and sends nothing | `osapi/routes_all_off.py:25` |
+
+### Server behaviour
+
+| Contract | Value | Kept at |
+|---|---|---|
+| `Server` header | `APK-OS/1.0` | `server.py:267` |
+| `OPTIONS` | 204; methods `GET, HEAD, POST, PUT, DELETE, OPTIONS`; header `Content-Type` | `server.py:399` |
+| Health probe | `GET /api/health` gives `component: "APK:OS"`, `repository_root`, `portal_root`, `pid`; a second server uses it to defer | `server.py:577`, `osapi/routes_shell.py:40` |
+| TLS | TLS 1.2 or later; default files `system/tls/apkos.crt`, `apkos.key` under the OS root; plain HTTP when absent | `server.py:572` |
+| Snapshot files (`--snapshot`) | `system/displays.json`, `os.modules.json`, `sound.modules.json`, `project-apps.json`, `pi.node.json` | `server.py:513` |
+| System files read | `system/builder.tasks.json`, `apk.gcode.json`, `bench.programs.json`, `documents.json`, `pipeline.json`, `documents.ledger.json` | `osapi/context.py:183` |
+| Env switch words | a switch is on unless the value is empty, `0`, `false`, `no` or `off` | `osapi/context.py:66` |
+| Relay limits | `/discovery/` 20 s; `/manager/` 20 s, event stream 45 s; `endpoints` 2 s and `stack-containers` 10 s, 4 MiB | `osapi/routes_discovery.py:28`, `routes_manager.py:58` |
+
+`GET /api/netbox/config` returns the NetBox address and the NetBox token to the browser (`osapi/routes_network.py:46`). A read through the gateway needs no credential.
+
+## Audit coverage
+
+Read line by line (comments and docstrings removed): all `SRC/osapi/routes_*.py`, `SRC/osapi/context.py`, `SRC/server.py`, `SRC/bus.py`, `SRC/os_topics.py`.
+
+Not read in this audit: the other `SRC/*.py` modules, `SRC/osapi/` modules that are not listed above, `SRC/instrument_page/`, `SRC/gui_certificate/`, the `*_test.py` files, `SRC/check.sh`, `SRC/config.ini`, `Docker/`. Entries above that cite those files come from earlier passes and were not checked again.
