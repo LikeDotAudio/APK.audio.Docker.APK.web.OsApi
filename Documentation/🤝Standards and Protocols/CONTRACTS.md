@@ -294,3 +294,43 @@ Volumes `apkaudio_os-artifacts`, `-gantt`, `-captures`, `-decorations`. SQLite: 
 ## Standards
 
 IFC4X3_ADD2 STEP text for the big picture (`cad.like.audio/big-picture@2`). `contracts/proto/capture_rig.proto` for rig snapshots. MQTT 5 for operator commands.
+
+## Additions: routes under a prefix, calls to other services, test-bench topics
+
+### Routes
+
+| Route | Direction | Detail | Kept at |
+|---|---|---|---|
+| GET `/api/instrument/gui` | served | the instrument page as HTML; the same handler as `/api/instrument/status` | `SRC/osapi/routes_instruments.py:42` |
+| GET `/api/netgear/switches`, `/api/netgear/pushlog` | served | switch inventory; log of confirmed writes | `SRC/server.py:299`, `SRC/osapi/routes_network.py:76` |
+| POST `/api/netgear/switches`, `…/switches/<id>/<verb>`, `…/switches/<id>/set` | served | add a switch; one read from an allow-list (`COMMANDS`); a write, which is logged | `SRC/osapi/routes_network.py:89`, `SRC/netgear_switches.py:200` |
+| GET `<DockTor>/api/endpoints/labels` | called | relayed by `/api/endpoints`; 2 s, at most 4 MiB | `SRC/osapi/routes_manager.py:224-250` |
+| GET `<DockTor>/api/stack-containers?stack=` | called | relayed by `/api/stack-containers` | `SRC/osapi/routes_manager.py` `STACK_CONTAINERS_PATH` |
+| GET `<BIM>/api/bim/parts/<id>` | called | part of a presented panel; `[bim] url`, `cache_s`, `timeout_s` | `SRC/bim_part.py:47` |
+
+### MQTT (under `APK.audio/System/Protocols/`)
+
+| Topic | Direction | Retained | Detail | Kept at |
+|---|---|---|---|---|
+| `test-bench/Tables/Power/PSU`, `…/Loads` | publish | yes | one row for each Power or Load device | `SRC/power_bench.py:71-72` |
+| `test-bench/Tables/<Page>/Units` | publish | yes, on change | one row for each unit and read: `unit, read, scpi, answer, asked, status, resource` | `SRC/bench_asker.py:777-827` |
+| `test-bench/Status` | publish | yes | state of the asker | `SRC/bench_asker.py:828` |
+| `test-bench/Device/<Family>/<Model>/<Dev>/power_w` | publish | no | `{value, unit: "W", ts}` | `SRC/bench_asker.py:559-561` |
+| `test-bench/Device/<group>/usable` | publish | yes | what a supply or load may be set to | `SRC/bench_asker.py:764-774` |
+| `capture-recorder/outgoing/write` | publish | no | `{device, command, by, ttl_s?, correlation_id?, trace?}`: a write through the recorder's one gate. When the recorder does not run, the server writes to `…/Write` | `SRC/capture_store.py:62`, `:341-372` |
+
+A display without its own `topic` gets `APK.audio/Gui/Display/<name>` (`SRC/osapi/displays.py:169`, `:322`).
+
+### Environment
+
+| Variable | Use | Kept at |
+|---|---|---|
+| `APKOS_SWITCH_APP_ROOT` | folder of the `NETWORK.Switch` app, before the built-in places | `SRC/netgear_switches.py:170` |
+| `APKOS_NETGEAR_PUSHLOG` | push log file; else `APKAUDIO_LOG_DIR/netgear-pushlog.json` | `SRC/netgear_switches.py:185` |
+| `APKOS_NETGEAR_CLI` | path of `netgear-cli`; wins over `[netgear] cli` | `SRC/netgear_switches.py:483` |
+| `CARGO_HOME` | last place searched for `netgear-cli` (`bin/`) | `SRC/netgear_switches.py:492` |
+| `APKOS_CONTRACTS_VERSION` | contract version the server expects; wins over `[contracts] version` | `SRC/os_topics.py:49` |
+| `SERVER_NAME`, `TOPIC_ROOT` | fields of the hour chime's Activity line | `SRC/hour_chime.py:416-417` |
+| `APKOS_POWER_BENCH_<KEY>`, `APKOS_BIM_<KEY>` | override one key of `[power_bench]` or `[bim]` | `SRC/power_bench.py`, `SRC/bim_part.py` |
+
+`hour_chime.py` run by hand takes `--signal`, `--roster`, `--now`, `--hour N` (`SRC/hour_chime.py:585-591`).
