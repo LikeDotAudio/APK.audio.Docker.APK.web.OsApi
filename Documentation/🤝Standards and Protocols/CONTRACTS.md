@@ -267,7 +267,7 @@ The server sends log lines and problem records as source `osapi` (`SRC/report.py
 | `APKOS_PORTAL_ROOT`, `APKOS_REPO_ROOT`, `APKOS_KOMAND_LIBRARY` | probed | find the trees (`os_roots.py:65`, `:84`, `:130`) |
 | `APKOS_BROKER_HOST`, `APKOS_BROKER_PORT` | `127.0.0.1`, `1883` | broker (`bus.py:43`) |
 | `APK_MQTT_USERNAME`, `APK_MQTT_PASSWORD` | none | broker sign-in |
-| `APK_MQTT_OPERATOR_USERNAME`, `_PASSWORD` | none | machine commands (`machine_command.py:236`) |
+| `APK_MQTT_OPERATOR_USERNAME`, `APK_MQTT_OPERATOR_PASSWORD` | none | machine commands (`machine_command.py:236`) |
 | `APKOS_NO_SWEEP`, `_NO_NETGEAR`, `_NO_CHIME`, `_NO_CAPTURES` | off; image sets three | stop host threads |
 | `APKOS_QUIET` | off | less output (`server.py:366`) |
 | `NETBOX_URL`, `NETBOX_API_TOKEN` | none | given to the browser (`routes_network.py:46`) |
@@ -276,7 +276,20 @@ The server sends log lines and problem records as source `osapi` (`SRC/report.py
 | `APK_DISCOVERY_ORIGIN` | `http://127.0.0.1:8120` | `/discovery/` relay |
 | `APKAUDIO_LOG_DIR` | checkout `Documentation/LOGS` | command log, push log |
 | `APKOS_LEDGER_FILE`, `APKOS_BIG_PICTURE_FILE`, `APKOS_BIG_PICTURE_IFC_FILE`, `APKOS_DECORATIONS_FILE`, `APKOS_DEVICE_PANELS_DIR` | under `OS/Artifacts` | stored files |
-| `APKOS_SWEEP_*`, `APKOS_CHIME_*`, `APKOS_*_FRESH_S` | see source | timing |
+| `APKOS_PING_FRESH_S` | 75 | seconds a ping reading stays fresh (`SRC/bus_readings.py:71`) |
+| `APKOS_NETGEAR_FRESH_S` | 120 | seconds a switch reading stays fresh (`SRC/bus_readings.py:73`) |
+| `APKOS_CLOCK_FRESH_S` | 75 | seconds a machine clock reading stays fresh (`SRC/bus_readings.py:76`) |
+| `APKOS_SWEEP_INTERVAL` | 60 | seconds between discovery sweeps (`SRC/discovery_sweep.py:99`) |
+| `APKOS_SWEEP_WATCH_INTERVAL` | 5 | seconds between checks of the discovery folder (`SRC/discovery_sweep.py:111`) |
+| `APKOS_SWEEP_WORKERS` | 16 | concurrent probes (`SRC/discovery_sweep.py:117`) |
+| `APKOS_SWEEP_DRAWING` | 1 | `0`, `no` or `false` stops the rebuild of the drawing sheets (`SRC/discovery_sweep.py:139`) |
+| `APKOS_SWEEP_LIVE_INTERVAL` | 300 | probe interval of a live address, seconds (`SRC/sweep_verdicts.py:36`) |
+| `APKOS_SWEEP_DEAD_FRESH_INTERVAL` | 30 | probe interval of a newly dead address, seconds (`SRC/sweep_verdicts.py:37`) |
+| `APKOS_SWEEP_DEAD_INTERVAL` | 60 | probe interval of a long dead address, seconds (`SRC/sweep_verdicts.py:38`) |
+| `APKOS_SWEEP_DEAD_FRESH_WINDOW` | 600 | seconds an address counts as newly dead (`SRC/sweep_verdicts.py:41`) |
+| `APKOS_CHIME_SPACING_MS` | 400 | time between hour chime strikes, ms (`SRC/hour_chime.py:106`) |
+| `APKOS_CHIME_UNMUTE` | 1 | turn the beeper on before a strike; `0`, `no`, `false` stop that (`SRC/hour_chime.py:109`) |
+| `APKOS_CHIME_QUIET` | empty | quiet hours `START-END`, 24-hour clock, may wrap midnight (`SRC/hour_chime.py:114`) |
 | `APK_BIM_BENCH_URL`, `APK_BIM_COLLECTION_URL`, `APK_BIM_INSTANCES_URL` | loopback `:8080` | snapshot builder (`build_os_manifests.py:186`) |
 
 ## Config (`SRC/config.ini`)
@@ -334,3 +347,11 @@ A display without its own `topic` gets `APK.audio/Gui/Display/<name>` (`SRC/osap
 | `APKOS_POWER_BENCH_<KEY>`, `APKOS_BIM_<KEY>` | override one key of `[power_bench]` or `[bim]` | `SRC/power_bench.py`, `SRC/bim_part.py` |
 
 `hour_chime.py` run by hand takes `--signal`, `--roster`, `--now`, `--hour N` (`SRC/hour_chime.py:585-591`).
+
+## Names in the source that are not contracts
+
+The source holds these names. Each one is not a contract, for the reason given.
+
+| Name | File and line | Why |
+|---|---|---|
+| `APK.audio/Tests` | `SRC/bench_asker.py:7` | comment only: module docstring about old frame topics that no program drives |
