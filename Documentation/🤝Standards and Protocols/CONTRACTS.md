@@ -226,7 +226,7 @@ Also served: `/` (the OS shell), `/engine/`, `/FrontEnd/`, `/repo/` (read only, 
 | Route | Body | Kept at |
 |---|---|---|
 | `POST /api/os/bench/record` | `{on}` | `routes_record.py:65` |
-| `POST /api/os/captures/{focus,arm,kill}` | `{device, on, by?, scale?, leaves?}`; `device` is `visa/<Family>/<Model>/<Dev>` | `routes_record.py:115` onward |
+| `POST /api/os/captures/{focus,arm,kill}` | `{device, on, by?, scale?, leaves?}`; `device` is `visa/<Family>/<Model>/<Dev>` | `routes_record.py:147` onward |
 | `POST /api/os/captures/mute` | `{device, leaf, on, by?, why?}`; `leaf` starts with `Reading/`, `Nab/` or `Trace/` | `routes_record.py:185` |
 | `POST /api/os/stepper` | `{action: "start", device, fmin?, fmax?}` or `{action: "stop"}` | `routes_stepper.py:40` |
 | `POST /api/decorations` | `{text, emoji?, note?}` | `routes_decorations.py:24` |
