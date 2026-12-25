@@ -1,0 +1,296 @@
+# Contracts — WEB.OsApi
+
+← [Wiki home](../README.md)
+
+## HTTP
+
+The server listens on port 8080 in the container and publishes no port. `/api/x` also answers as `/api/os/x`; `/api/os/modules` and `/api/os/sound-modules` have only that spelling (`SRC/server.py:207`). Replies are JSON with `Access-Control-Allow-Origin: *` (`server.py:401`). Every error reply carries a code from `contracts/problems/problems.json` (`server.py:273`). A route that cannot load its helper gives 501. The server has no authentication; the gateway guards writes.
+
+Deprecated: `/api/instruments*` and `/api/device/<model>` (`Sunset` 30 April 2027); `/api/v1/big-picture` is read-only until 1 January 2027, and its `POST` gives 410. The second spellings of each route are in the source.
+
+Also served: `/` (the OS shell), `/engine/`, `/FrontEnd/`, `/repo/` (read only, `server.py:219`), `/APK:…` paths, and `PUT` of one GANTT project (`server.py:406`, `osapi/routes_gantt.py`).
+
+### `SRC/osapi/routes_all_off.py`
+
+| Method | Path | Line |
+|---|---|---|
+| POST | `/api/os/bench/all-off` | 25 |
+| GET | `/api/os/bench/all-off` | 42 |
+
+### `SRC/osapi/routes_bench.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/api/devices` | 20 |
+| GET | `/api/discovery/sweep` | 28 |
+| GET | `/chime.wav` | 40 |
+| GET | `/api/chime` | 45 |
+| GET | `/api/device/groups` | 71 |
+| POST | `/api/poke` | 82 |
+| POST | `/api/device/command` | 88 |
+| POST | `/api/machine/command` | 94 |
+| POST | `/api/discovery/sweep` | 105 |
+| POST | `/api/chime` | 115 |
+| POST | `/api/device/group/command` | 134 |
+
+### `SRC/osapi/routes_builder.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/api/builder/tasks` | 15 |
+| GET | `/api/mission/cycles` | 20 |
+| GET | `/api/builder/job` | 25 |
+| GET | `/api/builder/jobs` | 34 |
+| POST | `/api/builder/run` | 41 |
+
+### `SRC/osapi/routes_capture_setups.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/api/os/captures/recording` | 98 |
+| GET | `/api/os/captures/setups` | 107 |
+| GET | `/api/os/captures/setup` | 115 |
+| POST | `/api/os/captures/setup` | 128 |
+
+### `SRC/osapi/routes_captures.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/api/os/captures` | 67 |
+| GET | `/api/os/captures/rigs` | 77 |
+| GET | `/api/os/captures/rig` | 89 |
+| GET | `/api/os/captures/reads` | 109 |
+| GET | `/api/os/captures/sessions` | 125 |
+| GET | `/api/os/captures/selftests` | 133 |
+| GET | `/api/os/captures/attention` | 159 |
+| GET | `/api/os/captures/observations` | 171 |
+| GET | `/api/os/captures/timeline` | 190 |
+| GET | `/api/os/captures/screens` | 220 |
+| GET | `/api/os/captures/screen` | 237 |
+| GET | `/api/os/captures/peak` | 266 |
+
+### `SRC/osapi/routes_certificates.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/api/os/certificates` | 40 |
+| POST | `/api/os/certify` | 56 |
+| GET | `/api/os/certify` | 72 |
+| GET | `/api/os/certificate` | 80 |
+
+### `SRC/osapi/routes_decorations.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/api/decorations` | 19 |
+| POST | `/api/decorations` | 24 |
+| GET | `/api/decorations/log` | 30 |
+
+### `SRC/osapi/routes_discovery.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/discovery` | 84 |
+| GET (prefix) | `/discovery/` | 94 |
+
+### `SRC/osapi/routes_documents.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/api/documents` | 24 |
+| GET | `/api/v2/big-picture` | 39 |
+| GET | `/api/v1/big-picture` | 47 |
+| POST | `/api/bench/program` | 56 |
+| POST | `/api/document` | 62 |
+| POST | `/api/v2/big-picture` | 68 |
+| POST | `/api/v1/big-picture` | 74 |
+| POST | `/api/capture` | 82 |
+| POST | `/api/intake/receive` | 88 |
+| POST | `/api/missions/plan` | 95 |
+
+### `SRC/osapi/routes_fs.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/api/fs` | 17 |
+| GET | `/api/file` | 29 |
+
+### `SRC/osapi/routes_instruments.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/api/komands` | 37 |
+| GET | `/api/instrument/status` | 42 |
+| GET | `/api/instrument/panel` | 60 |
+| GET | `/api/instrument/families` | 68 |
+| POST | `/api/instrument/send` | 74 |
+| POST | `/api/instrument/certify` | 82 |
+| POST | `/api/instrument/certify/log` | 91 |
+| POST | `/api/instrument/certify/clear` | 100 |
+| GET | `/api/instrument/certify/log` | 109 |
+| POST | `/api/instrument/recover` | 118 |
+| GET | `/api/instrument/certify` | 127 |
+| GET | `/api/instrument` | 136 |
+| GET (prefix) | `/api/instrument/` | 137 |
+| POST (prefix) | `/api/instrument/` | 222 |
+
+### `SRC/osapi/routes_manager.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/manager` | 187 |
+| GET (prefix) | `/manager/` | 201 |
+| GET | `/api/endpoints` | 229 |
+| GET | `/api/stack-containers` | 266 |
+
+### `SRC/osapi/routes_network.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/api/netbox/config` | 25 |
+| GET | `/api/config` | 55 |
+| GET | `/api/network/candidates` | 62 |
+| GET (prefix) | `/api/netgear/` | 76 |
+| POST (prefix) | `/api/netgear/` | 89 |
+| DELETE (prefix) | `/api/netgear/` | 113 |
+
+### `SRC/osapi/routes_qualified.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/api/os/captures/qualified` | 66 |
+
+### `SRC/osapi/routes_record.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/api/os/bench/record` | 60 |
+| POST | `/api/os/bench/record` | 65 |
+| GET | `/api/os/captures/controls` | 104 |
+| POST | `/api/os/captures/focus` | 147 |
+| POST | `/api/os/captures/arm` | 152 |
+| POST | `/api/os/captures/kill` | 157 |
+| GET | `/api/os/captures/repeats` | 180 |
+| POST | `/api/os/captures/mute` | 185 |
+
+### `SRC/osapi/routes_red_flags.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/api/os/captures/red-flags` | 32 |
+| POST | `/api/os/captures/red-flags` | 54 |
+| POST | `/api/os/captures/red-flags/close` | 70 |
+| POST | `/api/os/captures/red-flags/retry` | 84 |
+| GET | `/api/os/captures/red-flags/retry` | 97 |
+
+### `SRC/osapi/routes_round_robin.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/api/os/captures/round-robin` | 17 |
+| GET | `/api/os/captures/graphs` | 117 |
+
+### `SRC/osapi/routes_search.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/api/search` | 260 |
+
+### `SRC/osapi/routes_shell.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/` | 30 |
+| GET | `/api/time` | 35 |
+| GET | `/api/health` | 40 |
+| GET | `/api/displays` | 62 |
+| GET | `/api/tree` | 67 |
+| GET | `/api/frame` | 82 |
+| GET | `/api/apps` | 115 |
+| GET | `/api/os/modules` | 120 |
+| GET | `/api/os/sound-modules` | 125 |
+| GET | `/api/engine/scripts` | 130 |
+| GET | `/api/pi-node` | 136 |
+| GET | `/FrontEnd/apkos-frame-host.html` | 141 |
+| POST | `/api/name-devices` | 154 |
+
+### `SRC/osapi/routes_stepper.py`
+
+| Method | Path | Line |
+|---|---|---|
+| GET | `/api/os/stepper` | 26 |
+| POST | `/api/os/stepper` | 40 |
+
+## Selected bodies
+
+| Route | Body | Kept at |
+|---|---|---|
+| `POST /api/os/bench/record` | `{on}` | `routes_record.py:65` |
+| `POST /api/os/captures/{focus,arm,kill}` | `{device, on, by?, scale?, leaves?}`; `device` is `visa/<Family>/<Model>/<Dev>` | `routes_record.py:115` onward |
+| `POST /api/os/captures/mute` | `{device, leaf, on, by?, why?}`; `leaf` starts with `Reading/`, `Nab/` or `Trace/` | `routes_record.py:185` |
+| `POST /api/os/stepper` | `{action: "start", device, fmin?, fmax?}` or `{action: "stop"}` | `routes_stepper.py:40` |
+| `POST /api/decorations` | `{text, emoji?, note?}` | `routes_decorations.py:24` |
+| `POST /api/machine/command` | two steps: ticket, then `confirm: true`; logged first, then published | `machine_command.py` |
+
+The reply to a capture control says `sent`, not done. The recorder's status proves the effect.
+
+## MQTT
+
+All topics come from `apkaudio_contracts` (`SRC/os_topics.py`). Only `SRC/bus.py` imports paho.
+
+| Direction | Topic (`APK.audio/…`) | Note |
+|---|---|---|
+| read | `System/Protocols/ping/Device/+` | ping plugin |
+| read | `System/Protocols/netgear/Device/+/+` | retained |
+| read | `System/BareMetal/MonitorProbes/+/+/incoming/detail` | retained, clock and host |
+| read | `System/Gui/Panels/+` | retained device panels |
+| read | `System/Protocols/visa/Device/+/+/+/Reply` | replies and red flags |
+| read | `System/Protocols/test-bench/incoming/open/+`, `…/Device/+/Control/+` | open test pages |
+| write | `System/Protocols/capture-recorder/incoming/record` | `1` / `0`, retained, QoS 1 |
+| write | `…/incoming/{focus,kill,arm}/<device>` | retained; empty payload clears |
+| write | `…/incoming/mute` | not retained |
+| write | `…/incoming/repeats` | declared topic |
+| write | `System/DeviceGroups/State`, `/Command` | gangs |
+| write | `System/HourChime/State` (retained), `/Struck` | hour chime |
+| write | `System/CapturePoints/Poke`, `System/Capture/Filed`, `System/Writes` | |
+| write | `System/BareMetal/MonitorProbes/<probe>/<host>/outgoing/command` | QoS 1, operator credential |
+| write | `System/BareMetal/NETWORK/<node>/announce` | host side only |
+| write | `System/Captures/RedFlag/<device>` | retained |
+| write | instrument `…/Write` topics | one command |
+
+The server sends log lines and problem records as source `osapi` (`SRC/report.py`).
+
+## Environment
+
+| Variable | Default | Use |
+|---|---|---|
+| `APKOS_PORTAL_ROOT`, `APKOS_REPO_ROOT`, `APKOS_KOMAND_LIBRARY` | probed | find the trees (`os_roots.py:65`, `:84`, `:130`) |
+| `APKOS_BROKER_HOST`, `APKOS_BROKER_PORT` | `127.0.0.1`, `1883` | broker (`bus.py:43`) |
+| `APK_MQTT_USERNAME`, `APK_MQTT_PASSWORD` | none | broker sign-in |
+| `APK_MQTT_OPERATOR_USERNAME`, `_PASSWORD` | none | machine commands (`machine_command.py:236`) |
+| `APKOS_NO_SWEEP`, `_NO_NETGEAR`, `_NO_CHIME`, `_NO_CAPTURES` | off; image sets three | stop host threads |
+| `APKOS_QUIET` | off | less output (`server.py:366`) |
+| `NETBOX_URL`, `NETBOX_API_TOKEN` | none | given to the browser (`routes_network.py:46`) |
+| `APK_MANAGER_ORIGIN` | `http://127.0.0.1:8765` | `/manager/` relay |
+| `APKOS_DOCKTOR_URL` | `http://127.0.0.1:8765` | endpoint and stack relays |
+| `APK_DISCOVERY_ORIGIN` | `http://127.0.0.1:8120` | `/discovery/` relay |
+| `APKAUDIO_LOG_DIR` | checkout `Documentation/LOGS` | command log, push log |
+| `APKOS_LEDGER_FILE`, `APKOS_BIG_PICTURE_FILE`, `APKOS_BIG_PICTURE_IFC_FILE`, `APKOS_DECORATIONS_FILE`, `APKOS_DEVICE_PANELS_DIR` | under `OS/Artifacts` | stored files |
+| `APKOS_SWEEP_*`, `APKOS_CHIME_*`, `APKOS_*_FRESH_S` | see source | timing |
+| `APK_BIM_BENCH_URL`, `APK_BIM_COLLECTION_URL`, `APK_BIM_INSTANCES_URL` | loopback `:8080` | snapshot builder (`build_os_manifests.py:186`) |
+
+## Config (`SRC/config.ini`)
+
+Sections `[instrument]`, `[captures]`, `[machine]`, `[contracts]` (`version = 2.5.0`, checked at image build), `[netgear]`, `[red_flags]`, `[stepper]`, `[certificates]`, `[bim]`, `[power_bench]`, `[bench_asker]`. `APKOS_<SECTION>_<KEY>` overrides a key.
+
+## Command line
+
+`server.py [--port] [--host] [--no-browser] [--cert] [--key] [--no-tls] [--snapshot] [--no-sweep] [--no-captures] [--no-chime]` (`server.py:678`). `build_os_manifests.py [--check] [--only NAME]`.
+
+## Files and storage
+
+Volumes `apkaudio_os-artifacts`, `-gantt`, `-captures`, `-decorations`. SQLite: `captures.sqlite` (written by CAPTURE.Recorder, read here), `setups.sqlite`, `red_flags.sqlite`, `certificates.sqlite`. Displays are folders with `display.json`.
+
+## Standards
+
+IFC4X3_ADD2 STEP text for the big picture (`cad.like.audio/big-picture@2`). `contracts/proto/capture_rig.proto` for rig snapshots. MQTT 5 for operator commands.

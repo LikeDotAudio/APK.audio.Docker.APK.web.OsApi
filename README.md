@@ -13,9 +13,9 @@ shell builds its desktop, start menu and windows from what this server says thos
 | **Build context** | repo root (`../../../..`) — trimmed by `<repo>/.dockerignore`, the one ignore file both compose's BuildKit and a plain `docker build` read |
 | **Publishes** | no ports; listens on 8080 inside the bridge and the gateway is the only way in |
 | **In the image** | code at `/srv/os-api`; trees at `/srv/portal/{OS,FrontEnd,Instruments}` (and DATA.NTP's `CLOCK.NTP.json` and DATA.PI's `SRC/` at their checkout paths under `/srv/portal/PODS/POD.THICK/DATA/`) with `APK:OS`, `APK:FrontEnd`, `APK:Softapps` symlinks; `APKOS_PORTAL_ROOT=/srv/portal`, `APKOS_KOMAND_LIBRARY=/srv/portal/Instruments`; runs as user `apkos` (uid 10001) |
-| **Volumes** | `apkaudio_os-artifacts` at `/data/artifacts` (linked from `OS/Artifacts`), `apkaudio_os-gantt` at `/data/gantt` (linked from `Softapps/TIME/TIME.gantt`) |
+| **Volumes** | `apkaudio_os-artifacts` at `/data/artifacts` (linked from `OS/Artifacts`), `apkaudio_os-gantt` at `/data/gantt` (linked from `Softapps/TIME/TIME.gantt`), `apkaudio_os-captures` at `/data/captures`, `apkaudio_os-decorations` at `/data/decorations` |
 | **Bus** | `APKOS_BROKER_HOST=broker`, `APKOS_BROKER_PORT=1883` (paho-mqtt 2.x, the one non-stdlib dependency, reached only through `SRC/bus.py`; credentials `APK_MQTT_USERNAME`/`_PASSWORD` by the contract's `broker_auth`); the host overlay re-points it at `host.docker.internal` |
-| **Contracts** | root `contracts/python` **pip-installed** as the `apkaudio_contracts` package, **pinned**: `SRC/config.ini` `[contracts] version` (0.2.0) must equal its `CONTRACT_VERSION` or the image build stops |
+| **Contracts** | root `contracts/python` **pip-installed** as the `apkaudio_contracts` package, **pinned**: `SRC/config.ini` `[contracts] version` (2.5.0) must equal its `CONTRACT_VERSION` or the image build stops |
 
 **Host tasks are off in the container.** `APKOS_NO_SWEEP`, `APKOS_NO_NETGEAR` and `APKOS_NO_CHIME` are `1`. On a
 bridge those threads would not fail — they would answer about the wrong machine. They stay host-side **by design**
@@ -43,7 +43,7 @@ python3 PODS/POD.THIN/WEB.OsApi/SRC/build_os_manifests.py --check
 
 `server.py` options: `--port/-p` (default 8080), `--host` (default `127.0.0.1`, because the builder runs build
 commands), `--cert`/`--key`/`--no-tls`, `--no-browser`, `--snapshot` (write the static snapshots under
-`OS/system/` and exit), `--no-sweep`, `--no-chime`.
+`OS/system/` and exit), `--no-sweep`, `--no-captures`, `--no-chime`.
 
 ## Routes
 
@@ -61,7 +61,6 @@ not list:
 | `GET /api/v1/big-picture` | **read-only, removed on 2027-01-01** (`BIG_PICTURE_V1_REMOVAL`): big-picture@1's JSON sheet, projected from the IFC record (or the old JSON file before anything was filed as IFC), with `Deprecation` / `Sunset: Fri, 01 Jan 2027` / `Link: </api/v2/big-picture>`; `POST` answers 410; `/api/big-picture` is the legacy spelling of the same route |
 | `GET /api/builder/jobs` | every build job |
 | `GET /api/endpoints` | the bench's endpoint (port) list: a read-only relay of DockTor's `GET /api/endpoints/labels` at `APKOS_DOCKTOR_URL` (default `http://127.0.0.1:8765`; the container uses `http://host.docker.internal:8766`), 2 s timeout, 503 `{"error": "docktor unreachable"}` when it is down — no other DockTor path |
-| `GET /api/bim/parts` | the OS's BIM parts catalogue (`OS/BIM/parts.json`), read-only; 503 when it is missing |
 | `POST /api/name-devices` | label a frame tree built from bus panels with the same device names a walked tree gets |
 | `POST /api/device/command` | one control value onto a device's own topic — only a topic a generated console already declares |
 | `GET /api/device/<model>…`, `/api/device/api`, `/api/instruments…`, `/api/instrument` | **deprecated** aliases of `/api/instrument/…` — they answer with `Deprecation: true`, `Sunset: Fri, 30 Apr 2027` and a `Link` to the canonical spelling (see ARCHITECTURE.md "Route spellings") |
@@ -126,6 +125,10 @@ Other topics this server publishes: `APK.audio/System/CapturePoints/Poke`, `APK.
 - **Writes land whole.** The GANTT save writes a `.partial` beside the target and renames it (`osapi/routes_gantt.py`).
 - **One adapter, one topic table, one contract edition.** paho is built in `bus.py` only, topics are spelled in
   `os_topics.py` only (both held by `bus_test.py`), and the contracts are the pinned version (`config.ini`).
+
+## 📖 Documents
+
+[Manual](Documentation/%F0%9F%A7%A9Manual%20and%20Artifacts/MANUAL.md) · [Contracts](Documentation/%F0%9F%A4%9DStandards%20and%20Protocols/CONTRACTS.md) · [Character](Documentation/%F0%9F%8F%9BPhilosophy/CHARACTER.md) · [Ideas](Documentation/%F0%9F%92%A1Notes%20and%20Ideas/DEVELOPMENT-IDEAS.md)
 
 ## 📚 Wiki
 

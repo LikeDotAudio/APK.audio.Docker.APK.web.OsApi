@@ -51,8 +51,10 @@ browser ─▶ Traffic-Router ─▶ ApkOsHandler (SRC/server.py)
              │                      /api/poke, /api/machine/command
              ├─ routes_network      /api/netbox, /api/config, /api/network/candidates, /api/netgear/*
              ├─ routes_manager      /manager, /manager/*  (POST relayed before the JSON parse);
-             │                      /api/endpoints → $APKOS_DOCKTOR_URL/api/endpoints/labels only
-             ├─ /api/search         (server.py — the search index stays beside the handler)
+             │                      /api/endpoints and /api/stack-containers → read-only DockTor relays
+             ├─ routes_search       /api/search
+             ├─ routes_captures, _record, _capture_setups, _qualified, _round_robin, _red_flags,
+             │   _certificates, _stepper, _all_off, _decorations — captures and the bench
              └─ no route            /api/* → JSON 404; MOUNTS (/FrontEnd/, /engine/, /repo/);
                                     /APK:… portal-first then repository; else the OS tree
            PUT ─▶ routes_gantt.put_project (one folder, one extension)
@@ -62,8 +64,8 @@ Each `routes_*` module holds the route bodies exactly as the old `if path ==` ch
 the domain logic they call lives in the `osapi/` domain modules (`displays`, `devices`,
 `documents`, …), which know nothing about HTTP. `server.py` re-exports the names
 `PODS/POD.THIN/WEB.OsApi/SRC/build_os_manifests.py` reads off it by path
-(`http_routes_test.py` holds that list). The search index stays in `server.py` because
-`OS/Footer/search/rank-results.test.js` reads its source there.
+(`http_routes_test.py` holds that list). The search index is in `osapi/routes_search.py`
+(ROAD-3755).
 
 ## The capture recorder's file (`capture_store.py`, ROAD-3508 → ROAD-3532)
 
@@ -205,4 +207,5 @@ and logged, and the plugin API stays read-only; the builders run where a checkou
 sub-domains and route tables — see its `__init__.py`), `bus.py`, `os_topics.py`, `os_roots.py`,
 `bus_readings.py`, `device_names.py`, `device_panels.py`, `device_groups.py`,
 `instrument_page.py`, `machine_command.py`, `discovery_sweep.py`, `network_candidates.py`,
-`netgear_switches.py`, `hour_chime.py`, `config.ini`; tests `*_test.py`, run by `SRC/check.sh`.
+`netgear_switches.py`, `hour_chime.py`, `bench_asker.py`, `power_bench.py`, `tone_stepper.py`,
+`report.py`, `config.ini`; tests `*_test.py`, run by `SRC/check.sh`.
